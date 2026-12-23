@@ -15,20 +15,19 @@
 // alpha-tested instances, identical to 45g) and with RT_ALPHA (non-opaque alpha-tested instances
 // are tested against their cut-out, see AlphaBlocks).
 //
-// (45i) And twice more with RT_CHARACTERS (with and without RT_ALPHA): skinned characters are
-// instances with mask kCharacterMask only (every other instance keeps mask 0xFF), so the scene
-// ray skips them (mask kSceneMask) and a second ray (mask kCharacterMask) tests them alone. Both start on the
-// receiving surface (RayOriginTable.hlsli RaySegmentOf).
+// (45i) And twice more with RT_CHARACTERS (with and without RT_ALPHA): skinned characters are instances with the masks 0x02 / 0x04 only, so the scene
+// ray skips them (mask kSceneMask) and a second ray (mask kAllCharacters) tests them alone. Both start on the receiving surface
+// (RayOriginTable.hlsli RaySegmentOf).
 
 struct TraceConstants
 {
 	row_major float4x4 InvViewProj;  // FrameBuffer::CameraViewProjInverse (jittered, as the shadow mask used)
 	float4 ToSun;                    // xyz direction to the light, w = tan(cone half angle)
-	float4 Params;                   // x rays per pixel, y frame index, z flags (asuint), w max ray length
+	float4 Params;                   // x rays per pixel, y frame index + 1024 x the rules word, z flags (asuint), w max ray length
 	float4 RenderSize;               // xy render size in pixels, zw 1/size
 	float4 Rect;                     // camera-relative xy min / max of the traced area
-	float4 Bias;                     // x constant bias, y bias per unit of distance, z coverage probe length
-	float4 World;                    // (45j) xyz camera world position (world-locked noise), w unused
+	float4 Bias;                     // the coverage probe (kFlagCoverage): x match tolerance, y per unit of distance, z probe length; w unused (kept: the layout does not move)
+	float4 World;                    // (45j) xyz camera world position (world-locked noise), w Hair Shadow Density / Shadow Strength (main: worldW)
 	float4 Extra;                    // (45k) x adaptive extra rays; (45l) y / z distance fall-off start / end, w pattern bits (asuint)
 	float4 Spheres[2];               // (45l) character bounds (camera-relative xyz, radius; 0 = none): [0] the player, [1] the other actors
 };
@@ -88,7 +87,7 @@ static const float kBlockerRange = 4096.0;     // (45k) Output.z = sqrt(t / rang
 static float g_sunPartial = 0.0;
 #include "RayLibConstants.hlsli"  // (A2 r9) the shared kernel constants: one definition each
 #if defined(RT_CHARACTERS)
-static const uint kFlagFirstPerson = 4u;             // (45i) player in first person: no character ray for near pixels
+static const uint kFlagFirstPerson = 4u;             // (45i) player in first person: the hidden third-person body is no receiver (the mask of ReceiverAt)
 static const uint kCharacterMask = 0x02u;            // the player (Backend::kCharacterMask)
 static const uint kAllCharacters = 0x06u;
 #	define RT_SCENE_MASK kSceneMask
@@ -286,23 +285,21 @@ SamplerState AlphaSampler : register(s0);
 
 
 #if defined(RT_CHARACTERS)
-// (53ac) "Sun: Own Body From the Smooth Surface": here only the ray probe's note. Bits 19 - 22, 24, 25 and 28 (RayTracing.cpp kFlagSunOwnTriSide, HairCaster, HairOnCard, HairOnly, NearRelease, ShadeOffset, OtherTMin0): sent, read by no trace.
+// "Sun: Own Body From the Smooth Surface": here only the ray probe's note. Bits 19 - 22, 25 and 28 (RayTracing.cpp kFlagSunOwnTriSide, HairCaster, HairOnCard, HairOnly, ShadeOffset, OtherTMin0): sent, read by no trace.
 static const uint kFlagSunOwnBody = 262144u;
-// (53af) Stochastic alpha on own hair hits.
+// (53af) Own Hair: Partial Transmission (Visibility.hlsli kVisHairStoch).
 static const uint kFlagSunHairStoch = 8388608u;
 // (53al) Hair Shadow Density (density: World.w) and Own Clothing Cut-outs: Average Coverage (Visibility.hlsli g_visHairDensity / g_visClothCov;
-// RayTracing.cpp kFlagSunHairDensity / kFlagSunClothCov). Each off = a16af90db. Stochastic per ray: the SIGMA route reads 0 / 1 visibility.
+// RayTracing.cpp kFlagSunHairDensity / kFlagSunClothCov).
 static const uint kFlagSunHairDensity = 67108864u;
 static const uint kFlagSunClothCov = 134217728u;
-// (R3 / R4, decision D-10) Moded alpha records (character cut-outs of a family on) multiply the ray's light (Visibility.hlsli VisLayerT): set on the
-// Penumbra and RR routes only (the output is a fraction); SIGMA keeps the old coin flips for every record (its input is lit / shadowed).
+// (R3 / R4, decision D-10) Moded alpha records (character cut-outs of a family on) multiply the ray's light (Visibility.hlsli VisLayerT). Not set on the
+// SIGMA route (its input is lit / shadowed): there they take the rules of the other cut-outs.
 static const uint kFlagSunLayers = 536870912u;
-// (A2 / R3-R4 start, plan-unification "头发降噪" item 1) The sun's character query takes the
-// coverage candidates (hair under Hair Shadow Density, own hair under Partial Transmission, own clothing under Average Coverage) by their expected
-// value, as the lamps and the hair pass already do (Visibility.hlsli g_visTransmit, 53ax: DXR any-hit translucent shadows, Cycles transparent
-// shadows): the ray's light is scaled by 1 - coverage x density and goes on, instead of a per-ray 0 / 1 coin flip. Penumbra and RR routes only (the
-// output is a fraction there; RayTracing.cpp never sets it on the SIGMA route, whose input is lit / shadowed until NRD SIGMA_SHADOW_TRANSLUCENCY).
-// Read by the character query (CharacterTable); the light it lets through is summed into g_sunPartial like the moded records'.
+// The sun's character query (CharacterTable) takes the coverage candidates (hair under Hair Shadow Density, own hair under Partial Transmission, own
+// clothing under Average Coverage) by their expected value (Visibility.hlsli g_visTransmit): the light they let through is summed into g_sunPartial like
+// the moded records'. Not set on the SIGMA route (its input is lit / shadowed) nor with Clothing and Hair Shadows: Stochastic (Old) on: there they
+// block per ray (VisXi).
 static const uint kFlagSunTransmit = 0x40000000u;
 static const float kSunBodyMargin = 8.0;  // the character spheres grown by this much for the receiver probe (TracePointLightsCS kClothBoundsMargin)
 ByteAddressBuffer CharSurface : register(t6);
@@ -465,7 +462,7 @@ bool SunRaySeg(float3 a_dir, float footprint, uint charMask, bool closest, inout
 	[branch] if (charMask != 0u && (!blocked || nearest))
 	{
 		const uint sf = asuint(C.Params.z);
-		const uint rules = (nearest ? kVisClosest : 0u) | ((sf & kFlagSunHairStoch) != 0u ? kVisHairStoch : 0u) | kTableCutSolid;  // (U3-1) no near release
+		const uint rules = (nearest ? kVisClosest : 0u) | ((sf & kFlagSunHairStoch) != 0u ? kVisHairStoch : 0u) | kTableCutSolid;
 		float tChar;
 		DBG_RAY(kRaySunChar);
 #		if defined(RT_ALPHA)
@@ -626,7 +623,7 @@ static const uint kSunSegWord = 3u;
 	// (45k) No early return before the group barriers below: every thread reaches them.
 	const int2 p = int2(dtid.xy);
 	const uint flags = asuint(C.Params.z);
-	// (53ay) Params.y = the frame (0 - 1023) + 1024 x the "Own Body Shadows: 53ay Rules" word (Visibility.hlsli g_visAy).
+	// (53ay) Params.y = the frame (0 - 1023) + 1024 x the rules word (Visibility.hlsli g_visAy).
 	const uint frame = uint(C.Params.y) & 1023u;
 #if defined(RT_CHARACTERS)
 	g_visAy = uint(C.Params.y) >> 10u;
@@ -693,9 +690,8 @@ static const uint kSunSegWord = 3u;
 #if defined(RT_CHARACTERS)
 	g_sunRecv = BodyRecvUnknown();
 	g_sunRecv.code = 0u;
-	// (53al) Hair Shadow Density (the density in World.w) / Own Clothing Cut-outs: Average Coverage; their random numbers' pixel seed.
-	// (53ax) World.w = the density x 255 (bits 0 - 7) + Own Clothing Cut-outs: Shadow Strength x 255 (bits 8 - 15). The sun keeps the coin
-	// flip (g_visTransmit stays false): SIGMA_SHADOW takes a 0 / 1 penumbra input (NRD's SIGMA_SHADOW_TRANSLUCENCY would be a new instance).
+	// Hair Shadow Density and Own Clothing Cut-outs: Average Coverage; their random numbers' pixel seed. World.w = the density x 255 (bits 0 - 7) + Own
+	// Clothing Cut-outs: Shadow Strength x 255 (bits 8 - 15).
 	const uint worldW = uint(max(C.World.w, 0.0) + 0.5);
 	[branch] if ((flags & kFlagSunHairDensity) != 0u)
 	{
@@ -708,7 +704,7 @@ static const uint kSunSegWord = 3u;
 		VisSetPixelSeed(uint2(p), frame);
 	}
 #if defined(RT_ALPHA)
-	g_visLayersOn = (flags & kFlagSunLayers) != 0u;  // (R3 / R4) off on the SIGMA route: the moded records keep the old rules there
+	g_visLayersOn = (flags & kFlagSunLayers) != 0u;  // (R3 / R4) off on the SIGMA route: the moded records take the other cut-outs' rules there
 	VisSetLayerSeed(uint2(p), frame);
 #endif
 #endif
@@ -782,10 +778,7 @@ static const uint kSunSegWord = 3u;
 				g_sunRecv = ReceiverAt(V, Nd, firstPerson ? kNpcMask : kAllCharacters, recvRays);
 				VisSetPixelSeed(uint2(p), frame);
 			}
-			// The view model sits in the camera: inside the player's own bounds.
-			// (54r F2) No view model rule: a pixel the entry gives no answer is traced not at all (NO ANSWER, below), an NPC's never as a world one.
-			// The first-person view is drawn after the depth copy the trace reads, so no pixel here is its; its marks are left out where they are
-			// made (PrepareCS: the first-person view's own draws, told by their depth), never told here by distance or the player's bounds.
+			// (54r F2) No view model rule: a pixel the entry gives no answer is traced not at all (NO ANSWER, below), never as a world one.
 			// (U2-3) The receiving surface for the ray segment, and NO ANSWER is its valid bit (the
 			// segment makes no ray from it: RayOriginTable.hlsli RaySegmentOf).
 			g_sunSurf = RecvSurface(g_sunRecv, P, N, g_roDepthErr);
@@ -1238,7 +1231,7 @@ static const uint kSunSegWord = 3u;
 		DbgSunStore(31u, asuint(DepthMask[p]));
 		DbgSunStore(32u, asuint(C.ToSun.w));
 #	if defined(RT_CHARACTERS)
-		// (53ac) The own-body receiver (RayProbe.h SunHeader: words 40 - 47).
+		// (53ac) The receiver (words 40 - 47).
 		DbgSunStore(38u, g_roSegSelf);  // (U2-3) this pixel's receiving-triangle hits and hits behind the light
 		DbgSunStore(39u, g_roSegBehind);
 		DbgSunStore(61u, g_roSegSelfOuter);  // ... from an opaque character's outer side, staying there / across its own plane

@@ -168,7 +168,7 @@ public:
 		bool Hair = false;
 		bool FirstPersonPlayer = false;  // the player stays traced in first person
 		int Denoiser = static_cast<int>(DenoiserMode::Penumbra);
-		float RtContactScale = 8.0f;  // Screen Space Shadows: contact range of traced casters, x the ray start offset
+		float RtContactScale = 8.0f;  // Screen Space Shadows: contact range of traced casters, x the contact base (Internal.h kRayBias*)
 		// Quality "Custom": what the tiers set.
 		int CustomBaseRays = 1;
 		int CustomExtraRays = 1;
@@ -205,7 +205,7 @@ public:
 		// (47w) Adaptive: a light's shadow map is skipped only while its traced shadow covers (nearly) every pixel it lights; off = 47v.
 		static constexpr bool PointLightsAdaptiveSkip = false;  // (48o) fixed off (no switch, key ignored)
 		// (46d)
-		bool PointLightsPlayer = true;          // the player's own lights (torch in hand, Quick Light, light spells) cast RT shadows (not of the player)
+		bool PointLightsPlayer = true;          // the player's own lights (torch in hand, Quick Light, light spells) cast RT shadows (the player's own body: PointLights.h playerCarrier)
 		bool PointLightsEffects = true;         // spell / effect lights without an owner (Magelight, projectiles) cast RT shadows
 		bool PointLightsAlphaOutdoors = true;   // outdoors too, leaves / bushes / cut-outs (as the per-kind menu traces them) block point lights
 		// (46o) Window beams' angular size (degrees, half angle, like the sun's cone): their rays are jittered inside it and the point-light
@@ -240,8 +240,8 @@ public:
 		// (54o) "Start Ray Tracing at the Main Menu" is gone: the start is always the deferred one (its root signatures and pipeline states are
 		// tasks of the ShaderCache's compile queue), at the game start, or later on a loading-screen / main-menu frame (never on a visible frame).
 		// A saved "StartAtMainMenu" key is not read (the next save drops it).
-		// (46q) Outside the settings macro too. Carrier Casts Shadows (always on since 47m): a light carried by a traced character is
-		// blocked by the carrier's own body except within CarrierClearance units of the light.
+		// (46q) Outside the settings macro too. Carrier Casts Shadows (always on since 47m): the clearance (units) within which the carrier of a light
+		// does not block it, where its hand and held item cannot be told by identity (Visibility.hlsli VisCarrierSkip).
 		static constexpr float CarrierClearance = 28.0f;  // (50b) retired, fixed (key ignored)
 		// (46s) Outside the settings macro too. Meshless Lights Near Fires: placed lights without a mesh named like a fixture
 		// (vanilla "torch" lights at no visible fire) -- 0 Own (46r), 1 Snap to the nearest visible fixture's source, 2 Skip.
@@ -264,7 +264,7 @@ public:
 		int AOAlphaBudget = 0;
 		// (46y) Outside the settings macro too. Screen-Space Shadows for Non-RT Casters (Point Light Shadows): for ray-traced lights
 		// Screen Space Point Light Shadows run as well, but only occluders the ray tracer does not see shadow (grass, terrain, LOD,
-		// decals; traced casters only within PointLightsSSPLSContact x the ray start offset). Off = 46x (Keep Screen-Space Contact
+		// decals; traced casters only within PointLightsSSPLSContact x the contact base, Internal.h kRayBias*). Off = 46x (Keep Screen-Space Contact
 		// Shadows decides). RTAO Single Long Ray: the long direction is one closest-hit ray classified by its hit distance (same
 		// near / far result as the two segments; off = 46x). RTAO Half-Resolution Broad Term: the far part is traced on a checkerboard
 		// that alternates every frame (the filter fills the other half from the neighbours; off = 46x, default off).
@@ -575,7 +575,7 @@ public:
 		// (S3.2 C8) PointNoise*, PointSmoothEdges, PointSmoothHardEdges, PointSteadyEdges and PointMovingCleanHistory (fixed constants read only by
 		// the deleted Penumbra v1) removed; their notes stay as history.
 		// (48k) Outside the settings macro. PointNoiseFix "Point Lights: Noise Fix" (Point Light Shadows > Point Lights > Advanced, after
-		// Close-Contact Shadows on Characters): the master switch of four parts, each on by default; master off = 48j exactly.
+		// Close-Contact Shadows on Characters): the master switch of the parts below, each on by default; master off = 48j exactly.
 		//   PointNoiseDecorrelate "Decorrelated Sampling": every slot's emitter-disc sample is the 48a beam pattern (a static per-pixel
 		//     pattern stepped along R2 per frame, not IGN), and the denoiser rotates its taps with an independent hash (not the IGN the
 		//     trace sampled with: the filter never decorrelated, a regular dotted lattice).
@@ -583,8 +583,6 @@ public:
 		//     partial, at least 2 px, history clamp to the filtered mean +- 2 sigma, this frame weighs 0.1 for static lights).
 		//   PointNoiseCloseBlur "Close Blockers: Minimum Blur": a disagreeing 3x3 with a very close blocker (hair on a face, contact
 		//     shadows) is filtered at least 3 px wide (the penumbra formula gave 1 px: 3x3 + history only, halftone specks).
-		//   PointNoiseDarkSide "Consistent Dark Side": a ray toward a point light from a traced surface whose smoothed normal faces away
-		//     from it counts as blocked at once (as the 48a beam rays do): no random escapes along the shading terminator.
 		// (48m) PointMovingCleanHistory "Moving Characters: Clean Shadow History" (Point Lights > Advanced, right above the Noise Fix master,
 		// independent of it; replaces 48l's Fast Shadow History, JSON "PointNoiseFastHistory" read as a fallback). PointDenoiseCS PL_CLEAN on
 		// every path (46b, window beams, Stable Penumbra): a moving receiver (last frame's motion vectors disagree with the camera
@@ -761,15 +759,12 @@ public:
 		bool PointWindowFillAfter = true;
 		bool PointWindowFillStrong = true;
 		bool PointOwnRtOnly = true;
-		// (53r) "No Patches on Bodies" (Point Light Shadows page; each off = 53q). Both work on character skin pixels only (PrepareCS
-		// RT_BODY_MARK marks them in DepthMask from last frame's G-buffer masks: Lighting's SSS + SKIN output, so Subsurface Scattering must
-		// be on; no ray, so it holds with Characters = Shadow map too).
-		//   PointBodyBeam "Window Light: No Patches on Bodies" (Indoors, under Window Beam Softness): a window-beam / aimed-fill sample is
-		//     blocked without a ray only past the smooth (multi-scale) normal's margin, faded in; in the band the ray is traced and the
-		//     receiving character's own body ignored where the sample faces away. Static surfaces keep 48a.
-		//   PointBodyLamp "Lamp Light: No Patches on Bodies" (Which Lights): the ranking takes the smooth normal with a facing wrap of 1 (the
+		// (53r) "No Patches on Bodies" (Point Light Shadows page). Both act on body pixels: the receiving surface is an opaque character's
+		// (TracePointLightsCS bodyPixel). Either also asks for the skin mark (PrepareCS RT_BODY_MARK).
+		//   PointBodyBeam "Window Light: No Patches on Bodies" (Indoors, under Window Beam Softness): makes the pixel a body pixel, nothing else.
+		//   PointBodyLamp "Lamp Light: No Patches on Bodies" (Which Lights): the ranking takes the fitted depth normal (bodyN) with a facing wrap of 1 (the
 		//     skin's dark-side light reaches N.L = -1), the engine shadow-map lights and spots rank first and skip the cuts (the same slots on the
-		//     whole body: no RT / shadow-map seam), the dark-side samples ignore the receiver's own body.
+		//     whole body: no RT / shadow-map seam).
 		bool PointBodyBeam = true;
 		bool PointBodyLamp = true;
 		// (53am) "Window Beams: Softness From the Opening" (Indoors, under Window Beam Softness; off = 53ai): each window beam's opening (the roof
@@ -783,8 +778,8 @@ public:
 		//     on Skin: No Ray-less Dark Side": their bits are sent, no trace reads them.
 		//   (53v) PointBodyOnBody "No Shadow Ghost Next to Bodies": PrepareCS makes the skin mark tight (no dilation across depth steps, no skin
 		//     from where a nearer surface stood last frame).
-		//   PointBodyCloth "Hair and Clothing: Same as Skin": pixels the skin mark misses inside a traced character's bounds count as body pixels
-		//     where the receiving surface is a character's (needs Characters in the BVH).
+		//   PointBodyCloth "Hair and Clothing: Same as Skin": the trace only marks the pixels inside a traced character's bounds that are no body pixels,
+		//     for the Ray Probe's record and the debug view Character Smooth Normal (kBody2Cloth); it also gates PointBodyClothMark.
 		bool PointBodySide = true;
 		bool PointBodySmooth = true;
 		bool PointBodyOnBody = true;
@@ -835,7 +830,7 @@ public:
 		//   VisHairStochastic "Own Hair: Partial Transmission" (kPointBody2HairStoch / kFlagSunHairStoch; the sun, the points and the hair pass).
 		// PointBodyMarkCheck "Skin Mark: Checked Against Last Frame" (D, under the body rules; PrepareCS BodyParams.x 2): the skin mark's taps
 		//   take last frame's mark through the camera reprojection where last frame showed the same depth there, else both candidates with the
-		//   same-surface test (no constant-velocity guess accepted unchecked). Also feeds the sun's own-body rule.
+		//   same-surface test (no constant-velocity guess accepted unchecked).
 		bool VisHairOnCard = true;
 		bool VisHairOnly = true;
 		bool VisHairStochastic = true;
@@ -847,21 +842,20 @@ public:
 		bool VisNearRelease = true;
 		bool VisShadingOffset = false;
 		// (53al) Partial occlusion by thin see-through layers (Point Light Shadows page, under the Reference Rules; shared by the sun and the
-		// points; each off = a16af90db; specs/spec-batch53al.md):
+		// points; specs/spec-batch53al.md):
 		//   VisHairDensityOn "Hair Shadow Density" + VisHairDensity (0 - 1, default 1 = Unreal's groom default): every hair layer a ray
-		//     crosses (own and other actors') lets 1 - density x coverage of the light through, resolved per ray (Visibility.hlsli
-		//     VisDensityBlocks; kPointParamHairDensity / kFlagSunHairDensity). Folds 53af C. in (density 1 = C.); C.'s checkbox applies only
-		//     while this is off.
+		//     crosses (own and other actors') lets 1 - density x coverage of the light through (Visibility.hlsli VisDensityBlocks;
+		//     kPointParamHairDensity / kFlagSunHairDensity / kHairFlagDensity). "Own Hair: Partial Transmission" applies only while this is off.
 		//   VisClothCoverage "Own Clothing Cut-outs: Average Coverage": the receiver's own non-hair cut-outs (fishnet, lace) block with the
 		//     coverage prefiltered over the ray footprint, no 256-texel floor (VisClothBlocks; kPointParamClothCov / kFlagSunClothCov).
 		bool VisHairDensityOn = true;
 		float VisHairDensity = 1.0f;
 		bool VisClothCoverage = true;
 		// (53ax) VisClothStrength "Own Clothing Cut-outs: Shadow Strength" (0 - 1): the fraction of the prefiltered coverage that blocks
-		//   (VisClothBlocks: coverage x strength; Params.w bits 15 - 22 / the sun's World.w bits 8 - 15). 1 = 53al.
+		//   (VisClothBlocks: coverage x strength; Params.w bits 15 - 22 / the sun's World.w bits 8 - 15).
 		// VisCoverageStochastic "Clothing and Hair Shadows: Stochastic (Old)" (Diagnostics): the coverage candidates (own clothing, Hair Shadow
-		//   Density, own hair Partial Transmission) block by a per-ray coin flip on the point lights and the hair pass (53al); off: their
-		//   transmittance is multiplied along the ray (Visibility.hlsli g_visTransmit). The sun keeps the coin flip either way (SIGMA_SHADOW).
+		//   Density, own hair Partial Transmission) block by a random number per ray on the point lights, the hair pass and the sun; off: their
+		//   transmittance is multiplied along the ray (Visibility.hlsli g_visTransmit). On the SIGMA route the sun decides per ray either way (SunTransmitWhyNot).
 		float VisClothStrength = 0.5f;
 		// (53ay) VisAy "Own Body Shadows: 53ay Rules" (Point Light Shadows page, Reference Rules group; master, default on) and its sub-switches
 		//   (bits 0 - 4 of the rules word, Params.y >> 10 of the point, sun and hair traces; no trace reads them):
@@ -1449,7 +1443,7 @@ public:
 	[[nodiscard]] bool IsActiveThisFrame() const { return activeThisFrame; }
 	/// (53b) What Volumetric Shadows' "Soft Sun Shadows by Blocker Distance" takes from Ray Tracing, read with Ray Tracing off too:
 	/// the sun's Penumbra denoiser parameters of the tier in effect (or Custom), the cone from the one "Shadow Edge Softness (sun
-	/// size)" slider, and (Screen Space Shadows: Contact Only) the RT Caster Contact Length with the ray start offset it multiplies.
+	/// size)" slider, and (Screen Space Shadows: Contact Only) the RT Caster Contact Length with the contact base it multiplies.
 	struct SunPenumbraParams
 	{
 		float coneDegrees = 0.27f;
@@ -1458,8 +1452,8 @@ public:
 		std::uint32_t taps = 6;     ///< filter taps per side
 		bool falloff = false;       ///< the tier shrinks the radius with distance
 		float falloffStart = 0.0f, falloffEnd = 0.0f, farScale = 1.0f;
-		float contactScale = 8.0f;                         ///< RT Caster Contact Length (x the ray start offset)
-		float biasConstant = 2.0f, biasPerUnit = 0.0015f;  ///< the ray start offset: units + per unit of distance
+		float contactScale = 8.0f;                         ///< RT Caster Contact Length (x the contact base)
+		float biasConstant = 2.0f, biasPerUnit = 0.0015f;  ///< the contact base (Internal.h kRayBias*): units + per unit of distance
 	};
 	[[nodiscard]] SunPenumbraParams GetSunPenumbraParams() const;
 	/// (47h) This frame's sun shadow mask was written by the trace (outdoors) and "Sun Shadow: Depth Check for Translucent Surfaces" is
@@ -1516,8 +1510,8 @@ public:
 	{
 		return settings.RulesWord();
 	}
-	/// (R1 / R2) This frame's DepthMask carries the skin and actor marks in its low bits (PrepareDepthMask makes them in every path). False: its low
-	/// bits are depth bits.
+	/// (R1 / R2) This frame's DepthMask carries the skin and actor marks in its low bits (PrepareDepthMask makes them whenever a character is traced; no
+	/// trace reads them). False: its low bits are depth bits.
 	[[nodiscard]] bool ActorMarks() const;
 	/// (U1-3) The D3D11 consumers' no-answer counters (package/Shaders/Common/NoAnswerFill.hlsli kNaWord*: the fills and fall-backs decided in
 	/// PV2, the remainder, RTAO's composite and SSRT's band resolve): one raw buffer, cleared on its first use in a frame (last frame's words are
@@ -1656,7 +1650,7 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> prepareBodyCS;
 	std::unique_ptr<ConstantBuffer> bodyMarkCB;
 	bool bodyMarkThisFrame = false;
-	bool bodyMarkMade = false;  // (53ac) this frame's PrepareDepthMask wrote the skin mark (the sun's own-body rule reads it only then)
+	bool bodyMarkMade = false;  // (53ac) this frame's PrepareDepthMask wrote the skin mark (else the flags that asked for it are cleared)
 	// (53v) No Shadow Ghost Next to Bodies: the tight mark this frame (BodyParams.y) and last frame's DepthMask copied before PrepareCS overwrites
 	// it (t4: a static pixel's skin samples must show this surface last frame); depthMaskFrame / Size: the frame and size PrepareCS last wrote.
 	bool bodyMarkTight = false;
@@ -2606,7 +2600,7 @@ private:
 	[[nodiscard]] const char* SoftTerminatorWhyNot() const;
 	/// (U3-3) The switch runs Lighting's terminator term this frame (the traces write the reference normal; Lighting reads it at t67).
 	[[nodiscard]] bool SoftTerminatorInLighting() const { return SoftTerminatorWhyNot() == nullptr; }
-	/// (A2) Hair and sheer cloth in the sun without a coin flip: nullptr when the sun trace takes the coverage candidates by
+	/// (A2) Hair and sheer cloth in the sun: nullptr when the sun trace takes the coverage candidates by
 	/// their expected value this frame (TraceShadowsCS kFlagSunTransmit), else why not (for the status line and the trace).
 	[[nodiscard]] const char* SunTransmitWhyNot() const;
 	std::string aoSmoothFault;  // (47n) Smooth Normals failed this session (its texture / shader): off until RTAO is switched on again

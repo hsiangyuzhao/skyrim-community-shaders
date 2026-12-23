@@ -106,7 +106,7 @@ namespace
 		{ "Ultra: High plus a wider roughness fade (0.40-0.80: satin and worn surfaces too) and rays past the SSR distance limit.",
 			"  Estimate: 1.4-2x High's cost, most in the rain." },
 	};
-	constexpr float kRayBiasConstant = 2.0f, kRayBiasPerUnit = 0.0015f;  // the ray start offset: 2 units + 0.15 % of the distance
+	constexpr float kRayBiasConstant = 2.0f, kRayBiasPerUnit = 0.0015f;  // the contact base: 2 units + 0.15 % of the distance (scaled by the screen-space contact ranges; also the coverage probe's match tolerance)
 	std::string Megabytes(std::uint64_t a_bytes) { return std::format("{:.1f} MB", static_cast<double>(a_bytes) / (1024.0 * 1024.0)); }
 	// (47q) 3 too (High indoors); (48a) up to 6: slots 4 - 5 in a second texture set, allocated only while K > 4.
 	int ValidPointK(int a_value) { return std::clamp(a_value, 1, 6); }

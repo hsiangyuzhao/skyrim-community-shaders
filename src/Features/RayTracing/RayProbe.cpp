@@ -69,7 +69,7 @@ namespace RayProbe
 			return a_geom < inst.memberClasses.size() ? inst.memberClasses[a_geom] : inst.partClass;
 		}
 
-		/// (54n D2) The sun record's receiver (header words 40 - 57: code, flags, smooth origin and normal, triangle, soft terminator), as text lines.
+		/// (54n D2) The sun record's receiver (header words 40 - 57: code, flags, surface position and reference normal, triangle, soft terminator), as text lines.
 		void SunReceiverLines(const Capture& a_capture, const Words& a_w, std::uint32_t S, json& a_out, std::vector<std::string>& a_lines)
 		{
 			const std::uint32_t code = a_w.U(S + 40), flags56 = a_w.U(S + 56);
@@ -78,7 +78,7 @@ namespace RayProbe
 			const std::uint32_t inst = a_w.U(S + 50), geom = a_w.U(S + 51), prim = a_w.U(S + 52);
 			a_out["receiverCharacter"] = body;
 			if (!body) {
-				a_lines.push_back("  receiver: not a ray-traced character (the sun's receiver probe found none)");
+				a_lines.push_back("  receiver: not a ray-traced character (the receiving surface's entry found none)");
 				return;
 			}
 			const auto ns = a_w.V(S + 45);
@@ -89,8 +89,8 @@ namespace RayProbe
 			a_out["receiverSmoothNormal"] = Vec(ns);
 			a_lines.push_back(std::format("  receiver: {} -- {} (primitive {}), character key {:06X}", PartClassName(ShapeClass(a_capture, inst, geom)),
 				ShapeName(a_capture, inst, geom), prim, code & 0xFFFFFFu));
-			const char* kind = smooth == 1u ? "smooth (skinned vertex) normal" : smooth == 2u ? "flat start normal (no surface record)" :
-			                   smooth == 3u || smooth == 5u ? "cut-out card side" : "no smooth start";
+			const char* kind = smooth == 1u ? "smooth (skinned vertex) normal" : smooth == 2u ? "flat triangle normal (no smooth surface there)" :
+			                   smooth == 3u || smooth == 5u ? "cut-out card side" : "no reference normal";
 			a_lines.push_back(std::format("  receiver {}: {}{}", kind, VecText(ns), smooth == 0u ? " (unused)" : ""));
 		}
 
@@ -172,7 +172,7 @@ namespace RayProbe
 			add(kStatusFirst, "first-ranked lamp (skips the cuts)");
 			add(kStatusTraced, "traced");
 			add(kStatusSkip, "inside the fixture clearance (lit, no ray)");
-			add(kStatusInto, "behind the receiving triangle (blocked, no ray)");
+			add(kStatusInto, "beam-like ray from a surface facing away from its source (blocked, no ray)");
 			add(kStatusBeam, "beam-like ray");
 			add(kStatusOwn, "character receiver");
 			add(kStatusCharTest, "character ray traced");
@@ -183,9 +183,9 @@ namespace RayProbe
 		std::string StartRule(const Words& a_w)
 		{
 			if (a_w.U(23) != 1u)  // header: recv.smooth
-				return "the receiving surface itself (no smooth normal)";
+				return "the receiving surface (no smooth surface there)";
 			const float lift = a_w.F(55);
-			return lift > 0.01f ? std::format("the smooth surface (convex: {:.2f} units off the triangle)", lift) : std::string("the smooth surface (concave / flat: on the triangle)");
+			return lift > 0.01f ? std::format("the receiving surface, moved off along its smooth normal (the smooth surface lies {:.2f} units off the triangle)", lift) : std::string("the receiving surface, moved off along its smooth normal (the smooth surface touches the triangle)");
 		}
 	}
 
@@ -273,15 +273,15 @@ namespace RayProbe
 			lines.push_back(std::format("  part class: {}{}", recvKnown ? PartClassName(recvClass) : "not a ray-traced character (or unknown)",
 				recvKnown ? std::format(" -- shape {} (primitive {})", ShapeName(a_capture, w.U(20), w.U(21)), PrimText(a_capture, w.U(20), w.U(21), w.U(22))) : std::string()));
 			if (w.U(23) == 1u)
-				lines.push_back(std::format("  smooth (skinned vertex) normal {}, smooth-start origin {}, lift {:.2f}", VecText(w.V(27)), VecText(w.V(24)), w.F(55)));
+				lines.push_back(std::format("  smooth (skinned vertex) normal {}, surface position {}, smooth surface {:.2f} off the triangle", VecText(w.V(27)), VecText(w.V(24)), w.F(55)));
 			else
-				lines.push_back("  smooth normal: none (no smooth start for this pixel)");
-			// The receiver probe's own candidates (light record 7).
+				lines.push_back("  smooth normal: none (no smooth surface at this pixel)");
+			// The receiver probe's own candidates (light record 7: no trace writes them now, count 0).
 			{
 				const std::uint32_t count = std::min(w.U(kProbeLightBase + kProbeRecvLight * kProbeLightWords + 32), kProbeCandMax);
 				const auto list = ReadList(w, kProbeCandBase + kProbeRecvLight * kProbeCandPerLight * kProbeCandWords, count);
 				json cands = json::array();
-				lines.push_back(std::format("  receiver probe candidates: {}", count));
+				lines.push_back(std::format("  receiver probe candidates (no longer recorded): {}", count));
 				for (const auto& c : list) {
 					cands.push_back(CandidateJson(a_capture, c));
 					lines.push_back(CandidateText(a_capture, c));
@@ -298,9 +298,9 @@ namespace RayProbe
 				point["sharedRules"] = { { "ownBodyBelowSmoothTested", (body2 & 128u) != 0u }, { "receivingTriangleBySide", (body2 & 256u) != 0u },
 					{ "ownHairOrdinaryCaster", (body2 & 512u) != 0u }, { "waterCharactersFromSurface", (body2 & 1024u) != 0u },
 					{ "facetScaleHitsIgnored", (body2 & 16384u) != 0u }, { "shadingOffset", (body2 & 32768u) != 0u } };  // (53ai)
-				lines.push_back(std::format("  shared rules (53ac): below the smooth surface tested {}, receiving triangle by its side {}, own hair as caster {}, water from the surface {}",
+				lines.push_back(std::format("  shared rules (53ac; switches sent, read by no trace): below the smooth surface tested {}, receiving triangle by its side {}, own hair as caster {}, water from the surface {}",
 					(body2 & 128u) ? "on" : "off", (body2 & 256u) ? "on" : "off", (body2 & 512u) ? "on" : "off", (body2 & 1024u) ? "on" : "off"));
-				lines.push_back(std::format("  terminator rules (53ai): facet-scale hits ignored {}, shading offset {}", (body2 & 16384u) ? "on" : "off", (body2 & 32768u) ? "on" : "off"));
+				lines.push_back(std::format("  terminator rules (53ai; switches sent, read by no trace): facet-scale hits ignored {}, shading offset {}", (body2 & 16384u) ? "on" : "off", (body2 & 32768u) ? "on" : "off"));
 			}
 			point["K"] = w.U(32);
 			point["threshold"] = w.F(33);
@@ -485,7 +485,7 @@ namespace RayProbe
 			sun["maxRayLength"] = w.F(S + 22);
 			sun["rayOrigin"] = Vec(world(w.V(S + 23)));
 			sun["coneTan"] = w.F(S + 32);
-			// (53ac) Sun: Own Body From the Smooth Surface: the receiver (words 40 - 47).
+			// (53ac) The receiver (words 40 - 47); flag 2 of word 41: the switch Sun: Own Body From the Smooth Surface.
 			const std::uint32_t sunRecv = w.U(S + 40), sunRecvFlags = w.U(S + 41);
 			const bool sunOwnRule = (sunRecvFlags & 2u) != 0u;
 			const bool sunRecvBody = sunRecv != 0u && sunRecv != 0xFFFFFFFFu && (sunRecv & 0x40000000u) != 0u;
@@ -508,10 +508,10 @@ namespace RayProbe
 					lines.push_back(std::format("  ray segment (U2): start offset {:.6f}, direction {}, TMin 0, TMax {:.1f}; receiving-triangle hits {} (from a character's outer side: {} staying there, {} across its own plane), hits behind the light {}",
 						w.F(S + 33), VecText(w.V(S + 34)), w.F(S + 37), w.U(S + 38), w.U(S + 61), w.U(S + 62), w.U(S + 39)));
 				}
-				lines.push_back(std::format("  own body: {}", !sunOwnRule ? "53aa rule (own hits nearer than the character tMin ignored)" :
-					(!sunRecvBody ? "rule on, the pixel is not on an opaque ray-traced character (53aa rays)" :
-					((sunRecvFlags & 1u) ? std::format("tested from the smooth start {} (53ac shared rules)", VecText(world(w.V(S + 42)))) :
-										   std::string("rule on, no smooth start (no surface record): 53aa rays")))));
+				lines.push_back(std::format("  own body: {}", !sunOwnRule ? "switch 'Sun: Own Body From the Smooth Surface' off" :
+					(!sunRecvBody ? "the pixel is not on an opaque ray-traced character" :
+					((sunRecvFlags & 1u) ? std::format("surface position {} (smooth surface)", VecText(world(w.V(S + 42)))) :
+										   std::string("no smooth surface at this pixel")))));
 				// (54n D2) The receiver (shape, part class, smooth normal: words 45 - 47, 50 - 52); (54n D1) the soft terminator (word 56
 				// bit 0).
 				{

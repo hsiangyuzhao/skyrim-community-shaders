@@ -457,7 +457,7 @@ namespace RayTracingCharacterCore
 			}
 			o_out.hand = onHand > 0.5 * all;
 		}
-		// (53v) Smooth-Surface Ray Start: the vertex normals, skinned with the positions (SkinCharactersCS). (54o E2c) Made by the one builder
+		// (53v) The vertex normals, skinned with the positions (SkinCharactersCS). (54o E2c) Made by the one builder
 		// (CharacterVertexNormals.h): with Face Normals Follow Expressions on, a face part (RayTracingVertexNormals::FacePart) by the crease rule
 		// from its positions (the Backend rebuilds it with the same builder on every rest update); every other part, and every part with the
 		// switch off, by the 54n weld rule.
@@ -541,8 +541,8 @@ namespace RayTracingCharacterCore
 			}
 			material.alphaScale = f.materialAlpha;
 			std::copy_n(f.uv, 4, material.uvTransform);
-			// (53af) The own-hair caster rule: hair class (the same 53z classification as Diagnostics > Per Shape "class: hair") and the raster
-			// alpha test as the picture draws it (stochastic own-hair alpha passes what the picture never draws).
+			// (53af) Hair class (the same 53z classification as Diagnostics > Per Shape "class: hair") and the raster
+			// alpha test as the picture draws it (read by Visibility.hlsli's hair and layer rules).
 			// (53az) kAlphaFlagCharacter: a character's record (the cut-out policies of 53az apply to characters only).
 			constexpr std::uint8_t kPartHair = 3;  // RayProbe::kPartHair
 			material.flags = (f.partClass == kPartHair ? RayTracingRT::kAlphaFlagHair : 0u) | RayTracingRT::kAlphaFlagCharacter |

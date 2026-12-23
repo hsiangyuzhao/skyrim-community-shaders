@@ -14,11 +14,10 @@
 //      camera ray passes a character's bounds (the traces' spheres) and inside the traced rect are probed; nothing else is written.
 //   2. From that point, per slot of the pixel's point trace (PLIdx: the same sources, the same slots Lighting looks the lights up in), one
 //      ray toward the source's emitter disc as the point trace's (clearance, beams, spots, the carrier's own light rule), and one sun ray in
-//      the sun's cone. The scene ray is the point trace's Blocked(); the character ray (HairCharBlocked) counts every character hit
-//      except the receiving triangle itself (a ray never starts inside the card it leaves: the own-primitive exclusion) and
-//      except what the carrier / player's-own-light rules leave out; the wearer's own hair cards are tested like the 53af own-hair rule
-//      (Partial Transmission with kHairStoch), every other cut-out at its ray-tracing alpha test. Other hair cards of the same head do block:
-//      hair-on-hair shadow (depth) stays.
+//      the sun's cone. The scene ray is the point trace's Blocked(); the character ray (HairCharBlocked) counts every character hit except the
+//      receiving triangle itself (left out by its id) and what the carrier / player's-own-light rules leave out; the wearer's own hair cards
+//      go by VisOwnCutBlocks (Hair Shadow Density, else Partial Transmission with kHairStoch), every other cut-out by VisCutBlocks (hair by
+//      Hair Shadow Density, else its ray-tracing alpha test). Other hair cards of the same head do block: hair-on-hair shadow (depth) stays.
 //   3. Denoising: none of its own, on every route -- one ray per light per pixel and frame, accumulated by the upscaler's history (DLSS RR
 //      takes the raw rays as it does the point trace's on its route; the water rays likewise have no filter). A 3 x 3 same-layer box was
 //      tried: on the user's hair (tools/bodyrender aj) it halved the temporal std after accumulation but doubled the error against the
@@ -30,9 +29,9 @@
 // Lighting (PointLightShadows.hlsli HairEntry) uses it only where the tag is this frame's (LightLimitFix strict flags bits 24 - 31) and its
 // own fragment lies at that distance (kHairTolerance), else the 53w rule as before.
 //
-// (53aj B5) "Skin: Transmission Not Cut by Shadows" (kHairTrans): pixels with no hair answer whose depth-buffer surface is a character's (the
-// skin mark when valid) get the TRANSMISSION visibility of the same slots and the sun: the scene ray, then every other actor -- the receiving
-// character itself never blocks (the light crosses the body; its thickness is the transmittance's business). This is Jimenez et al.'s
+// (53aj B5) "Skin: Transmission Not Cut by Shadows" (kHairTrans): pixels with no hair answer whose depth-buffer surface is a character's skin (the
+// receiving surface's entry: its found triangle's skin bit) get the TRANSMISSION visibility of the same slots and the sun: the scene ray, then every
+// other actor and the character's own hair cards -- its body never blocks (the light crosses the body; its thickness is the transmittance's business). This is Jimenez et al.'s
 // separable-SSS transmittance (2010 / 2015) with ray tracing: there the thickness comes from the shadow map's depth, so an outside occluder
 // still blocks and only the body itself is crossed. Lights in front of the skin (N . L > kTransFrontCos) get no ray. Entry: x = kTransEntry |
 // tag (sign bit: the distance reads -0, never a hair match), y as above. Lighting (TransmissionVisibility / TransmissionSun) takes it for the
@@ -40,7 +39,7 @@
 //
 // Constants: the point trace's PLConstants (same root signature, Backend::RecordHairPass sets its own copy):
 //   InvViewProj, RenderSize, Rect, Spheres, Bounds, Bias.w (emitter radius), Extra.w (carrier clearance): as the point trace;
-//   Params.x = the kHair* flags (bit pattern), y = frame, z = the point trace's flags (only kFlagWhiteNoise / kFlagBlueNoise / (53am) kFlagBeamOpening read), w = tag;
+//   Params.x = the kHair* flags (bit pattern), y = frame + 1024 x the rules word, z = the point trace's flags (only kFlagWhiteNoise / kFlagBlueNoise / (53am) kFlagBeamOpening read), w = tag;
 //   Sun.xyz = to the sun, Sun.w = tan of the sun cone's half angle; Extra.x = the sun ray's length.
 
 #define PL_HAIR_PASS 1
@@ -65,11 +64,11 @@ static const uint kHairTrans = 64u;       // (53aj B5) skin receivers: the trans
 static const float kTransFrontCos = 0.5;  // a light this far in front of the skin (N . L above it) transmits nothing: no ray (no answer)
 static const uint kTransEntry = 0x80000000u;  // HairLayer.x of a skin (transmission) entry: sign bit + tag (distance -0: never a hair match)
 // (53al2) Hair Shadow Density (RayTracing.cpp kHairFlagDensity): hair cards shadow a hair pixel (and, 53ap, the B5 skin receivers' transmission ray) by density x coverage (Visibility.hlsli
-// VisDensityBlocks; the density x 255 in bits 8 - 15 of Params.x). Own Clothing Cut-outs: Average Coverage does not apply to hair receivers
-// (this pass has no character TMin split to fix: every cut-out is tested at its ray-tracing alpha test).
+// VisDensityBlocks; the density x 255 in bits 8 - 15 of Params.x). Own Clothing Cut-outs: Average Coverage does not apply in this pass: cut-outs other
+// than hair are tested at their ray-tracing alpha test.
 static const uint kHairDensity = 0x10000u;  // (53ap) bit 16: 32 - 64 are kHairOwn / kHairTrans, 8 - 15 the density
 // (53ax) bit 17: deterministic transmittance for the coverage candidates (Visibility.hlsli g_visTransmit; RayTracing.cpp kHairFlagTransmit):
-// hair under Hair Shadow Density and own hair under Partial Transmission scale the ray's light instead of the per-ray coin flip.
+// hair under Hair Shadow Density and own hair under Partial Transmission scale the ray's light. Off: they block per ray (VisXi).
 static const uint kHairTransmit = 0x20000u;
 static uint g_hairBudgetRays = 0u;  // (53az) this pixel's character rays that went past the cut-out budget (RayCounter word 12)
 static const uint kHairRayWord = 8u;      // RayCounter words: [8] rays of this pass (not in [0]: the point trace's count stays its own), [9] hair pixels answered
@@ -94,9 +93,9 @@ static const float kHairSunTan = 1.0e-3;  // a sun cone narrower than this: the 
 #define RL_MASK g_recvMask
 #include "RayLibTrace.inl"
 
-/// The character ray of a hair receiver (step 2): every character hit blocks, except the receiving triangle, the carrier's
-/// own instances past ownerTMax (owner != 0) and undrawn cut-out texels; the wearer's own hair cards by VisOwnCutBlocks (a_stoch: Partial
-/// Transmission), other cut-outs by AlphaBlocks ((53al2) VisCutBlocks: hair cards under Hair Shadow Density); past kAlphaCandidateBudget rejected cut-out candidates the ray counts as blocked.
+/// The character ray of a hair receiver (step 2): every character hit blocks, except the receiving triangle, what VisCarrierSkip leaves out (owner != 0)
+/// and undrawn cut-out texels; the wearer's own hair cards by VisOwnCutBlocks (a_stoch: Partial Transmission), other cut-outs by VisCutBlocks; past
+/// kAlphaCandidateBudget rejected cut-out candidates VisBudgetBlocks decides.
 // (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_HAIR_CHAR_BLOCKED (its rule logic in RayLibFilters.inl).
 #define RL_ROW kChar
 #define RL_FILTER RL_F_HAIR_CHAR_BLOCKED
@@ -125,10 +124,10 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 	return u;
 }
 
-/// (53aj B5) The transmission ray's character part: every other actor blocks (cut-outs at their RT alpha test, budget as the point trace), the
+/// (53aj B5) The transmission ray's character part: every other actor blocks (cut-outs by VisCutBlocks, budget as the point trace), the
 /// receiving character's body never does (the light passes through the body: its thickness is the transmittance's business) -- its own hair
 /// cards do, by the point trace's own-hair rule (VisOwnCutBlocks, a_stoch: Partial Transmission), as a shadow map would hold them; a carried light's
-/// carrier only farther than the clearance from the light (owner / ownerTMax, as the point trace).
+/// carrier by VisCarrierSkip (owner / ownerTMax), as the point trace.
 // (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_EXT_CHAR_BLOCKED (its rule logic in RayLibFilters.inl).
 #define RL_ROW kChar
 #define RL_FILTER RL_F_EXT_CHAR_BLOCKED
@@ -174,8 +173,8 @@ float HairLampSeg(RaySurface a_s, PLSource src, float3 a_target, bool a_beamLike
 	rays += 1u;
 	[branch] if (!blocked)
 	{
-		// (46d) The player's own light: the player is not tested, only the other actors; (46e / 46q) a carried light: the carrier only farther than
-		// the clearance from the light (the segment's ownerTMax).
+		// (46d) The player's own light: the player is not tested, only the other actors; a carried light: VisCarrierSkip (the hand and the held item by
+		// identity, else the carrier past the segment's ownerTMax).
 		const bool ownLight = (src.Info.x & kSourceNoPlayer) != 0u;
 		const uint owner = src.Info.w & kOwnerMask;  // (R2) + kCarriedHand
 		if (a_skin)

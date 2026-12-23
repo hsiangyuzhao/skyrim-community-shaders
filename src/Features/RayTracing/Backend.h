@@ -129,8 +129,8 @@ namespace RayTracingRT
 		float uvTransform[4] = { 0.0f, 0.0f, 1.0f, 1.0f };  // offset xy, scale zw
 		std::uint32_t flags = 0;  // (53af) AlphaInfoGpu::flags: kAlphaFlagHair | kAlphaFlagGreater | raster threshold (0-255) << 8
 	};
-	// (53af) AlphaMaterial::flags (Visibility.hlsli kAlphaFlag*): the shape is hair class (the 53z part class; the own-hair caster rule's "Hair
-	// Only"), its raster alpha test is "greater" (else greater-or-equal), and bits 8 - 15 its raster threshold (stochastic own-hair alpha).
+	// (53af) AlphaMaterial::flags (Visibility.hlsli kAlphaFlag*): the shape is hair class (the 53z part class), its raster alpha test is "greater"
+	// (else greater-or-equal), and bits 8 - 15 its raster threshold (read by the hair and layer rules there and by the hair pass's HairProbe).
 	inline constexpr std::uint32_t kAlphaFlagHair = 1u;
 	inline constexpr std::uint32_t kAlphaFlagGreater = 2u;
 	inline constexpr std::uint32_t kAlphaFlagCharacter = 4u;  // (53az) a character's record (Visibility.hlsli kAlphaFlagCharacter)
@@ -191,8 +191,8 @@ namespace RayTracingRT
 		// (48g) Capture Materials: kAttributeWords per triangle (MaterialAttributes.h: corner texcoords, no face normal: the trace faces the
 		// ray), kept in the attribute buffer for the shape's life. Empty = none.
 		std::vector<std::uint32_t> attributes;
-		// (53v) Smooth-Surface Ray Start: one octahedral snorm16 x 2 unit normal per vertex (the mesh's own space; skinned with the positions).
-		// Uploaded after the rest vertices; empty (or the wrong size) = none (the shape has no smooth start).
+		// (53v) One octahedral snorm16 x 2 unit normal per vertex (the mesh's own space; skinned with the positions), for the surface records.
+		// Uploaded after the rest vertices; empty (or the wrong size) = none (the shape has no surface records).
 		std::vector<std::uint32_t> normals;
 		std::uint32_t boneCount = 0;
 		// (46m) Merge Character Parts: an opaque shape traced only inside its character's merged BLAS (SkinDraw::group);
@@ -356,7 +356,7 @@ namespace RayTracingRT
 		float tessMaxLiftLast = 0.0f;     // its largest Phong displacement from the flat triangles (rest pose)
 	};
 
-	/// (53v; S1.2 review, moved from SkinStats into the normals owner unit) Smooth-Surface Ray Start: surface records made last frame
+	/// (53v; S1.2 review, moved from SkinStats into the normals owner unit) The character surface records made last frame
 	/// (triangles; SkinSurfaceCS), the record buffer (allocated), merged characters with records last frame and those left without (a held
 	/// BLAS, a shape without normals, the buffer could not grow). Backend::GetNormalsStats.
 	struct NormalsStats
@@ -453,11 +453,11 @@ namespace RayTracingRT
 	{
 		float invViewProj[16];
 		float toSun[4];      // xyz, w = tan(cone half angle)
-		float params[4];     // rays, frame, flags (bit pattern), max ray length
+		float params[4];     // rays, frame + 1024 x the rules word, flags (bit pattern), max ray length
 		float renderSize[4]; // w, h, 1/w, 1/h
 		float rect[4];       // camera-relative xy min / max
-		float bias[4];       // constant, per unit distance, coverage probe
-		float world[4];      // (45j) camera world position (world-locked noise)
+		float bias[4];       // the coverage probe's match tolerance (constant, per unit of distance) and length; w unused (kept: the layout does not move)
+		float world[4];      // (45j) camera world position (world-locked noise); w Hair Shadow Density / Shadow Strength (TraceShadowsCS worldW)
 		float extra[4];      // (45k) x adaptive extra rays; (45l) y / z distance fall-off start / end (units), w pattern bits
 		float spheres[8];    // (45l) character bounds, camera-relative xyz + radius: [0..3] player, [4..7] the other actors (r 0 = none)
 	};
@@ -469,12 +469,12 @@ namespace RayTracingRT
 		float invViewProj[16];
 		float renderSize[4];  // w, h, 1/w, 1/h
 		float rect[4];        // camera-relative xy min / max
-		float params[4];      // sources to scan ((53t) + 256 x the kBody2* word), frame, flags (bit pattern), K
-		float bias[4];        // constant, per unit distance, character ray TMin, emitter radius
-		float extra[4];       // least traced share, least absolute contribution, least share of the sun light at a sunlit pixel, unused
+		float params[4];      // sources to scan ((53t) + 256 x the kBody2* word), frame + 1024 x the rules word, flags (bit pattern), K + the kParam* bits
+		float bias[4];        // x / y / z unused (kept: the layout does not move), w emitter radius
+		float extra[4];       // least traced share, least absolute contribution, least share of the sun light at a sunlit pixel, carrier clearance
 		float spheres[8];     // character bounds, as TraceConstants::spheres
 		float sun[4];         // to the sun (world axes), its strength (brightest channel; 0 = no sun gate)
-		float bounds[4];      // (46c) interior: camera-relative z min / max of the captured interior (with rect = its xy), z ray margin, w unused
+		float bounds[4];      // (46c) interior: camera-relative z min / max of the captured interior (with rect = its xy), z ray margin, w tan of the window beams' half angle
 	};
 	static_assert(sizeof(PointTraceConstants) == 52 * 4);
 
@@ -485,8 +485,8 @@ namespace RayTracingRT
 		float renderSize[4];  // w, h, 1/w, 1/h
 		float rect[4];        // camera-relative xy min / max
 		float params[4];      // frame, flags (bit pattern), ray length (units), unused
-		float fade[4];        // weight falls from x to 0 at y (units from the camera), z constant ray offset, w per unit of distance
-		float extra[4];       // character ray TMin, (46t) detail length (units), near-only directions besides the long one, unused
+		float fade[4];        // weight falls from x to 0 at y (units from the camera), z / w unused (kept: the layout does not move)
+		float extra[4];       // near range of a card receiver's own cut-outs (AO_OWN_CARD), (46t) detail length (units), near-only directions besides the long one, unused
 		float spheres[8];     // character bounds, as TraceConstants::spheres
 	};
 	static_assert(sizeof(AOTraceConstants) == 44 * 4);
@@ -503,8 +503,8 @@ namespace RayTracingRT
 	{
 		float invViewProj[16];
 		float renderSize[4];  // w, h, 1/w, 1/h
-		float params[4];      // frame, flags (bit pattern), max ray length (units), unused
-		float bias[4];        // constant ray offset, per unit of distance, character ray TMin, unused
+		float params[4];      // frame, flags (bit pattern), max ray length (units), camera world z
+		float bias[4];        // x / y / z unused (kept: the layout does not move), w the packed Max Distance limits
 		float spheres[8];     // character bounds, as TraceConstants::spheres
 		float sun[4];         // (48g) RT_MATERIAL: xyz the direction to the sun (world), w 1 = trace a sun visibility ray from front-facing hits
 	};
@@ -593,7 +593,7 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kHairFlagOwn = 32u;       // TraceHairCS kHairOwn: hair receivers (Hair: Own Shadow Rays)
 	inline constexpr std::uint32_t kHairFlagTrans = 64u;     // kHairTrans: skin receivers, transmission visibility (Advanced Skin B5)
 	// (53al2) Hair Shadow Density: TraceHairCS kHairDensity, the density x 255 in bits 8 - 15 of the same word (Params.x is a bit pattern).
-	inline constexpr std::uint32_t kHairFlagDensity = 0x10000u;  // (53ap) bit 16 (32 - 128: Own / Trans / SkinMark; 8 - 15: the density)
+	inline constexpr std::uint32_t kHairFlagDensity = 0x10000u;  // (53ap) bit 16 (32 / 64: Own / Trans; 8 - 15: the density)
 	inline constexpr std::uint32_t kHairDensityShift = 8u;
 	inline constexpr std::uint32_t kHairFlagTransmit = 0x20000u;  // (53ax) TraceHairCS kHairTransmit: coverage candidates by transmittance
 	inline constexpr std::uint32_t kHairSkinReliefShift = 19u;    // (contract T) TraceHairCS bits 19 - 26: SkinReliefCode, thousandths of a unit
@@ -635,7 +635,7 @@ namespace RayTracingRT
 		float zParams[4]{};           // slice distribution scale, offset, distribution; w the RT fade (0..1)
 		float camera[4]{};            // CameraData x, z, w; w frame index
 		float rect[4]{};              // camera-relative traced xy min / max
-		float lights[4]{};            // sources to scan, hand-off band, ray start offset, beam exit margin
+		float lights[4]{};            // sources to scan, hand-off band, unused (kept: the layout does not move), beam exit margin
 		float bounds[4]{};            // interior z min / max (camera-relative)
 		float renderSize[4]{};        // w, h, 1 / w, 1 / h
 	};
@@ -1000,7 +1000,7 @@ namespace RayTracingRT
 		// kSegReflect (reflection words 10 - 14), kSegFog (fog words 8 - 12, per read-back: the fog kernels count no frames of their own).
 		static constexpr std::size_t kSegSun = 0, kSegPoint = 1, kSegHair = 2, kSegAO = 3, kSegReflect = 4, kSegFog = 5, kSegPasses = 6, kSegCounters = 5;
 		std::array<std::array<std::int64_t, kSegCounters>, kSegPasses> segPerFrame{ { { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 } } };
-		std::int64_t ayBodyPixelsPerFrame = -1, ayAddedPixelsPerFrame = -1;  // (53ay) words 10 / 11: body receivers, of which found by this frame's probe alone
+		std::int64_t ayBodyPixelsPerFrame = -1, ayAddedPixelsPerFrame = -1;  // (53ay) words 10 / 11: body pixels; 11 is not counted by the trace
 		std::int64_t azHairBudgetRaysPerFrame = -1, azPointBudgetPerFrame = -1, azUnreadablePerFrame = -1;  // (53az) words 12 / 13 / 14
 		// (50f) Word 3 (pixels with a traced light) is counted on every point trace now. The newest read-back: the point trace it belongs to
 		// (PointLightInput serial, 0 = none yet) and how many traces it covered (1 = that trace's own count, contexts are collected in
@@ -2295,7 +2295,7 @@ namespace RayTracingRT
 			void* worldSurfIndexMapped = nullptr;
 			std::uint32_t worldSurfIndexCapacity = 0;
 			bool worldSurfIndexWritten = false;  // this submission's TLAS wrote it
-			// (53v) Smooth-Surface Ray Start: this frame's character surface table (the normals unit's, see Backend::StageCharSurface).
+			// (53v) This frame's character surface table (the normals unit's, see Backend::StageCharSurface).
 			CharacterNormalsTable normalsTable;
 			// (53z) The debug tools' class table of this submission (upload heap, persistently mapped; words) and whether it carries a probe frame
 			// (its record and pixel copies are read back with the timestamps).
@@ -2794,7 +2794,7 @@ namespace RayTracingRT
 			// ... and of the copy its own BLAS holds (a shape with a BLAS of its own: built / refit in the frame it is skinned), with the rest
 			// version that skinning read.
 			std::uint32_t blasPoseFrame = 0, blasMorphFrame = 0, blasRest = 0;
-			// (53v) Smooth-Surface Ray Start: the rest range holds the vertex normals after the vertices (at RestNormalOffset), the output range the
+			// (53v) The rest range holds the vertex normals after the vertices (at RestNormalOffset), the output range the
 			// skinned ones after the skinned positions (at OutputNormalOffset); false = none (SkinCharactersCS skips them, no surface record).
 			bool normals = false;
 			// (R3) The draw copies' test: kHairTwinSamples rest positions (Characters' kContentSamples sampling: vertex (2i + 1) x count / 32), taken
@@ -3243,7 +3243,7 @@ namespace RayTracingRT
 		};
 		CharacterNormals normals_;
 		/// (S1.2 review) The record pipeline (SkinCharactersCS with SKIN_SURFACE), on the skinning root signature in a_desc; called where the
-		/// skinning pipeline is made. Not fatal: characters are then traced without their smooth start.
+		/// skinning pipeline is made. Not fatal: no character geometry then has a surface record.
 		void NormalsCreatePipeline(D3D12_COMPUTE_PIPELINE_STATE_DESC a_desc);
 		/// (S1.2 review) A context's table at shutdown (unmapped; the context is reset after).
 		static void NormalsReleaseContext(CommandContext& a_context);

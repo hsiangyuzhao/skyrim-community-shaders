@@ -227,7 +227,7 @@ add_custom_command(
     COMMENT "Compiling Ray Tracing DXIL (SkinCharactersCS, cs_6_5)"
     VERBATIM
 )
-# (53v) The surface record pass (Smooth-Surface Ray Start): the same source with SKIN_SURFACE.
+# (53v) The surface record pass (character surface records): the same source with SKIN_SURFACE.
 set(CS_RT_SKIN_SURFACE_SHADER_HEADER
     "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/SkinSurfaceCS.dxil.h"
 )

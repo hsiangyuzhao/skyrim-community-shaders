@@ -65,8 +65,8 @@ struct DispatchParameters
 	float4 CameraData;    // SharedData::CameraData layout (far, near, far - near, far * near)
 	float3 SunDirVS;      // direction towards the sun, view space, normalized
 	float2 ProjInfo;      // 1 / P00, 1 / P11 of the camera projection
-	float RtContactScale;  // (45k) RT_CASTER_MASK: contact range of ray-traced occluders, in multiples of the ray tracer's bias
-	float2 RtBias;         // (45k) the ray tracer's bias: constant, per unit of distance
+	float RtContactScale;  // (45k) RT_CASTER_MASK: contact range of ray-traced occluders, in multiples of RtBias
+	float2 RtBias;         // (45k) the contact base: constant, per unit of distance
 	uint RtTileMask;       // (47r) RT_CASTER_MASK: RTCasterTiles holds the per-8x8-tile summary of RTCasterMask
 	float SoftShadowAngle;  // (52e) Soft Shadows: angle of the scaled sun disc in radians (0 = off); the penumbra radius goes to PenumbraTexture
 	float PenumbraNorm;     // (52e) 1 / the penumbra radius cap in pixels (PenumbraTexture holds radius x PenumbraNorm)
@@ -218,8 +218,8 @@ groupshared half DepthData[READ_COUNT * WAVE_SIZE];
 #	if defined(RT_CASTER_MASK)
 // (45k) Ray Tracing "non-RT casters only": RTCasterMask (the ray tracer's visibility texture,
 // declared by RaymarchCS before this include) has bit 4 of its alpha set where the visible surface
-// is a ray-traced caster. Such occluder samples shadow only within a short contact range (the gap
-// the ray tracer's start offset leaves); farther along the light ray only the ray tracer shadows.
+// is a ray-traced caster. Such occluder samples shadow only within a short contact range (RtContactScale x RtBias); farther along the light ray only
+// the ray tracer shadows.
 groupshared uint RtCasterData[READ_COUNT * WAVE_SIZE];
 
 // (46q) uv is over the full-size depth texture; the mask may be render-sized (Size Buffers to Render Resolution) with the same

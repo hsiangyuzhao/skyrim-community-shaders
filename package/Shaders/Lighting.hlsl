@@ -4785,7 +4785,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		[branch] if (ssplsRun)
 		{
 			float3 lightDirectionVS = FrameBuffer::WorldToView(light.positionWS[eyeIndex].xyz, true, eyeIndex) - viewPosition.xyz;
-			// (46y) Contact length for traced occluders: the tag's eighths x the trace's start offset (RayTracing.cpp kRayBiasConstant
+			// (46y) Contact length for traced occluders: the tag's eighths x the contact base (RayTracing Internal.h kRayBiasConstant
 			// + kRayBiasPerUnit x the distance to the camera). -1: every occluder counts.
 			const float ssplsRtContact = ssplsNonRT ? float((light.rtShadow >> 16) & 0xFFu) * 0.125 * (2.0 + 0.0015 * length(viewPosition.xyz)) : -1.0;
 			float SSPLSShadow = lerp(1.0, ScreenSpacePointLightShadows::GetShadow(LinearSampler, viewPosition, screenNoise, lightDirectionVS, ssplsSteps, light.radius, eyeIndex, light.lightFlags & LightLimitFix::LightFlags::Shadow, ssplsRtContact), SharedData::ssplsSettings.Strength * ssplsWeight);

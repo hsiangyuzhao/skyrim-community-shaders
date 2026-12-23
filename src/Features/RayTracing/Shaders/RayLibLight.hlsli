@@ -24,7 +24,7 @@
 #define kRcReflectHit 6u
 
 // Light rows (each names the S1.3 ray rows of RayLib.hlsli it uses).
-#define kLvSunPrepass 1u      // kSunPrepass_Any / _Closest, kSunChar_*            TraceShadowsCS
+#define kLvSunPrepass 1u      // kSunPrepass_Any / _Closest, CharacterTable          TraceShadowsCS
 #define kLvPointSlot 2u       // kPointSlot (+ character filters)                  TracePointLightsCS
 #define kLvPointRemainder 3u  // kPointSlot                                        TracePointLightsCS
 #define kLvPointWater 4u      // kPointSlot                                        TracePointLightsCS

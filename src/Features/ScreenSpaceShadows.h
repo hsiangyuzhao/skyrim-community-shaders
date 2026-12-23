@@ -46,7 +46,7 @@ public:
 		uint EnableSoftShadows = 1;
 		uint EdgeSmoothing = 1;       ///< (45 SSS) 3x3 depth-aware blur of the mask, per frame only; (45o) always on, not saved
 		// (45k) Set per frame by Ray Tracing ("non-RT casters only"), not saved: contact range of
-		// ray-traced occluders in multiples of the ray tracer's start offset (constant + per unit).
+		// ray-traced occluders in multiples of the contact base (constant + per unit of distance; RayTracing Internal.h kRayBias*).
 		float RtContactScale = 0.0f;
 		float RtBiasConstant = 0.0f;
 		float RtBiasPerUnit = 0.0f;

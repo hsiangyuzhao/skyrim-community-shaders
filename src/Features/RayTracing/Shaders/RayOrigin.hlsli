@@ -205,7 +205,7 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 	// ray leaves from); only a cut-out (no dark side) restarts behind its card when the light is behind it.
 #if defined(RO_WORLD_SURF)
 	// (fix54m F4) An opaque own triangle facing away with a smooth record: the smooth surface decides (RoSmoothStart); without a record the
-	// rules below (F3 / 54l) decide as before.
+	// rules below decide.
 	[branch] if ((g_roFix & kRoFixSmooth) != 0u && found && (g_ownState & kOwnCut) == 0u && !facing)
 	{
 		float3 smoothOrigin;

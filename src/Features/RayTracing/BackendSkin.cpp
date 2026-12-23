@@ -593,7 +593,7 @@ namespace RayTracingRT
 		shape.restBytes =AlignUp(static_cast<std::uint64_t>(vertices) * kSkinVertexBytes, 256);
 		shape.indexBytes = AlignUp(static_cast<std::uint64_t>(triangles) * 3 * sizeof(std::uint32_t), 256);
 		shape.outputBytes = AlignUp(static_cast<std::uint64_t>(vertices) * kSkinOutputStride, 256);
-		// (53v) Smooth-Surface Ray Start: the vertex normals after the rest vertices and after the skinned positions (4 bytes each).
+		// (53v) The vertex normals (for the surface records) after the rest vertices and after the skinned positions (4 bytes each).
 		shape.normals = geometry.normals.size() == vertices;
 		if (shape.normals) {
 			const std::uint64_t normalBytes = AlignUp(static_cast<std::uint64_t>(vertices) * sizeof(std::uint32_t), 256);

@@ -68,7 +68,7 @@ float3 DbgClassColour(uint c)
 	}
 }
 
-// One colour per release rule (RayProbe.h ReleaseRule).
+// One colour per release rule (RayProbe.h ReleaseRule; the traces release by 2, 3 and 6 only).
 float3 DbgRuleColour(uint r)
 {
 	switch (r) {

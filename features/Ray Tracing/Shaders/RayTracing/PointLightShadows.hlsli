@@ -27,7 +27,7 @@ namespace RTPointShadows
 	// 1u << 9: (47o) reserved (was kKeepSSPLS, "Keep Screen-Space Contact Shadows", removed); (53p) bit 1 of the tag code below
 	static const uint kSplit = 1u << 10;     // debug A/B: RT on the left half of the screen only
 	// (46y) Screen-Space Shadows for Non-RT Casters: SSPLS beside RT, an occluder that is a traced caster (Sources.w bit 7 at its
-	// pixel, TracePointLightsCS) counts only within the contact length; bits 16-23 = that length in eighths of the trace's start offset.
+	// pixel, TracePointLightsCS) counts only within the contact length; bits 16-23 = that length in eighths of the contact base (2 units + 0.15 % of the distance).
 	static const uint kSSPLSNonRT = 1u << 11;
 	// (48a) Lights per pixel 5 - 6 this frame (Ray Tracing sets it in every traced light's tag only then): a light not in slots 0 - 3 is
 	// looked up in slots 4 - 5 (WideSlots: xy source + 1, zw denoised visibility). The bit is the same for all lights of the frame, so
@@ -156,7 +156,7 @@ namespace RTPointShadows
 
 	// (53aj B5) "Skin: Transmission Not Cut by Shadows": the hair pass also traced, from skin pixels (the depth-buffer surface, not hair), each slot's
 	// and the sun's TRANSMISSION visibility -- outside occluders (the scene, other actors, for the sun also the casters left to the game's shadow
-	// map) block, the receiving character's own body does not (Jimenez et al.'s separable-SSS transmittance: the light crosses the body only).
+	// map) block, the receiving character's own body does not, its own hair does (Jimenez et al.'s separable-SSS transmittance: the light crosses the body only).
 	// Entry: HairLayer.x = kTransEntry | tag, y as for hair. Read by the Advanced Skin transmittance only; no entry = the 53ag (shadowed) path.
 	static const uint kTransEntry = 0x80000000u;
 

@@ -10,8 +10,8 @@
 // Tracing's specular rays), the view ray reflected about it (mirror where the roughness is ~0, and where the sample would point below
 // the surface). The noise is a static IGN pattern stepped along R2 per frame (SSRT's blue-noise texture does not exist here).
 // One closest-hit ray against the scene (mask 0x01, plus kTerrainMask with terrain), the cut-outs tested against their alpha (RT_ALPHA,
-// as RTAO; without it they are culled), and one closest-hit ray against the characters (0x06, TMin Bias.z) where it passes their
-// bounds; the nearer hit wins.
+// as RTAO; without it they are culled), and one closest-hit ray against the characters (0x06, cut-outs solid, the receiving triangle left out by its
+// id) where it passes their bounds; the nearer hit wins. Both from one ray segment (RayOriginTable.hlsli RaySegmentOf: TMin 0).
 //
 // Output (shared R32_UINT; the debug views and (48d) the SSRT specular ray march's gap fill): 0 = not traced; else bit 7 set, bits 0-2
 // the hit type (kHitMiss .. kHitRangeEnd), bits 3-5 the prep's normal confidence (0..7), bits 16-31 the hit distance (f16, units; 0 for a
@@ -36,7 +36,7 @@
 //
 // (48g) RT_MATERIAL also: characters get their record (corner texcoords + the shape's material from the instance table; merged character
 // BLASes through one entry per member geometry; the normal faces the ray, no skinned positions are readable here), and a sun visibility ray
-// from every hit whose face turns towards the sun (Sun.w = 1): any-hit, cut-outs solid, scene + terrain as occluders; ReflectOut bit 9 =
+// from every hit whose face turns towards the sun (Sun.w = 1): any-hit, cut-outs solid, scene + terrain (and, for a hit on them, the characters) as occluders; ReflectOut bit 9 =
 // tested, bit 8 = lit. ReflectShadeCS (D3D11) shades the hits from this record.
 //
 // (53f) RT reflections revived (water layer + land Gap Fill, no denoiser):
@@ -64,7 +64,7 @@ struct RFConstants
 	row_major float4x4 InvViewProj;  // FrameBuffer::CameraViewProjInverse (jittered, as the depth)
 	float4 RenderSize;               // xy render size, zw 1 / size
 	float4 Params;                   // x frame, y flags (asuint), z max ray length (units), w (53f) camera world z (water heights are absolute)
-	float4 Bias;                     // x constant ray offset, y per unit of distance, z character ray TMin, w the packed Max Distance limits (land tMax bits 0 - 15, water 16 - 31; kFlagRangeLimit)
+	float4 Bias;                     // x / y / z unused (kept: the layout does not move), w the packed Max Distance limits (land tMax bits 0 - 15, water 16 - 31; kFlagRangeLimit)
 	float4 Spheres[2];               // character bounds (camera-relative xyz, radius; 0 = none): [0] the player, [1] the others
 #if defined(RT_MATERIAL)
 	float4 Sun;                      // (48g) xyz the direction to the sun (world), w 1 = trace the sun visibility ray
@@ -134,7 +134,7 @@ static const uint kFlagVertexColor = 0x40000u;  // (53o) Shading Matches Screen:
 static const uint kFlagCharNormal = 0x80000u;
 static const uint kFlagSunAlphaAll = 0x100000u;
 // (R1 / R2, specs\spec-r1-r2.md) Every ray starts on its surface moved by the position's error bound, TMin 0; characters shadow the sun at a hit on the
-// scene; the hidden third-person body is told by identity.
+// scene; in first person the hidden third-person body is no receiver.
 #include "RayOrigin.hlsli"
 #include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 static const uint kRoughRecord = 0x2000u;
@@ -493,7 +493,7 @@ RaySurface ReflectHitSurface(float3 a_hitPos, float3 a_n, float a_path, bool a_t
 }
 
 /// (A2) The character ray of a land pixel whose receiver the probe found: closest hit, cut-outs solid (as the reflection's character ray), the receiving
-/// triangle (a_recv) excluded by its id -- the own-triangle rule of every other pass (RayOrigin.hlsli). a_recv.x = 0xFFFFFFFF: none excluded.
+/// triangle (a_recv) excluded by its id as in every other pass (RayLibFilters.inl). a_recv.x = 0xFFFFFFFF: none excluded.
 bool ReflectCharacterHit(float3 a_origin, float3 a_dir, float a_tMin, float a_tMax, uint a_mask, uint3 a_recv, out uint3 o_id, out float2 o_bary, out float o_t)
 {
 	RayDesc ray;
@@ -518,7 +518,7 @@ bool ReflectCharacterHit(float3 a_origin, float3 a_dir, float a_tMin, float a_tM
 		o_t = q.CommittedRayT();
 		return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 	}
-	// No receiver to exclude: the old query (opaque closest hit, one Proceed).
+	// No receiver to exclude: opaque closest hit, one Proceed.
 	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, a_mask, ray);
 	q.Proceed();
@@ -697,8 +697,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			const bool shortened = tMax < fullRange * 0.999 && (!water || (flags & kFlagRangeLimit));  // water: 53j never shortened
 			const float footprint = dist * 2.0 * C.RenderSize.w;
 			// (U1-2 / U1-3) The receiving surface's entry (SurfaceHitAt) is asked BEFORE any ray, for a land pixel inside a
-			// character's bounds: a pixel without an answer traces nothing. (54r F2) No view model rule
-			// (as the sun): such a pixel is never a world one; the first-person view's marks are left out where they are made (PrepareCS).
+			// character's bounds: a pixel without an answer traces nothing. (54r F2) No view model rule (as the sun): such a pixel is never a world one.
 			const bool naAsked = !water && (flags & kFlagCharacters) != 0u &&
 			                     (RayOriginInBounds(Pd, C.Spheres[0]) || RayOriginInBounds(Pd, C.Spheres[1]));
 			SurfaceHit naHit = SurfaceHitNone();
@@ -780,7 +779,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			{
 				const float3 n = OctDecodeUnorm8(surf1 >> 16);
 				const float3 L = C.Sun.xyz;
-				// (R2) Characters shadow the scene at a hit. A hit on a character: its record's normal is not its surface's (48g, 53p), so it stays as it was (F1).
+				// (R2) Characters shadow the scene at a hit. A hit on a character: its record's normal is not its surface's (48g, 53p), so no character is in its mask (F1).
 				const uint sunMask = sceneMask | (((flags & kFlagCharacters) != 0u && type != kHitCharacter) ? (noPlayer ? kNpcMask : kCharacterMasks) : 0u);
 				result |= kSunTested;
 				// (U2) The hit's sun ray from its segment. (53o) Foliage: a leaf card's sun ray tests the cut-outs on the way (and leaves from either side); (53p)

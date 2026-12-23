@@ -16,7 +16,7 @@
 //
 // FOG_LIGHTS: half resolution in x / y (each texel is a 2x2 block of froxels), full z. Per texel the four point-light sources (the RT
 // point-light shadow sources, RayTracing/PointLights.h; window beams included) that light its centre most (attenuation x intensity
-// x spot cone, no facing term) get one short occlusion ray each (scene instances only, characters not tested). Output u1
+// x spot cone, no facing term) get one short occlusion ray each (the scene; the characters too, unless one of them carries the light or it is the player's own). Output u1
 // (R8G8B8A8_UNORM): visibility per slot k; u2 (R8G8B8A8_UNORM): source slot + 1 per k (byte; 0 = empty). Atlas texel
 // (x, y + ceil(Grid.y / 2) * z).
 
@@ -28,7 +28,7 @@ struct FogConstants
 	float4 ZParams;                  // slice distribution: scale, offset, distribution; w the RT fade (0..1)
 	float4 Camera;                   // SharedData::CameraData x, z, w (device depth from view depth); w frame index
 	float4 Rect;                     // camera-relative xy min / max of the traced area
-	float4 Lights;                   // x sources to scan, y hand-off band (units), z ray start offset, w beam exit margin
+	float4 Lights;                   // x sources to scan, y hand-off band (units), z unused (kept: the layout does not move), w beam exit margin
 	float4 Bounds;                   // x / y camera-relative z min / max of the interior (beams), z / w unused
 	float4 RenderSize;               // xy render size, zw 1 / size
 };
@@ -62,9 +62,9 @@ struct PLSource
 	uint4 Info;        // flags, clearance (float bits), spot falloff exponent (float bits), carrier key
 };
 StructuredBuffer<PLSource> Sources : register(t1);
-// (R8 telemetry) Counters of the new rules, never cleared (the Backend reads the difference between two read-backs; Backend.h kFogCount*): one atomic
-// per wave. 0 fog cells with a light, 1 of them with the rest ratio, 2 fog frames counted, 3 water pixels with a light, 4 water lights left
-// without a ray (past the four), 5 water pixels with such a light, 6 water frames counted. Only the R8 kernels write it (old arm: unchanged).
+// (R8 telemetry) Counters, never cleared (the Backend reads the difference between two read-backs; Backend.h kFogCount*): one atomic
+// per wave. 0 fog cells with a light, 1 of them with the rest ratio, 2 fog frames counted (with kFlagRest only), 3 water pixels with a light, 4 water
+// lights left without a ray (past the four), 5 water pixels with such a light, 6 water frames counted (FOG_WATER only), 8 - 12 the ray segment's counters.
 RWByteAddressBuffer FogCount : register(u4);
 void CountAdd(uint a_word, uint a_value)
 {

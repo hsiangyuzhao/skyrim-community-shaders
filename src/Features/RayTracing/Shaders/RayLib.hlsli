@@ -23,7 +23,7 @@
 //   _ALPHA(q, f)     the cut-out test of candidate q with the caller's footprint f (RayLibAlpha.hlsli or Visibility.hlsli's policies)
 //   _EXHAUST_TEST(q) RL_EXHAUST_BUDGET_BLOCKS only: the past-the-budget decision
 // RayLibTrace.inl generates each ray function from these columns; the kernel supplies the function's S1.2 name and signature, the ray, its
-// gates and its hooks (debug records, output flags, coverage counters): no wrapper layer (it changed dxc's output, measured). Rows
+// gates and its hooks (debug records, output flags): no wrapper layer (it changed dxc's output, measured). Rows
 // that share one S1.2 function share it: kPointRemainder, kPointWater, kHair's and kSunForward's scene rays use kPointSlot's
 // (TracePointLightsCS Blocked), kFroxelSun and kFroxelLight kFroxel's; their masks, runtime flags and origins differ at the call sites.
 
@@ -38,8 +38,8 @@
 #define RL_CAT(a, b) RL_CAT2(a, b)
 #define RL_COL(c) RL_CAT(RL_ROW, c)
 
-// (S1.3 C3) The filter form (RayLibTrace.inl with RL_FILTER): the parts of a named filter (RayLibFilters.inl) and the filters, numbered as the
-// S13.3 coverage counters (tools\screfrender\s13-definitions.md).
+// (S1.3 C3) The filter form (RayLibTrace.inl with RL_FILTER): the parts of a named filter (RayLibFilters.inl) and the filters (the gaps in the
+// numbers are unused).
 #define RL_P_PROLOGUE 1
 #define RL_P_PRE_QUERY 2
 #define RL_P_AFTER_TRACE 3
@@ -53,9 +53,8 @@
 #define RL_F_AO_CHARACTER_CLOSEST_SELF 11
 #define RL_F_HAIR_PROBE 15
 #define RL_F_CHARACTER_CLOSEST_HIT 17
-// (R1 / R2) 18 - 20 are coverage counters of other queries (TraceAOCS, TraceReflectCS).
 #define RL_F_CHARACTER_TABLE 21
-#define RL_F_SURFACE 24  // (U1-2) SurfaceHitProbe (Visibility.hlsli): the receiving surface's one probe
+#define RL_F_SURFACE 24  // (U1-2) SurfaceHitProbe (SurfaceHit.hlsli): the receiving surface's one probe
 
 // ---- kSunPrepass: the sun prepass's scene ray (TraceShadowsCS). Mask 0x01 (character variants) / 0xF7; the cut-out test is the sun's
 // RL_AlphaBlocks directly, NOT Visibility.hlsli (an unreadable record is solid); footprint cone: + tHit x ToSun.w. ----
@@ -73,7 +72,7 @@
 #define kSunPrepass_Closest_BUDGET kAlphaCandidateBudget
 #define kSunPrepass_Closest_ALPHA(q, f) kSunPrepass_Any_ALPHA(q, f)
 
-// ---- kPointSlot: the point trace's scene / plain character ray (TracePointLightsCS Blocked). Also the scene ray of kPointRemainder
+// ---- kPointSlot: the point trace's scene ray (TracePointLightsCS Blocked). Also the scene ray of kPointRemainder
 // (the same SlotRaySeg), kPointWater (TraceFromWater), kHair and kSunForward (TraceHairCS: the point Blocked with the scene mask). Dynamic
 // flags kBeamCull for beam-like sources (call site); cut-outs by Visibility.hlsli (VisCutBlocks over the point RL_AlphaBlocks, past the
 // budget VisBudgetBlocks); constant footprint; no-alpha: cut-outs culled. ----
@@ -104,7 +103,8 @@
 #define kAO_Closest_ALPHA(q, f) kAO_Any_ALPHA(q, f)
 
 // ---- kFroxelSun / kFroxelLight: RT fog (TraceFogCS Blocked; the sun ray with mask 0xF7, characters included as plain occluders; the
-// light ray with mask 0x01 and kBeamCull: call sites). Budget 8; past it solid; RL_AlphaBlocks with the 64-texel floor; constant
+// light ray with mask 0x01, plus the characters for a lamp no one carries and that is not the player's own, and kBeamCull for beam-like sources: call
+// sites). Budget 8; past it solid; RL_AlphaBlocks with the 64-texel floor; constant
 // footprint; no-alpha: cut-outs solid. ----
 #define kFroxel_TEMPLATE (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)
 #define kFroxel_NOALPHA (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
@@ -141,13 +141,13 @@
 #define kReflectPrimary_ALPHA(q, f) kReflectSun_Alpha_ALPHA(q, f)
 
 // ---- (S1.3 C3) kChar: the character loops (filter form). Every candidate comes back (FORCE_NON_OPAQUE); the named filter (RayLibFilters.inl)
-// decides each one: owner, carrier, own-body, hair and cut-out rules verbatim, its own budget. ----
+// decides each one: carrier, identity, hair and cut-out rules, its own budget. ----
 #define kChar_TEMPLATE (RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)
 #define kChar_NOALPHA kChar_TEMPLATE
 #define kChar_LOOP 2
 
-// ---- (S1.3 C3) The sun's character ray (filter form): kSunChar_Closest (CharacterClosestHit, the coverage
-// view: closest, cut-outs solid, drained). ----
+// ---- kSunChar_Closest: the coverage view's character ray (TraceShadowsCS CharacterClosestHit, filter form: closest, cut-outs solid, drained). The sun's
+// own character query is kChar (CharacterTable). ----
 #define kSunChar_Closest_TEMPLATE (RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
 #define kSunChar_Closest_NOALPHA (RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
 #define kSunChar_Closest_LOOP 0

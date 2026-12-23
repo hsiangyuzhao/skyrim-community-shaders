@@ -3,7 +3,7 @@
 //   |value| = the depth the engine's sun shadow mask was computed from (after the depth prepass)
 //   sign    = negative where the engine's sun shadow mask (red channel) is already 0, so the
 //             tracer can skip those pixels. Readers take abs() for the depth.
-// (53r) RT_BODY_MARK (No Patches on Bodies on): the lowest mantissa bit = character skin (set) or not (cleared), a change of at most one
+// (53r) RT_BODY_MARK (a character is traced, or a body switch asks for it; no trace reads the marks): the lowest mantissa bit = character skin (set) or not (cleared), a change of at most one
 // ulp of the depth. Skin = last frame's G-buffer masks (Lighting's SSS + SKIN output: x the skin's alpha, y the human mark), still
 // in their target at this point (the G-buffer clears it later), reprojected to this frame: with the camera (a static or slow body) and
 // with last frame's motion vectors at constant velocity (a walking character; uvPrev = uv + Motion[uvPrev], two steps, as CombineCS),

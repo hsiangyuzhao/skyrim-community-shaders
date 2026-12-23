@@ -21,10 +21,10 @@ static const uint kBodyOuterFront = 0x80000000u;   //   ... and is true
 
 // The character query's rule flags (CharacterTable a_rules).
 static const uint kVisClosest = 4u;  // closest-hit traversal (the sun's SIGMA blocker distance); off: the first blocking hit ends the ray
-//   kVisHairStoch  C. Partial transmission: an own hair hit blocks when its coverage alpha x scale x vertex alpha exceeds a uniform random
-//                     number xi (per pixel, ray, layer and frame) -- stochastic transparency (Enderton et al. 2010), the expected visibility
-//                     Prod(1 - alpha_i) that the denoisers average -- instead of the binary threshold. Coverage below the shape's raster alpha
-//                     test (what the picture never draws) still passes.
+//   kVisHairStoch  Partial transmission of the own cut-outs no other rule takes (hair while Hair Shadow Density is off, clothing while Average Coverage
+//                     is off): a drawn hit stops its coverage alpha x scale x vertex alpha of the light (VisOwnCutBlocks) -- multiplied into the ray's
+//                     transmittance (g_visTransmit), else by a uniform random number xi per ray (stochastic transparency, Enderton et al. 2010).
+//                     Coverage below the shape's raster alpha test (what the picture never draws) still passes.
 static const uint kVisHairStoch = 32u;
 // (53af) AlphaInfo.Flags (Backend kAlphaFlag*): bit 0 hair class, bit 1 the raster test is "greater" (else greater-or-equal), bits 8 - 15 the
 // raster alpha test threshold (0 - 255, NiAlphaProperty).
@@ -39,7 +39,7 @@ static uint g_visAz = 0u;
 static uint g_visCntUnreadable = 0u;
 static bool g_visRayBudget = false;
 
-// (53af) C.: the per-pixel seed (set once in main) and the random number of one own-hair candidate: a PCG hash chain (Jarzynski / Olano 2020,
+// (53af) C.: the per-pixel seed (set once in main) and the random number of one coverage candidate: a PCG hash chain (Jarzynski / Olano 2020,
 // the 50e white-noise hash) of the pixel, the frame, the ray (its direction bits: distinct for every slot / disc sample / sun ray, and the
 // same in the diagnostics variant) and the candidate (alpha record, primitive) -- independent of the light-sample numbers (own salt).
 static uint g_visPixelSeed = 0u;
@@ -59,23 +59,22 @@ float VisXi(float3 a_dir, uint a_id, uint a_prim)
 	return float(VisHash(ray ^ VisHash(a_id * 0x9E3779B9u ^ a_prim)) >> 8u) * (1.0 / 16777216.0);
 }
 
-// (53al) Partial occlusion by thin see-through layers; set once per pixel in the includer's main (with the pixel seed), each off = a16af90db:
+// (53al) Partial occlusion by thin see-through layers; set once per pixel in the includer's main (with the pixel seed):
 //   g_visHairDensity  Hair Shadow Density (>= 0: on, the density 0 - 1; < 0: off). Precedent: Unreal Engine groom "Hair Shadow Density"
-//                     (FHairShadowSettings::HairShadowDensity, a unitless scale of the hair's opacity in its shadow / transmittance pass);
-//                     its default 1 is ours: at 1 an own hair layer behaves exactly as 53af C.
+//                     (FHairShadowSettings::HairShadowDensity, a unitless scale of the hair's opacity in its shadow / transmittance pass).
 //   g_visClothCov     Own Clothing Cut-outs: Average Coverage (VisClothBlocks).
 //   g_visConePerT     the current ray's footprint growth per unit of t (the light's cone; set by the caller before its character ray).
 //   g_visPixelFootprint the sun's pixel footprint for VisClothBlocks (its own footprint0 is camera independent with kFlagAlphaFootprint).
 static float g_visHairDensity = -1.0;
 static bool g_visClothCov = false;
 static float g_visConePerT = 0.0;
-// (53ax) "Own Clothing Cut-outs: Shadow Strength": the fraction of the prefiltered coverage that blocks (VisClothBlocks; 1 = 53al).
+// (53ax) "Own Clothing Cut-outs: Shadow Strength": the fraction of the prefiltered coverage that blocks (VisClothBlocks).
 static float g_visClothStrength = 1.0;
-// (53ax) Deterministic transmittance (point lights and the hair pass; Clothing and Hair Shadows: Stochastic (Old) off): while g_visTransmit is
-// set (only around one light sample's rays: TracePointLightsCS SlotRaySeg, TraceHairCS's slot / sun rays) the coverage candidates -- own clothing
-// (VisClothBlocks), hair under Hair Shadow Density (VisDensityBlocks) and own hair under Partial Transmission (VisOwnCutBlocks) -- no longer
-// block with probability f (the per-ray coin flip that left 0 / 1 noise under a sheer bodysuit) but multiply the sample's transmittance by
-// 1 - f and let the ray go on: the expected value of the coin flip, without its variance. Precedent: DXR any-hit translucent shadows (the
+// Deterministic transmittance: while g_visTransmit is set (only around one light sample's rays: TracePointLightsCS SlotRaySeg, TraceHairCS's slot / sun
+// rays, the character query of TraceShadowsCS SunRaySeg) the coverage candidates -- own clothing (VisClothBlocks), hair under Hair Shadow Density
+// (VisDensityBlocks), own hair under Partial Transmission (VisOwnCutBlocks), unreadable and past-the-budget character cut-outs -- do not block with
+// probability f (VisXi) but multiply the sample's transmittance by 1 - f and let the ray go on: the expected value, without the variance. Not set: the
+// sun on the SIGMA route, every light with Clothing and Hair Shadows: Stochastic (Old) on, and TraceFromWater. Precedent: DXR any-hit translucent shadows (the
 // any-hit shader scales the payload's transmittance and calls IgnoreHit; NO_DUPLICATE_ANYHIT_INVOCATION on the cut-out character geometry,
 // BackendSkin), Cycles' transparent shadows (shadow_transparency accumulated over the transparent intersections). Opaque hits still end the
 // ray; a transmittance below kVisTransOpaque counts as opaque (the candidate commits). The caller reads g_visTrans after the ray(s).
@@ -102,14 +101,12 @@ bool VisIsHair(uint a_id)
 
 
 // (53az) Cut-out policy switches (the rules word's bits 5 - 6: g_visAy >> 5; set by the includer's main with g_visAy):
-//   kVisAzBudget      "Cut-outs: No Solid Cards Past the Layer Limit": past kAlphaCandidateBudget rejected cut-out candidates a CHARACTER cut-out no
-//                     longer blocks as solid (the next candidate in traversal order -- not the nearest -- used to stop the whole ray, so one
-//                     arbitrary hair triangle cast its full, straight-edged shape: the plates on dense hair). It keeps being evaluated at its
-//                     prefiltered average coverage (the record's coarsest mip x vertex alpha: one cheap fetch, Williams 1983), resolved as the
-//                     ray's other coverage candidates are: multiplied into the transmittance (g_visTransmit, 53ax) or by stochastic transparency
-//                     (Enderton et al. 2010: block with probability = coverage, the expected transmittance unchanged). The ray still ends on any
-//                     opaque hit or once its transmittance is used up, so the cost stays bounded (a few dozen layers at most). World cut-outs
-//                     (foliage, window lattices) keep the old rule (solid past the budget).
+//   kVisAzBudget      "Cut-outs: No Solid Cards Past the Layer Limit": past kAlphaCandidateBudget rejected cut-out candidates a CHARACTER cut-out does
+//                     not block as solid: it is evaluated at its prefiltered average coverage (the record's coarsest mip x vertex alpha: one cheap
+//                     fetch, Williams 1983), resolved as the ray's other coverage candidates are: multiplied into the transmittance (g_visTransmit)
+//                     or by stochastic transparency (Enderton et al. 2010: block with probability = coverage, the expected transmittance unchanged).
+//                     The ray still ends on any opaque hit or once its transmittance is used up, so the cost stays bounded (a few dozen layers at
+//                     most). World cut-outs (foliage, window lattices): solid past the budget.
 //   kVisAzUnreadable  "Cut-outs Without Readable Alpha: Partly Transparent": a character cut-out whose record cannot be read at the hit (the
 //                     primitive past its record's triangles, a non-finite texcoord) is not a solid plate: hair class blocks kVisUnreadableHair x
 //                     Hair Shadow Density, other character cut-outs the clothing Shadow Strength; world records stay solid.
@@ -123,7 +120,7 @@ bool VisUnreadableBlocks(uint a_id, uint a_prim, float3 a_dir)
 		return true;
 	const uint flags = AlphaInfos[a_id - 1u].Flags;
 	if ((flags & kAlphaFlagCharacter) == 0u)
-		return true;  // world cut-outs: solid as before
+		return true;  // world cut-outs: solid
 	const float f = (flags & kAlphaFlagHair) != 0u ? kVisUnreadableHair * (g_visHairDensity >= 0.0 ? g_visHairDensity : 1.0) : g_visClothStrength;
 	[branch] if (g_visTransmit)
 	{
@@ -135,14 +132,14 @@ bool VisUnreadableBlocks(uint a_id, uint a_prim, float3 a_dir)
 	return f > VisXi(a_dir, a_id, a_prim);
 }
 
-/// (53az) A cut-out candidate past the ray's candidate budget: blocks? (old rule: always; kVisAzBudget: character cut-outs at their average coverage).
+/// (53az) A cut-out candidate past the ray's candidate budget: blocks? (always without kVisAzBudget; with it character cut-outs at their average coverage).
 bool VisBudgetBlocks(uint a_id, uint a_prim, float2 a_bary, float3 a_dir)
 {
 	if ((g_visAz & kVisAzBudget) == 0u || a_id == 0u)
 		return true;
 	const uint flags = AlphaInfos[a_id - 1u].Flags;
 	if ((flags & kAlphaFlagCharacter) == 0u)
-		return true;  // world cut-outs: solid past the budget, as before
+		return true;  // world cut-outs: solid past the budget
 	g_visRayBudget = true;
 	float alpha;
 	uint aflags;
@@ -161,10 +158,10 @@ bool VisBudgetBlocks(uint a_id, uint a_prim, float2 a_bary, float3 a_dir)
 	return f > VisXi(a_dir, a_id, a_prim);
 }
 
-/// (53al) Hair Shadow Density (g_visHairDensity >= 0): a hair-class candidate blocks with probability density x coverage -- every layer of
-/// hair a ray crosses lets 1 - density x coverage of the light through, so N layers transmit Prod(1 - d c_i) once the denoiser has averaged the
-/// rays (stochastic transparency, Enderton et al. 2010, as 53af C.). The coverage is the one AlphaBlocks tests (texel, mip, vertex alpha); its
-/// raster test still applies (what the picture never draws casts nothing). density 1 = 53af C. exactly.
+/// (53al) Hair Shadow Density (g_visHairDensity >= 0): a hair-class candidate stops density x coverage of the light -- every layer of hair a ray
+/// crosses lets 1 - density x coverage through, so N layers transmit Prod(1 - d c_i): multiplied into the transmittance (g_visTransmit), else as the mean
+/// of rays that block at random (stochastic transparency, Enderton et al. 2010). The coverage is the one AlphaBlocks tests (texel, mip, vertex alpha);
+/// its raster test still applies (what the picture never draws casts nothing).
 bool VisDensityBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, float3 a_dir)
 {
 	float alpha;
@@ -186,7 +183,7 @@ bool VisDensityBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, 
 }
 
 /// (53al) Any alpha-tested candidate outside the own-hair caster rule (other actors' hair, the scene's cut-outs): hair-class records under Hair
-/// Shadow Density take VisDensityBlocks, everything else the includer's AlphaBlocks (off: AlphaBlocks, a16af90db).
+/// Shadow Density take VisDensityBlocks, everything else the includer's AlphaBlocks.
 bool VisCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, float3 a_dir)
 {
 	[branch] if (g_visHairDensity >= 0.0 && VisIsHair(a_id))
@@ -198,10 +195,10 @@ bool VisCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, floa
 	return g_alphaUnread ? VisUnreadableBlocks(a_id, a_prim, a_dir) : solidTest;  // (53az) the includer's AlphaBlocks flags an unreadable record
 }
 
-/// (53al) Own Clothing Cut-outs: Average Coverage (g_visClothCov): a non-hair cut-out of the receiving character (fishnet, lace) blocks with
-/// probability = its coverage prefiltered over the ray's footprint (a_footprint: the pixel's footprint plus the light cone's growth to the
+/// (53al) Own Clothing Cut-outs: Average Coverage (g_visClothCov): a non-hair cut-out of the receiving character (fishnet, lace) stops
+/// Shadow Strength x its coverage prefiltered over the ray's footprint (a_footprint: the pixel's footprint plus the light cone's growth to the
 /// hit) -- the mip chain's average alpha is the fraction of the net's area that is thread, i.e. the fraction of a footprint's light it stops
-/// (texture prefiltering, Williams 1983; stochastic resolve as above). No raster test and no 256-texel floor: a net's threads are thinner than
+/// (texture prefiltering, Williams 1983; resolved as VisDensityBlocks). No raster test and no 256-texel floor: a net's threads are thinner than
 /// the floor's texels at a pixel's footprint and their binary hits alias into blotches on the skin. World cut-outs keep the floor (window
 /// lattices stay crisp); they never take this path.
 bool VisClothBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, float3 a_dir)
@@ -223,9 +220,9 @@ bool VisClothBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, fl
 	return block > xi;
 }
 
-/// (53af) An own cut-out candidate of the hair-caster rule: blocks? a_stoch (C.): the stochastic test against VisXi (the includer's
-/// AlphaCoverage: the same texel / mip / vertex alpha as its AlphaBlocks); else the includer's AlphaBlocks (53ac).
-/// (53al) Hair Shadow Density on: hair-class candidates take VisDensityBlocks (C. folded in: density 1 = C.).
+/// An own cut-out candidate no other rule takes: blocks? a_stoch (kVisHairStoch): its coverage (the includer's AlphaCoverage: the same texel / mip /
+/// vertex alpha as its AlphaBlocks) multiplied into the transmittance (g_visTransmit) or tested against VisXi; else the includer's AlphaBlocks.
+/// Hair Shadow Density on: hair-class candidates take VisDensityBlocks.
 bool VisOwnCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, float3 a_dir, bool a_stoch)
 {
 	[branch] if (g_visHairDensity >= 0.0 && VisIsHair(a_id))
@@ -285,7 +282,7 @@ float2 VisLayerJitter(float3 a_dir, uint a_id, uint a_prim)
 	return float2(float(h >> 16u), float(h & 0xFFFFu)) * (1.0 / 65536.0) - 0.5;
 }
 // Set per pixel / ray by the includer: g_visLayersOn (the moded records multiply on this ray: the point trace, the sun's Penumbra and RR routes; off =
-// the SIGMA route, where every record keeps the old rules: decision D-10); g_visLayers counts this ray's layers (CharacterTable resets it);
+// the SIGMA route, where every record takes the functions above: decision D-10); g_visLayers counts this ray's layers (CharacterTable resets it);
 // g_visRecvUv / g_visRecvTexel: the hair receiver's texcoord and texel size (the receiver probe), for the mate exclusion.
 static bool g_visLayersOn = false;
 static uint g_visLayers = 0u;
@@ -415,8 +412,8 @@ bool VisIsHair(uint a_id)
 }
 #endif
 
-// (53v) The receiving character as the receiver probe found it: code (key | kBodyFrontKnown | kBodyOuterFront as 53t; 0 = none; kBodyKeyUnknown
-// = not probed yet), its hit triangle (TLAS instance, geometry, primitive) and its receiver kind (smooth: a kRoRecv* kind, RayOriginTable.hlsli).
+// The receiving character as the receiving surface's entry found it (ReceiverFromSurface): code (key | kBodyFrontKnown | kBodyOuterFront; 0 = none;
+// kBodyKeyUnknown = not asked), its hit triangle (TLAS instance, geometry, primitive) and its receiver kind (smooth: a kRoRecv* kind, RayOriginTable.hlsli).
 struct BodyRecv
 {
 	uint code;
@@ -424,7 +421,7 @@ struct BodyRecv
 	uint geom;
 	uint prim;
 	uint smooth;
-	float3 origin;  // P' (the smooth surface's point)
+	float3 origin;  // the surface position the direct light rays start from (a card: its hit)
 	float3 ns;
 };
 
@@ -441,7 +438,7 @@ BodyRecv BodyRecvUnknown()
 	return r;
 }
 
-/// (53ac) The receiver is an opaque character surface whose outer side is known (the own-body rules apply to its rays).
+/// (53ac) The receiver is an opaque character surface whose outer side is known.
 bool BodyRecvOpaque(BodyRecv r)
 {
 	return r.code != kBodyKeyUnknown && r.code != 0u && (r.code & kBodyFrontKnown) != 0u;
@@ -451,15 +448,11 @@ bool BodyRecvOpaque(BodyRecv r)
 // defined before S1.2: the position keeps the DXIL identical (dxc declares intrinsics in first-use order).
 #include "CharacterNormals.hlsli"
 
-// (53v) Own Body: Smooth-Surface Ray Start: a character triangle's surface record (table t13 -> records t12 in the point trace, 32 bytes each;
-// read through CharacterNormals.hlsli, S1.2)
-// -> the shading point lifted onto the smooth surface (Hanika 2021: P' = P_hit - sum_i b_i min(0, dot(P_hit - p_i, n_i)) n_i, with
-// dot(P_hit - p_i, n_i) = sum_j b_j e_ij) and the interpolated normal Ns. False: no record, or a normal facing away from the side the probe met.
 #include "RayLib.hlsli"
 // ---- (R1 / R2, specs\spec-r1-r2.md) The receiver and the character query. ----
 #include "RayOrigin.hlsli"  // the restart queries (part 2), where they always were; the table (part 1) is included at the top
-// (A2) The receiver kinds, the starts and the character TMin are RayOrigin.hlsli's (included at the top): BodyRecv.smooth holds a kRoRecv* kind.
-// BodyRecv.smooth: 1 the Hanika start, 2 a flat start (no surface record), kRecvCard a drawn cut-out (hair card, lace): origin = the hit, ns = the probe's side.
+// (A2) The receiver kinds (BodyRecv.smooth) are RayOriginTable.hlsli's kRoRecv* (included at the top). A cut-out (hair card, lace): origin = the hit,
+// ns = the depth normal turned to the side the probe met.
 static const uint kRecvCard = kRoRecvCard;
 static const uint kRecvHair = kRoRecvHair;      // kRecvCard, and hair
 // The carried group's key (R2): the hand parts and held items of character k carry k ^ kCarriedKey (a key may use every one of its 24 bits).
@@ -501,7 +494,7 @@ static SurfaceHit g_surfHit;
 // (U1-2) This pixel as the entry sees it: set by the kernel (SURFACE_PIXEL_AT, SurfaceHit.hlsli) before it asks ReceiverAt.
 static SurfacePixel g_surfPixel;
 
-/// (U1-2) The receiver the kernels' rays still start from (BodyRecv: the start's form until the ray segment's unit replaces it), made in ONE place
+/// (U1-2) The receiver of the sun's and the lamps' rays (BodyRecv), made in ONE place
 /// from the entry's surface record: an opaque triangle its traced point -- (contract T) raised for skin by the shallow relief tolerance
 /// (SurfaceHit.hlsli ReceiverLightStart) -- with its reference normal (ReceiverSurfaceAt), a drawn cut-out its hit (its start is made per ray). No
 /// valid record: a world surface (kSurfNone), or (U1-3) NO ANSWER (kRoRecvNoAnswer; the entry's reason: a traced character surface met on the view

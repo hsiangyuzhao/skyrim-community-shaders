@@ -111,7 +111,7 @@ namespace
 	// is ready (no pop when the copies arrive after entering an area).
 	constexpr double kShadeFadeMs = 400.0;
 	constexpr float kShadeFadeInFrames = 30.0f;
-	constexpr float kCharacterSelfShadowOffset = 6.0f;  // hits on characters nearer than this along the sun ray are ignored (units)
+	constexpr float kCharacterSelfShadowOffset = 6.0f;  // RTAO's Extra.x (units): a card receiver's own cut-outs nearer than this are not tested (TraceAOCS AO_OWN_CARD)
 
 	struct LoadingMenuSink : RE::BSTEventSink<RE::MenuOpenCloseEvent>
 	{
@@ -230,7 +230,7 @@ namespace
 	constexpr std::uint32_t kPointFlagSoftCut = 8388608u;
 	constexpr std::uint32_t kPointFlagBeamNoSoftCut = 67108864u;  // (50k) TracePointLightsCS: Window Beams: No Soft Hand-Off
 	// ((50n) 134217728u was (50l) Weak-Light Cut: Hysteresis at the Floor, deleted; (53r) reused below.)
-	// (53r) TracePointLightsCS: Window Light / Lamp Light: No Patches on Bodies (body pixels: DepthMask's lowest bit, PrepareCS RT_BODY_MARK).
+	// (53r) TracePointLightsCS: Window Light / Lamp Light: No Patches on Bodies (body pixels: TracePointLightsCS bodyPixel).
 	constexpr std::uint32_t kPointFlagBodyBeam = 4194304u, kPointFlagBodyLamp = 134217728u;
 	// (53t) The point trace's second flag word, sent as Params.x = sources to scan + 256 x these. TracePointLightsCS reads kPointBody2Cloth,
 	// kPointBody2DebugNormal and kPointBody2HairStoch; no trace reads the other bits.
@@ -254,7 +254,7 @@ namespace
 	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
 	constexpr std::uint32_t kPointFlagBlueNoise = 16777216u;  // (50b) TracePointLightsCS: Blue-Noise Sampling (t10)
 	constexpr std::uint32_t kPointFlagWhiteNoise = 33554432u;  // (50e) TracePointLightsCS: RR: White-Noise Sampling (the DLSS RR route only)
-	// (49m) PointDenoiseCS: the trace wrote the fractional encoding (kFlagEdgeRays / kFlagSoftCut).
+	// (49m) PointDenoiseCS: the trace wrote the fractional encoding (kFlagSoftCut).
 	constexpr std::uint32_t kPointDenoiseFractional = 65536u;
 	constexpr std::uint32_t kPointDenoiseNoiseDecorrelate = 256u, kPointDenoiseNoiseStable = 512u, kPointDenoiseNoiseCloseBlur = 1024u;
 	// (48m) PointDenoiseCS PL_CLEAN: Moving Characters: Clean Shadow History used / its moving test runs (t6 bound; also for the debug views).
@@ -297,7 +297,7 @@ namespace
 	constexpr std::uint32_t kAOTraceSingleRay = 32u, kAOTraceHalfFar = 64u;  // (46y) TraceAOCS (two scales only)
 	constexpr std::uint32_t kAOTraceDither8 = 128u, kAOTraceSelfFix = 256u;  // (47h) TraceAOCS: RGBA8 output dither; kAOTraceSelfFix is not read by it
 	constexpr std::uint32_t kAOTraceSmoothNormals = 512u;  // (47j) TraceAOCS: RTAO: Smooth Normals (AONormalPrepCS)
-	constexpr std::uint32_t kAOTraceSmoothNormals2 = 1024u;  // (47k) TraceAOCS: RTAO: Smooth Normals v2 (offset along Ns, projection; always since 47n)
+	constexpr std::uint32_t kAOTraceSmoothNormals2 = 1024u;  // (47k) TraceAOCS: RTAO: Smooth Normals v2 (sent, not read there)
 	constexpr std::uint32_t kAOTraceDynamicFlag = 2048u;     // (47n) TraceAOCS: mark pixels whose rays hit characters / moving objects (.b + 0.6)
 	constexpr std::uint32_t kAOTraceQuarterFar = 4096u;      // (47q) TraceAOCS: the broad ray on one pixel of each 2x2, rotating
 	constexpr std::uint32_t kAOTraceBent = 8192u;            // (49a) TraceAOCS: RT Specular Occlusion (the bent normal, u2)
@@ -1710,7 +1710,7 @@ void RayTracing::BuildExactRelevance(const RayTracingRT::FrameInput& a_input, co
 {
 	// (47u) Every ray this exterior frame traces: the sun's (from the trace rect toward the sun, kMaxRayLength), the point lights' (to a
 	// point of their emitter ball; beam / aimed sources cannot be bounded: everything) and the short ones (RTAO, probes). The frustum is
-	// the shaders' own (invViewProj), widened by 3 % (the start offsets grow 0.15 % of the distance) with a 64-unit margin.
+	// the shaders' own (invViewProj), widened by 3 % with a 64-unit margin (the starts' error bounds and the skin's raise).
 	RayTracingRelevance::Inputs in;
 	in.valid = true;
 	in.frame = globals::state->frameCount;
@@ -4183,7 +4183,7 @@ void RayTracing::RunFrame()
 		traceFlags |= kFlagCoverage | kFlagCharDebug;
 		charProbeFrame = globals::state->frameCount;
 	}
-	// (45i) First person: no character ray for the arms / weapon (inside the third-person body).
+	// (45i) First person: the hidden third-person body is no receiver (TraceShadowsCS kFlagFirstPerson).
 	if (auto* playerCamera = RE::PlayerCamera::GetSingleton(); !skinDraws.empty() && playerCamera && playerCamera->IsInFirstPerson())
 		traceFlags |= kFlagFirstPerson;
 	// Noise / adaptive rays: world-locked noise and no extra rays only with Off; animated noise (R2-stepped) and
@@ -4229,8 +4229,8 @@ void RayTracing::RunFrame()
 			              (settings.VisHairCaster && settings.VisHairOnly ? kFlagSunHairOnly : 0u) | (settings.VisHairCaster && settings.VisHairStochastic ? kFlagSunHairStoch : 0u) |
 			              // (53ai) not with SIGMA: its penumbra input reads the visibility as lit (>= 0.5) or shadowed, no partial light
 			              (settings.VisShadingOffset && !sigmaMode ? kFlagSunShadeOffset : 0u);
-		// (53al) Hair Shadow Density (other actors' hair too: not tied to the own-body rule) and Own Clothing Cut-outs: Average Coverage (needs
-		// the own-body receiver). Both resolved per ray (0 / 1), so they are right on the SIGMA route as well.
+		// (53al) Hair Shadow Density (every actor's hair) and Own Clothing Cut-outs: Average Coverage (with VisSunOwnBody): resolved by their expected
+		// value with kFlagSunTransmit (below), else per ray (0 / 1).
 		// (53ax) World.w = the hair density x 255 (bits 0 - 7) + Own Clothing Cut-outs: Shadow Strength x 255 (bits 8 - 15), exact in a float.
 		std::uint32_t sunWorldW = static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)) << 8;
 		if (settings.VisReferenceRules && settings.VisHairDensityOn) {
@@ -4241,7 +4241,7 @@ void RayTracing::RunFrame()
 		if (settings.VisReferenceRules && settings.VisOtherNoTMin)
 			traceFlags |= kFlagSunOtherTMin0;  // (53ao) Other Actors: No Character TMin (no trace reads the bit)
 		// (R3 / R4, decision D-10) The records' alpha modes multiply the sun ray's light on the Penumbra and RR routes (the output is a fraction). SIGMA reads
-		// its input as lit / shadowed until its translucent instance exists (R3 step 7): there the moded records keep the old per-ray rules.
+		// its input as lit / shadowed until its translucent instance exists (R3 step 7): there the moded records take the other cut-outs' rules.
 		if (AlphaRuleBits() != 0u && !sigmaMode)
 			traceFlags |= kFlagSunLayers;
 		// (A2) The sun takes the coverage candidates by their expected value, as the lamps and
@@ -4456,7 +4456,7 @@ void RayTracing::RunFrame()
 	// 0b. (47j) RTAO: Smooth Normals, from last frame's depth still in DepthMask (before step 1 overwrites it); (47u) or, with Start Sun
 	// Trace Earlier, right behind the ready signal from its copy. 1. Depth + engine mask -> the tracer's shared texture.
 	PrepareDepthMask(context, prepare, depth.depthSRV, mask.SRV, width, height, input);
-	// (53ac) No skin mark this frame: the sun's own-body rule is off (its receivers would not be known to be skin).
+	// (53ac) No skin mark this frame: the sun's own-body bits are not sent (kFlagSunHairStoch among them).
 	if ((traceFlags & kFlagSunOwnBody) && !bodyMarkMade) {
 		traceFlags &= ~(kFlagSunOwnBody | kFlagSunOwnTriSide | kFlagSunHairCaster | kFlagSunHairOnCard | kFlagSunHairOnly | kFlagSunHairStoch |
 						kFlagSunNearRelease | kFlagSunShadeOffset);  // (53ai)
@@ -6204,7 +6204,7 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 	// (48a) RT reflections: their rays go out only on a frame whose prep wrote their input. (48d) Their own list: RTAO not needed.
 	a_input.reflect = (reflectWantedThisFrame && reflectPrepThisFrame) ? &reflectInput : nullptr;
 	// Depth + engine mask -> the tracer's shared texture (combineCB holds this frame's constants).
-	// (53r) With No Patches on Bodies on (this frame's point flags): the RT_BODY_MARK variant also writes the skin mark (DepthMask's lowest
+	// (53r) With a character traced (or No Patches on Bodies on): the RT_BODY_MARK variant also writes the skin mark (DepthMask's lowest
 	// bit) from last frame's G-buffer masks and motion vectors (both still last frame's here: the G-buffer pass has not cleared them yet).
 	{
 		// (R1 / R2) Both marks whenever a character is traced, in every path (sun, no sun, interior), whatever the old body rules' switches say.
@@ -6262,7 +6262,7 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 		const bool marking = shader != a_prepare;
 		bodyMarkMade = marking;  // (53ac)
 		if (bodyMark && !marking) {
-			// No mark (no shader / target): the lowest bit is not a mark this frame, so the trace must not read it as one.
+			// No mark this frame (no shader / target): the No Patches on Bodies flags are not sent.
 			std::uint32_t pointFlags;
 			std::memcpy(&pointFlags, &pointInput.constants.params[2], sizeof(pointFlags));
 			pointFlags &= ~(kPointFlagBodyBeam | kPointFlagBodyLamp);
@@ -7192,7 +7192,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// (46c) Indoors: spot shadow lights, window beams, the lights whose shadow map was left out this frame.
 	config.interior = a_interior;
 	config.beams = settings.PointLightsWindowBeams;
-	// (46d) The player's lights (never shadowed by the player's own body) and ownerless spell / effect lights.
+	// (46d) The player's lights (the player's own body: the carrier rule below) and ownerless spell / effect lights.
 	// (47q) Tier knobs: the player's lights from Medium up, spell / effect lights in High and Ultra (Custom: the two keys). NPC-carried
 	// lights are always traced.
 	config.player = tier.player;
@@ -7245,7 +7245,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	}
 	UpdateBeamShares();
 	config.forced = a_interior && !skippedLights.empty() ? &skippedLights : nullptr;
-	// (46e) The characters in this frame's TLAS: a light one of them carries skips that character's body.
+	// (46e) The characters in this frame's TLAS: a light one of them carries takes that character's key as its carrier (Visibility.hlsli VisCarrierSkip).
 	config.owners = (a_input.skinDraws && !a_input.skinDraws->empty()) ? &characters.Owners() : nullptr;
 	// (46q) Carrier Casts Shadows (always, 47m): the player in third person is its own lights' carrier too (first person: as 46p,
 	// the player's body is never tested against its own lights; the first-person arm would cover most of the view).
@@ -7471,9 +7471,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	if (pointRemThisFrame)
 		flags |= kPointFlagRemainder;
 	pointFractionalThisFrame = settings.PointSoftCut;  // (50b) Smooth Shadow Edges (extra rays) deleted
-	// (53r) Window Light / Lamp Light: No Patches on Bodies (their partial shadows ride the fractional encoding of kPointFlagSoftCut). The
-	// body mark (PrepareCS RT_BODY_MARK, in PrepareDepthMask right after this) is made only while one of them is on: off, DepthMask is 53q's.
-	// (53t) Items 1 - 4 inside the 53r rules (the shader applies them only with a 53r flag; the mark failing clears those).
+	// (53r) Window Light / Lamp Light: No Patches on Bodies. Either asks for the skin mark (PrepareDepthMask, right after this; it makes it whenever a
+	// character is traced) and sends the second flag word's body bits (the trace reads kPointBody2Cloth, DebugNormal and HairStoch).
 	std::uint32_t bodyRules = 0;
 	if constexpr (Settings::PointSoftCut) {
 		if (settings.PointBodyBeam)
@@ -7488,7 +7487,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 			            (settings.PointBodyNoBack ? kPointBody2NoBack : 0u) | (settings.PointBodyCloth ? kPointBody2Cloth : 0u) |
 			            (bodyClothMark ? kPointBody2ClothMark : 0u) |  // (53w)
 			            (debugView == DebugView::PLCharNormal ? kPointBody2DebugNormal : 0u);  // (53v) the debug view
-			// (53ac) The shared Visibility rules (master Reference Rules (Debug); each item off = 53aa).
+			// (53ac) The Reference Rules (Debug) items' bits (the trace reads kPointBody2HairStoch).
 			if (settings.VisReferenceRules)
 				bodyRules |= (settings.VisNoGate ? kPointBody2NoGate : 0u) | (settings.VisOwnTriSide ? kPointBody2OwnTriSide : 0u) |
 				             (settings.VisHairCaster ? kPointBody2HairCaster : 0u) |
@@ -7578,7 +7577,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	c.params[0] = static_cast<float>(scan + 256u * bodyRules);  // (53t) scan <= 64; the shader takes the low 8 bits
 	c.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * TraceRulesWord());  // (53ay) + the 53ay rules word (TracePointLightsCS PLFrame / g_visAy)
 	std::memcpy(&c.params[2], &flags, sizeof(float));
-	// (53al) K | Hair Shadow Density (the density x 255 << 5) | Own Clothing Cut-outs: Average Coverage (the latter needs the body rules' receiver).
+	// (53al) K | Hair Shadow Density (the density x 255 << 5) | Own Clothing Cut-outs: Average Coverage (the latter with a No Patches on Bodies switch on).
 	std::uint32_t paramWord = K;
 	if (settings.VisReferenceRules && settings.VisHairDensityOn)
 		paramWord |= kPointParamHairDensity | (static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f)) << 5);
@@ -7588,7 +7587,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		paramWord |= kPointParamClothCov;
 	paramWord |= static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)) << kPointParamClothStrengthShift;  // (53ax)
 	if (!settings.VisCoverageStochastic)
-		paramWord |= kPointParamTransmit;  // (53ax) deterministic transmittance (off: the 53al coin flip)
+		paramWord |= kPointParamTransmit;  // (53ax) deterministic transmittance (off: the coverage candidates block per ray)
 	if (settings.PointDirectFillFollowLamp)
 		paramWord |= kPointParamAimOwnLamp;  // (53ax)
 	c.params[3] = static_cast<float>(paramWord);
@@ -8203,8 +8202,8 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, const std::str
 		m["emitter_radius"] = pointEmitterRadius;
 	}
 	pointCapture.BeforeDispatch(globals::state->frameCount, d);
-	// (50i) The trace's near-skip record (TracePointLightsCS PL_NEARSKIP): per pixel, the slots whose ray was lit only because the character
-	// ray ignored a character hit nearer than its TMin. Read after the D3D12 work completed (a CPU wait: captures stutter anyway).
+	// (50i) The trace's near-skip record (TracePointLightsCS PL_NEARSKIP): per pixel the frame, and no slots (every character ray starts at TMin 0).
+	// Read after the D3D12 work completed (a CPU wait: captures stutter anyway).
 	if (backend.PointNearSkipRecorded()) {
 		backend.WaitSubmitted(2000);
 		std::vector<std::uint8_t> words;

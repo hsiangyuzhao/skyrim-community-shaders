@@ -11,7 +11,7 @@
 // Families (spec-s04 §1): what one frame's record can tell. R5 (a blocker that is the light's own fixture part), R8 (water receivers)
 // and the R1 split of static-world blockers (inside the receiver's origin band) need data the record does not hold (the light's
 // reference, the receiver class, the blocker distance at full precision): the offline diff assigns those; here a static-world
-// blocker shows as "world".
+// blocker shows as "world". Rules 1, 4, 5, 7, 8, 10 - 13 and class 15 occur only in older records (DebugTools.hlsli).
 
 #ifndef DF_INLINE
 #	define DF_INLINE
@@ -98,7 +98,7 @@ DF_INLINE uint DecidingFamily(uint a_x, uint a_y, bool a_receiverCharacter)
 
 // (54e) The offline diff's family SET of one record (spec-s04 §7.2: every family that applies, Shapley over the set), as a bit mask (bit f =
 // family f). Blocked: the committed blocker's family (DecidingFamily) and, for transmittance, every kind of layer that transmitted. Lit: the
-// nearest released candidate's rule family AND its part class's family (a sheer-cloth candidate released by the character TMin is both R1 and
+// nearest released candidate's rule family AND its part class's family (a sheer-cloth candidate released by rule 5 is both R1 and
 // R4). A released candidate cannot change a blocked sample's outcome (it would only block it again), so it does not enter a blocked set.
 DF_INLINE uint DfClassFamily(uint a_class, bool a_cut)
 {

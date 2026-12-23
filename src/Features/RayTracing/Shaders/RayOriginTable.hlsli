@@ -5,7 +5,7 @@
 // (R1, specs\spec-r1-r2.md section 2.1) RayOrigin: the one ray start. A ray starts on the surface, moved off it by the BOUND of the
 // position's floating-point error along the geometric normal (Waechter & Binder, "A Fast and Robust Method for Avoiding Self-Intersection", RTG ch. 6;
 // the variant of RTX Remix: along the geometric normal, the error summed over the transforms). No tuned bias, no TMin, no grazing term.
-// Hair on its own hair: an own hair card nearer than this along the ray is not tested (RayLibFilters.inl CharacterTable; spec-r1-r2 A12).
+// Hair on its own hair (records without an alpha mode): an own hair card nearer than this along the ray is not tested (RayLibFilters.inl CharacterTable).
 static const float kMismatchTMin = 6.0;
 
 // The float spacing of the world coordinates (|x| up to 262144 units): the rasteriser's and the ray tracer's object transforms each round once.
@@ -33,8 +33,7 @@ float RayOriginDepthError(float a_r, float a_rNear)
 }
 
 // ---- (A2, plan-unification "起点、法线、分类各一份") The receiver's ray starts: ONE table for every pass (sun, points, remainder, AO, hair,
-// reflections, fog). Every kernel takes its start, its TMin and its tolerance from here. (Waechter & Binder, RTG ch. 6: one offset function;
-// Hanika 2021, RTG II ch. 4: one smooth start.)
+// reflections, fog). Every kernel takes its start, its TMin and its tolerance from here. (Waechter & Binder, RTG ch. 6: one offset function.)
 //
 // The raster / ray tracing mismatch of animated geometry (skinning, wind, a one-frame-old pose): a traced surface within this of the pixel is the
 // drawn one (the world restart's own-surface reach).
@@ -58,9 +57,9 @@ static const float kRoMinFacing = 1.0 / 64.0;
 
 // The receiver's kind (Visibility.hlsli BodyRecv.smooth; the AO, hair and reflection passes take the same kinds).
 static const uint kRoRecvWorld = 0u;   // a world surface (or no character at the pixel)
-static const uint kRoRecvSmooth = 1u;  // an opaque character triangle with a surface record: the Hanika start (direct light only)
-static const uint kRoRecvFlat = 2u;    // an opaque character triangle without a record (or a pass without the records): the probe hit, off its side
-static const uint kRoRecvCard = 3u;    // a drawn character cut-out (a hair card, lace): the probe hit, off the card to the ray's side
+static const uint kRoRecvSmooth = 1u;  // an opaque character triangle whose reference normal is the smooth Ns (kSurfSmooth); RaySurfaceKindOf / RecvSurface: any character receiver
+static const uint kRoRecvFlat = 2u;    // an opaque character triangle whose reference normal is the flat Ng (0 without a surface record)
+static const uint kRoRecvCard = 3u;    // a drawn character cut-out (a hair card, lace): two-sided, a ray leaves it on the side it goes to
 static const uint kRoRecvHair = 5u;    // kRoRecvCard, and hair
 // (U1-3) NO ANSWER: the receiving surface's entry (SurfaceHit.hlsli SurfaceHitAt) could not tell the pixel's surface (a traced character surface met on
 // the view ray in front of the pixel and none accepted, more than one surface, the surface at the pixel of an older version without a bound). The passes trace
@@ -73,13 +72,13 @@ static const float kRoRecvBoundsMargin = 8.0;
 #define RayOriginInBounds(a_P, a_sphere) \
 	((a_sphere).w > 0.0 && dot((a_P) - (a_sphere).xyz, (a_P) - (a_sphere).xyz) <= ((a_sphere).w + kRoRecvBoundsMargin) * ((a_sphere).w + kRoRecvBoundsMargin))
 
-/// The scene ray's start: the pixel, moved off its surface by the depth's error bound -- also on a character (its mesh is not in the scene; a foot sunk
-/// into the floor must not start below the floor).
+/// A pixel's point moved off its surface by the depth's error bound (TracePointLightsCS MakeSlotGeom: the point an emitter's disc faces; the ray's own
+/// start is RaySegmentOf's).
 #define RayOriginScene(a_P, a_N, a_depthErr) ((a_P) + (a_N) * (a_depthErr))
 
 /// A start moved a_off along a_dir (the probes' and lookup rays' starts).
 #define RayOriginAlong(a_P, a_dir, a_off) ((a_P) + (a_dir) * (a_off))
-/// The sun pass's coverage probe length (its C.Bias.z: the probes start this far in front of the pixel, on the view ray).
+/// The coverage view's probe length (the sun pass's C.Bias.z: its probe starts up to 16 x this in front of the pixel, on the view ray).
 #define RayOriginSunProbeLength(a_bz) (a_bz)
 /// (R3, spec-r1-r2 A12) A card receiver's near range: a cut-out of the receiving character met nearer than this (AO: its C.Extra.x) is the card's own twin or layer, not an occluder (AO_OWN_CARD).
 #define RayOriginCardNearRange(a_range) (a_range)
@@ -87,7 +86,7 @@ static const float kRoRecvBoundsMargin = 8.0;
 // (A2 r9) The ray-interval distances that were local constants of the passes, one row each:
 static const float kRoHairNear = 1.0;          // the hair pass's camera probe starts this far from the camera
 static const float kRoMateT = 0.25;            // (R3) a hair receiver's own front / back mate: this near (and its texcoord within kVisMateTexels)
-/// A carried light's carrier is not tested past the light minus the clearance (C.Extra.w of the point pass): the owner's tMax.
+/// The owner's tMax: the light minus the carrier clearance (C.Extra.w of the point pass); read by VisCarrierSkip for a carrier without a hand part of its own.
 #define RayOriginOwnerClearance(a_clearance) max((a_clearance), 0.0)
 #define RayOriginOwnerTMaxFrom(a_len, a_clear) max((a_len) - (a_clear), 0.0)  // a_clear: RayOriginOwnerClearance, computed once
 
@@ -167,7 +166,7 @@ RayTarget RayTargetToward(float3 a_dir, float a_bound)
 	t.bound = a_bound;
 	return t;
 }
-/// A carried light (contract E3: the carrier's yield, C.Extra.w of the point and hair passes): the carrier's own instances are not tested past the
+/// A carried light (contract E3: the carrier's yield, C.Extra.w of the point and hair passes): without a hand part of its own (VisCarrierSkip) the carrier's instances are not tested past the
 /// light's point less this (RaySegment.ownerTMax, the filters' ownerTMax).
 RayTarget RayTargetCarrier(RayTarget a_t, float a_clearance)
 {
@@ -364,7 +363,7 @@ static bool g_roRecvCard = false;
 	const float d0 = b1 * e0.x + b2 * e0.y, d1 = b0 * e1.x + b2 * e1.y, d2 = b0 * e2.x + b1 * e2.y
 
 /// The point lifted onto the smooth surface (Hanika 2021, RTG II ch. 4: P' = P - sum_i b_i min(0, d_i) n_i; Cycles shadow_ray_smooth_surface_offset;
-/// RTX Remix calcShadowTerminatorOffset). The one smooth start of characters (CharacterNormals.hlsli SmoothLiftOf) and world surfaces (RoSmoothStart).
+/// RTX Remix calcShadowTerminatorOffset). The one lift of characters (CharacterNormals.hlsli SmoothLiftOf: only whether the smooth surface holds there) and world surfaces (RoSmoothStart: the restart's point).
 #define RAY_ORIGIN_SMOOTH_LIFT(p, b0, b1, b2, n0, n1, n2, d0, d1, d2) \
 	((p) - ((b0) * min((d0), 0.0) * (n0) + (b1) * min((d1), 0.0) * (n1) + (b2) * min((d2), 0.0) * (n2)))
 

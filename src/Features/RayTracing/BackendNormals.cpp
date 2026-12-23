@@ -21,13 +21,13 @@ namespace RayTracingRT
 {
 	void Backend::NormalsCreatePipeline(D3D12_COMPUTE_PIPELINE_STATE_DESC a_desc)
 	{
-		// (53v) The surface record pass (the skinning root signature): not fatal (characters are then traced without their smooth start).
+		// (53v) The surface record pass (the skinning root signature): not fatal (no character geometry then has a surface record).
 		a_desc.CS.pShaderBytecode = g_SkinSurfaceCS;
 		a_desc.CS.BytecodeLength = sizeof(g_SkinSurfaceCS);
 		HRESULT hr;
 		if (FAILED(hr = CreatePso(a_desc, normals_.pipeline, "normals_.pipeline"))) {
 			normals_.pipeline.Reset();
-			logger::warn("[RayTracing] Characters: the surface record shader was rejected by the driver ({}); Own Body: Smooth-Surface Ray Start unavailable",
+			logger::warn("[RayTracing] Characters: the surface record shader was rejected by the driver ({}); character surface records unavailable",
 				std::format("0x{:08X}", static_cast<std::uint32_t>(hr)));
 		}
 	}
@@ -45,8 +45,8 @@ namespace RayTracingRT
 		// (U1-1) The table carries the deformation versions, so it is made whenever the frame asks, also without the record pass (then no geometry
 		// has a record). The frame always asks while a character is drawn, no setting involved.
 		n.wanted = a_input.characterNormals && SkinAvailable();
-		// (U1-2) The cut-out shapes' records have one reader, the receiving surface's entry (SurfaceHit.hlsli), asked by the
-		// sun and the point trace.
+		// (U1-2) The cut-out shapes' records (read through SurfaceNormalsAt: the receiving surface's entry, the hair pass's card) are made on frames with
+		// a sun or a point trace, or the character probe.
 		n.cutoutRecords = n.wanted && (a_input.sun || a_input.charProbe || a_input.pointLights);
 		n.jobs.clear();
 		n.table.clear();
@@ -69,7 +69,7 @@ namespace RayTracingRT
 		auto& n = normals_;
 		std::uint32_t firstRecord = 0;  // + 1; 0 = none
 		if (n.wanted) {
-			n.inst.push_back(UINT32_MAX);  // no member entry: a reader of the merged characters' records (the smooth start) never meets a cut-out
+			n.inst.push_back(UINT32_MAX);  // no member entry (its records are found through its version entry)
 			n.inst.push_back(0);
 			// (U1-1) Its one geometry's version (a shape with a BLAS of its own).
 			n.versionInst.push_back(static_cast<std::uint32_t>(n.versions.size() / CharacterNormalsLayout::kVersionWords));
@@ -229,7 +229,7 @@ namespace RayTracingRT
 
 	void Backend::RecordSkinSurfaces(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context)
 	{
-		// (53v) Smooth-Surface Ray Start: one SkinSurfaceCS dispatch per job (a merged character's member shape with normals) into its records,
+		// (53v) One SkinSurfaceCS dispatch per job (a merged character's member shape with normals) into its records,
 		// from the shape's skinned output (the pose its merged BLAS holds: skinned this frame or kept) and its indices. Both pools stay shader
 		// resources (the skinning and the builds put them back); the record buffer goes to UAV and back.
 		if (!normals_.wanted || normals_.jobs.empty() || !normals_.pipeline || !skinRootSignature_ || !normals_.records)
@@ -313,9 +313,9 @@ namespace RayTracingRT
 
 	void Backend::StageCharSurface(CommandContext& a_context)
 	{
-		// (53v) Smooth-Surface Ray Start: this frame's character surface table into the context's upload buffer (the context is recorded only once
+		// (53v) This frame's character surface table into the context's upload buffer (the context is recorded only once
 		// its last submission completed), its raw SRV and the record buffer's into the staging slots t13 / t12; PublishDescriptors copies them into
-		// the block. No table (not wanted, no character): null views (the shader reads 0 characters: the 53u own-body ray).
+		// the block. No table (not wanted, no character): null views (the shader reads 0 characters).
 		// (U1-1) The table also carries the deformation versions: staged whenever it was made, with a null record view when no record exists (its
 		// member entries then all read "none").
 		if (!normals_.wanted || normals_.table.size() < 2) {

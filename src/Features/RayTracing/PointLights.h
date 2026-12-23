@@ -54,7 +54,7 @@ namespace RayTracingPointLights
 	inline constexpr std::uint32_t kTagSplit = 1u << 10;    // debug A/B: RT on the left half of the screen only ((48o) never set: the Split Screen tool is gone)
 	// (46y) Screen-Space Shadows for Non-RT Casters: Screen Space Point Light Shadows run beside RT for this light, but an occluder
 	// sample that is a ray-traced caster (TracePointLightsCS marks those pixels) shadows only within the contact length; bits 16-23
-	// = that length in eighths of the ray tracer's start offset (RT Caster Contact Length x 8).
+	// = that length in eighths of the contact base, Internal.h kRayBias* (RT Caster Contact Length x 8).
 	inline constexpr std::uint32_t kTagSSPLSNonRT = 1u << 11;
 	inline constexpr std::uint32_t kTagContactShift = 16u;
 	// (47h) "Point Light Shadows on Water": the water above a shallow bed takes the bed's traced visibility (PointLightShadows.hlsli GetWater).
@@ -161,7 +161,7 @@ namespace RayTracingPointLights
 		bool ssplsNonRT = false;    // (46y) tag: SSPLS beside RT for occluders the ray tracer does not see
 		bool waterBed = false;      // (47h) tag: Point Light Shadows on Water
 		bool maskSourceTags = false;  // (50p) R3: spot / beam lights with a written mask channel carry their source in kTagMaskSourceShift
-		float ssplsContact = 8.0f;  // (46y) their contact length for traced occluders, x the ray start offset (0 - 31.875)
+		float ssplsContact = 8.0f;  // (46y) their contact length for traced occluders, x the contact base (0 - 31.875)
 		std::uint32_t maxSources = 64;
 		float maxDistance = 4000.0f;  // light centre to camera
 		float mergeDistance = 64.0f;
@@ -181,10 +181,10 @@ namespace RayTracingPointLights
 		bool effects = true;
 		float ownClearance = 8.0f;  // their ray end clearance: no fixture of theirs is in the scene (the torch is the player's, excluded)
 		// (46e) The characters in this frame's TLAS (owner reference -> key, sorted by pointer, Characters::Owners): a light
-		// carried by one of them (a torch in an NPC's hand) does not test that character's own body and gear.
+		// carried by one of them (a torch in an NPC's hand) takes that character's key as its carrier (Visibility.hlsli VisCarrierSkip).
 		const std::vector<std::pair<const void*, std::uint32_t>>* owners = nullptr;
 		// (46q) Carrier Casts Shadows from Its Own Light, third person: the player's own lights take the player's key as their carrier
-		// (the body blocks except near the light, TracePointLightsCS) instead of skipping the player (kSourceNoPlayer).
+		// (Visibility.hlsli VisCarrierSkip) instead of skipping the player (kSourceNoPlayer).
 		bool playerCarrier = false;
 		// (47m) Always on: (46g) Stable selection: per light a smoothed intensity (EMA 0.1 per frame) and radius (rises at once,
 		// shrinks 2 % per frame) drive the rules, the merge and the GPU source; a light tagged last frame stays while it is above 80 %
@@ -409,7 +409,7 @@ namespace RayTracingPointLights
 		std::uint32_t forcedMissing = 0; // (46c) ... of which got no source (their mask channel gets the fallback)
 		std::uint32_t player = 0;        // (46d) the player's own lights among the sources
 		std::uint32_t effects = 0;       // (46d) spell / effect lights among the sources
-		std::uint32_t carried = 0;       // (46e) sources carried by a traced character (its own body is not tested)
+		std::uint32_t carried = 0;       // (46e) sources carried by a traced character (with a carrier key)
 		std::uint32_t kept = 0;          // (46g) lights kept by the hysteresis (below the cut, tagged last frame)
 		std::uint32_t steadyParent = 0;  // (46s) candidates at their parent node's position
 		std::uint32_t steadyAverage = 0; // (46s) candidates at their averaged position

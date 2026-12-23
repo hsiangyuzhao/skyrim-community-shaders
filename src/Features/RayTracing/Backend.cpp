@@ -1053,12 +1053,11 @@ namespace RayTracingRT
 	{
 		// (53z) + the debug tools' views (SUN_DEBUG: class table t5, per-pixel record u1, probe record u2), more ranges of the same table (the
 		// table stays 1 DWORD: the signature is unchanged in size); the normal variants never read them (null views until the tools run).
-		// (53ac) + the character surface records / table (RT_CHARACTERS: t6 / t7; Sun: Own Body From the Smooth Surface): the point table's t12 /
+		// (53ac) + the character surface records / table (RT_CHARACTERS: t6 / t7): the point table's t12 /
 		// t13 descriptors (kDynPointCharSurf / kDynPointCharTable, staged per context by StageCharSurface), two more ranges of this table (no root DWORD).
 		// (fix54m F4) + the world surface records (t8) and this frame's per-instance index (t9), raw buffers (Smooth Start on
 		// World Surfaces; RayOrigin.hlsli): two more ranges of this table (no root DWORD; null views until StageWorldSurf writes them).
-		// (54n D1) + the shading normal (t10: RTAO's normal prep texture, kDynAONormal; Soft Terminator on Characters): one more
-		// range of this table (no root DWORD; a null view until the texture exists).
+		// (54n D1) + a reserved range (t10): always a null view, no shader reads it (the descriptor slots do not move).
 		// (U3-3) + the reference normal UAV (u4: Lighting's terminator term; Visibility.hlsli ReferenceNormalStore): one more range (no root DWORD; a null
 		// view unless the sun trace writes it this frame, StageRefNormal).
 		// (F2-D) + the surface identity UAV (u5: Visibility.hlsli SurfaceIdentityStore; a null view unless the sun trace writes it, StageSurfId).
@@ -1405,8 +1404,7 @@ namespace RayTracingRT
 		// tools/harness53z rootsig53aj).
 		// (fix54m F4) + the world surface records (t15) and this frame's per-instance index (t16), raw buffers, in the same table (two more ranges:
 		// the table stays 1 DWORD; 64 in all).
-		// (54n D1) + the shading normal (t17: RTAO's normal prep texture, kDynAONormal at table offset 8; Soft Terminator on
-		// Characters) in the same table (one more range: the table stays 1 DWORD; 64 in all).
+		// (54n D1) + a reserved range (t17): always a null view, no shader reads it (the descriptor slots do not move).
 		// (U3-3) + the reference normal UAV (u10; a null view unless the point trace writes it this frame, StageRefNormal).
 		// (F2-D) + the surface identity UAV (u11; a null view unless the point trace writes it this frame, StageSurfId).
 		D3D12_DESCRIPTOR_RANGE ranges[22]{};
@@ -6546,10 +6544,9 @@ namespace RayTracingRT
 		// A frame with alpha-tested scene instances needs the character + alpha variant.
 		const bool charactersTraceable = charPipeline_ && (alphaInstances == 0 || charAlphaPipeline_);
 		std::uint32_t charactersTraced = 0;  // (46m) shapes (a merged BLAS counts its members)
-		// (53v) Smooth-Surface Ray Start: the character instances' surface table (TLAS order from the first character instance) and this frame's
-		// record jobs (the merged characters' member shapes with normals, laid out one after another). Only the merged BLASes take records: the
-		// receiver probe accepts opaque hits only, and every opaque character shape is merged (47m); a held BLAS's geometry order is the last
-		// build's, so it gets none.
+		// (53v) The character instances' surface table (TLAS order from the first character instance) and this frame's record jobs, laid out one after
+		// another: the merged characters' member shapes with normals, (U1-2) the cut-out shapes with a BLAS of their own (NormalsAlphaInstance). A held
+		// merged BLAS gets none (its geometry order is the last build's).
 		NormalsBegin(a_input, instanceCount);  // (S1.2) the owner unit (BackendNormals.cpp)
 		for (std::size_t d = 0; d < skinDraws.size(); ++d) {
 			if (!skinReady_[d] || !charactersTraceable) {
@@ -6589,7 +6586,7 @@ namespace RayTracingRT
 			if (instanceAttrs)
 				WriteInstanceAttr(instanceAttrs, instanceCount, skin.attrOffset, skin.attrCount, draw.material, kInstanceAttrCharacter,
 					skin.tess ? kInstanceAttrTessellated : 0u);  // (48g) its texcoords + material
-			// (53v) an alpha-tested shape: no record (the receiver probe never commits it); (U1-1) its version: its own BLAS's copy
+			// (U1-2) an alpha-tested shape's own surface records, (U1-1) its version: its own BLAS's copy
 			NormalsAlphaInstance(d < skinDrawVersions_.size() ? skinDrawVersions_[d] : SkinVersion{}, alpha ? draw.shape : kInvalidSkin);
 			if (dbgTable) {
 				const std::uint32_t partClass = draw.partClass != 0 ? draw.partClass : RayProbe::kPartUnknown;

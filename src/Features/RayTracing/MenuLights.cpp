@@ -181,7 +181,7 @@ void RayTracing::DrawPointLightPage()
 		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
-		// (53ax) TracePointLightsCS SlotRaySeg aimLamp (Params.w kParamAimOwnLamp). A diagnostic hypothesis: default off.
+		// (53ax) TracePointLightsCS SlotRaySeg aimLamp (Params.w kParamAimOwnLamp).
 		ImGui::Checkbox("Direct Fills: Body Shadows Follow the Lamp", &settings.PointDirectFillFollowLamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Some interiors have a strong fill light aimed at a window spot (e.g. the Dawnguard hall's 'FarmInteriorSunLight01'): its");
@@ -330,7 +330,6 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("Which pixels are skin is carried over from the last frame. Before, when the camera started or stopped moving fast, the");
 			ImGui::Text("  guess of where each pixel came from was off by many pixels for one frame, and hair at the fringe was taken for skin:");
 			ImGui::Text("  the hair shadow on the face jumped for one frame. Now each pixel is checked against last frame's depth first.");
-			ImGui::Text("  Also used by the sun's own-body rule.");
 			ImGui::Text("Off: 53ae.");
 		}
 		ImGui::Checkbox("Hair and Clothing: Same as Skin", &settings.PointBodyCloth);
@@ -384,49 +383,39 @@ void RayTracing::DrawPointLightPage()
 		ImGui::Checkbox("Own Body Shadows: 53ay Rules", &settings.VisAy);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Batch 53ay's switches for how a character's body shadows itself. No effect now: no ray trace reads them;");
-			ImGui::Text("  this switch and the ones below are only saved.");
+			ImGui::Text("  this switch and the indented ones under it are only saved.");
 		}
 		ImGui::BeginDisabled(!settings.VisAy);
 		ImGui::Indent();
 		ImGui::Checkbox("Body Probe: Only at the Pixel", &settings.VisAyProbeWindow);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("The short test that finds which part of the body a pixel is on now only looks right at the pixel, so a part in front of it");
-			ImGui::Text("  (the breast above the fold under it) can no longer make the test fail.");
+			ImGui::Text("No effect now: no ray trace reads it; the switch is only saved.");
 		}
 		ImGui::Checkbox("Exit Hits Always Shadow", &settings.VisAyExit);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("A shadow ray that passes through a part of the body always counts as blocked, also where only the point it leaves the");
-			ImGui::Text("  body by was found. Before, such a hit was weakened by how the skin faced the light, so a light grazing the nose or the");
-			ImGui::Text("  breast shone through them (the bright spots by the fireplace, the crescent under the breast).");
+			ImGui::Text("No effect now: no ray trace reads it; the switch is only saved.");
 		}
 		ImGui::Checkbox("Receiver Found This Frame", &settings.VisAyThisFrame);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Whether a pixel is on a character's body is now also decided from this frame's ray-traced body, not only from last frame's");
-			ImGui::Text("  picture moved to this frame (which drops out for a frame when you start to walk, turn fast, or at hair edges: the lit");
-			ImGui::Text("  forehead, the ragged back shadow). Pixels showing a hair card or lace keep their own rules.");
+			ImGui::Text("No effect now: no ray trace reads it; the switch is only saved.");
 		}
 		ImGui::Checkbox("Self by Triangle, Not Distance", &settings.VisAySelfId);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("A body pixel whose smooth-surface data is missing no longer skips everything on its own body within 2 - 6 units of the");
-			ImGui::Text("  ray start (which let real parts like the upper-thigh bulge through); only the triangle it lies on is skipped.");
+			ImGui::Text("No effect now: no ray trace reads it; the switch is only saved.");
 		}
 		ImGui::Checkbox("Smooth Surface Decides Near the Skin (Hanika)", &settings.VisAyHorizon);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Where the light grazes the skin, the shadow edge follows the smooth surface the lighting uses, not the game's coarse");
-			ImGui::Text("  triangles: light below the skin's smooth tangent is blocked by the body itself, light above it is tested from the smooth");
-			ImGui::Text("  surface (Hanika 2021, 'Hacking the Shadow Terminator'). Every shadow ray of a body pixel starts from that surface and");
-			ImGui::Text("  uses its smooth normal, so whole triangles no longer flip lit / dark together (the cells in Point Lights: Raw Rays).");
+			ImGui::Text("No effect now: no ray trace reads it; the switch is only saved.");
 		}
 		{
 			const auto& as = backend.GetStats();
 			const std::uint32_t word = settings.AyWord();
-			ImGui::TextDisabled("Status: %s; point lights: %s body pixels per frame, %s of them found this frame only", word ? "running" : "off (53ax rules)",
+			ImGui::TextDisabled("Status: %s, no effect on the shadows; point lights: %s body pixels per frame (found this frame only: %s, no longer counted)", word ? "on" : "off",
 				as.ayBodyPixelsPerFrame >= 0 ? std::format("{}", as.ayBodyPixelsPerFrame).c_str() : "?",
 				as.ayAddedPixelsPerFrame >= 0 ? std::format("{}", as.ayAddedPixelsPerFrame).c_str() : "?");
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("The point lights' body rules need 'Window Light: No Patches on Bodies' or 'Lamp Light: No Patches on Bodies'; the sun's");
-				ImGui::Text("  need 'Sun: Own Body From the Smooth Surface' (Sun Shadows page). 'found this frame only' counts the pixels the old");
-				ImGui::Text("  skin mark missed this frame (it should rise while you walk or turn).");
+				ImGui::Text("Body pixels: the pixels on an opaque ray-traced character that a traced light reaches, counted while");
+				ImGui::Text("  'Window Light: No Patches on Bodies' or 'Lamp Light: No Patches on Bodies' is on.");
 			}
 		}
 		ImGui::Unindent();
@@ -491,12 +480,10 @@ void RayTracing::DrawPointLightPage()
 		ImGui::Checkbox("Own Hair: Partial Transmission", &settings.VisHairStochastic);
 		ImGui::EndDisabled();
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Thin and faint strands let part of the light through instead of being all-or-nothing: each ray lets a strand through");
-			ImGui::Text("  with a chance set by how see-through it is, and the shadow filter averages that into a soft hair shadow. Aimed at the");
-			ImGui::Text("  forehead under the bangs flickering between solid and striped. In Characters: Shadow Blockers thin strands now");
-			ImGui::Text("  look speckled frame to frame (that is the averaging at work).");
+			ImGui::Text("Thin and faint strands let part of the light through instead of being all-or-nothing: each strand stops only the");
+			ImGui::Text("  share of the light it covers.");
 			ImGui::Text("  While Hair Shadow Density is on this is part of it (greyed out).");
-			ImGui::Text("Off: 53ae.");
+			ImGui::Text("Off: a strand stops all of the light or none.");
 		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
@@ -506,7 +493,7 @@ void RayTracing::DrawPointLightPage()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Hair lets part of the light through, layer by layer: each layer of hair a shadow ray crosses (her own hair and other");
 			ImGui::Text("  people's) stops 'density x how much of it is strands' of the light. A thin fringe edge casts a faint shadow, three");
-			ImGui::Text("  stacked layers nearly a full one. The slider below sets the density (1 = as before, Unreal Engine's default; lower =");
+			ImGui::Text("  stacked layers nearly a full one. The slider below sets the density (1 = Unreal Engine's default; lower =");
 			ImGui::Text("  lighter hair shadows). Includes 'Own Hair: Partial Transmission' (greyed out while this is on). Also used by the sun.");
 			ImGui::Text("Off: 53ai.");
 		}
@@ -514,7 +501,7 @@ void RayTracing::DrawPointLightPage()
 		ImGui::Indent();
 		ImGui::SliderFloat("Hair Shadow Density##VisHairDensity", &settings.VisHairDensity, 0.0f, 1.0f, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("How much light one layer of hair stops where it is fully strands. 1: every strand stops all of it (as before).");
+			ImGui::Text("How much light one layer of hair stops where it is fully strands. 1: every strand stops all of it.");
 			ImGui::Text("  0.5: a single layer lets half through, two layers a quarter, three an eighth.");
 		}
 		ImGui::Unindent();
@@ -533,10 +520,9 @@ void RayTracing::DrawPointLightPage()
 		ImGui::SliderFloat("Own Clothing Cut-outs: Shadow Strength", &settings.VisClothStrength, 0.0f, 1.0f, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("How dark the shadow of see-through clothing (fishnet, lace, a sheer bodysuit) is on the skin under it: 1 = as dark as");
-			ImGui::Text("  the share of the area that is thread (as 53al), 0.5 = half of that, 0 = no shadow from it. Point lights and the sun.");
-			ImGui::Text("53ax: point lights no longer decide thread-or-gap per ray (that was the 0 / 1 noise under a sheer bodysuit): each ray");
-			ImGui::Text("  now loses exactly that share of its light (Diagnostics > 'Clothing and Hair Shadows: Stochastic (Old)' brings the");
-			ImGui::Text("  per-ray decision back for comparison). The sun still decides per ray (its shadow filter needs lit or shadowed).");
+			ImGui::Text("  the share of the area that is thread, 0.5 = half of that, 0 = no shadow from it. Point lights, the sun and RT AO.");
+			ImGui::Text("Each point-light or sun ray loses exactly that share of its light. Only the sun with the SIGMA denoiser, or both while");
+			ImGui::Text("  Diagnostics > 'Clothing and Hair Shadows: Stochastic (Old)' is on, let a ray through or stop it by chance instead.");
 		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
@@ -618,8 +604,8 @@ void RayTracing::DrawPointLightPage()
 					ImGui::TextDisabled("Per frame: %s hair rays and %s point-light samples past the layer limit; %s cut-out hits with unreadable alpha",
 						num(zs.azHairBudgetRaysPerFrame).c_str(), num(zs.azPointBudgetPerFrame).c_str(), num(zs.azUnreadablePerFrame).c_str());
 					if (auto _tt = Util::HoverTooltipWrapper()) {
-						ImGui::Text("Layer limit: shadow rays that crossed more see-through layers than are tested in full (before 53az the next layer");
-						ImGui::Text("  blocked them as a solid plate; see 'Cut-outs: No Solid Cards Past the Layer Limit'). Unreadable alpha: hits on a");
+						ImGui::Text("Layer limit: shadow rays that crossed more see-through layers than are tested in full");
+						ImGui::Text("  (see 'Cut-outs: No Solid Cards Past the Layer Limit'). Unreadable alpha: hits on a");
 						ImGui::Text("  cut-out whose texture could not be read there (solid unless 'Cut-outs Without Readable Alpha: Partly Transparent').");
 						ImGui::Text("  Both counted on the hair pass and the point lights (the sun is not counted).");
 					}
@@ -850,14 +836,6 @@ void RayTracing::DrawPointLightPage()
 			}
 			if (pointV2RingFixFailed)
 				ImGui::TextDisabled("Penumbra v2: Smaller Sparkle Check: its shader variant did not compile this session (off).");
-			// (50b) Retired (fixed at the saved values): Fixture Clearance 20, Carrier Clearance 28, Non-RT Casters: RT Caster Contact Length 8,
-			// Close-Contact Shadows on Characters on, Smooth Hard Edges on, Steady Edges on, Dark Side Test Tolerant, Grazing-Angle Offset on,
-			// Soft Hand-Off for Weak Lights on; Smooth Shadow Edges (extra rays) deleted.
-			// (48o) Fixed on, no switches any more: (47r) Reuse the Sun's Surface Probe Everywhere; (47x) Smoother Shadow Edges, Trace Lights on
-			// Curved Surfaces Reliably, Close-Contact Shadows on Characters; (48m) Moving Characters: Clean Shadow History; (48k) Point Lights:
-			// Noise Fix with Decorrelated Sampling, Stable Penumbra, Close Blockers: Minimum Blur ((49m) Consistent Dark Side: Dark Side Test above); (47z) Window Beams:
-			// Respect Their Range, Stable Light Choice When the Camera Moves, (48c) its Jitter Fix. Fixed off: (46c) Skip the Game's Shadow
-			// Maps for RT-Shadowed Lights and its (47w) Adaptive child.
 			ImGui::EndDisabled();
 			ImGui::TreePop();
 		}
@@ -865,13 +843,13 @@ void RayTracing::DrawPointLightPage()
 		if (ImGui::TreeNodeEx("Diagnostics")) {
 			// (50h) Capture Shadow Pipeline Frames: first, not disabled with the point lights off (it then records why nothing ran).
 			DrawPointCapture();
-			// (53ax) A/B for the deterministic transmittance of the coverage candidates (Visibility.hlsli g_visTransmit).
+			// (53ax) A/B: the coverage candidates block per ray instead of by their expected value (Visibility.hlsli g_visTransmit).
 			ImGui::Checkbox("Clothing and Hair Shadows: Stochastic (Old)", &settings.VisCoverageStochastic);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("For comparison only. On: point-light rays through see-through clothing (Own Clothing Cut-outs: Average Coverage) and");
-				ImGui::Text("  through hair (Hair Shadow Density, Own Hair: Partial Transmission) are again let through or stopped at random by");
-				ImGui::Text("  coverage, as in 53al - 53aw (the 0 / 1 noise under a sheer bodysuit with Penumbra v2). Off (53ax): each ray keeps");
-				ImGui::Text("  exactly the share of its light the layers let through. Also applies to Hair: Own Shadow Rays. The sun is unchanged.");
+				ImGui::Text("For comparison only. On: point-light and sun rays through see-through clothing (Own Clothing Cut-outs: Average Coverage)");
+				ImGui::Text("  and through hair (Hair Shadow Density, Own Hair: Partial Transmission) are let through or stopped at random by");
+				ImGui::Text("  coverage (grainier). Off: each ray keeps exactly the share of its light the layers let through; the sun with the SIGMA");
+				ImGui::Text("  denoiser stays at random. Also applies to Hair: Own Shadow Rays.");
 			}
 			// (53b) Window Light Beams (fixed on) and Lights Without a Visible Flame (fixed at Soft) retired: switches removed, keys ignored.
 			ImGui::Separator();
@@ -934,7 +912,7 @@ void RayTracing::DrawPointLightPage()
 				if ((settings.PointBodyBeam || settings.PointBodyLamp) && settings.PointBodySmooth) {  // (53v)
 					const auto& sk = backend.GetSkinStats();
 					const auto& ns = backend.GetNormalsStats();  // (S1.2 review) the normals unit's counters
-					ImGui::Text("  Smooth-Surface Ray Start: %u characters with vertex normals (%u without), %.2f M triangles; normals %.1f MB, triangle records %.1f MB",
+					ImGui::Text("  Character surface records: %u characters with vertex normals (%u without), %.2f M triangles; normals %.1f MB, triangle records %.1f MB",
 						ns.surfaceGroupsLastFrame, ns.surfaceGroupsMissingLastFrame, static_cast<double>(ns.surfaceTrianglesLastFrame) / 1e6,
 						static_cast<double>(sk.normalBytes) / (1024.0 * 1024.0), static_cast<double>(ns.surfaceBytes) / (1024.0 * 1024.0));
 				}

@@ -438,7 +438,7 @@ void RayTracing::DrawSunPage()
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("On (default), with Skip Ray-Traced Casters on: Volumetric Shadows' Screen Space Shadows: Contact Only (used on frames");
 				ImGui::Text("  the ray tracer does not merge the sun) adds a contact shadow only as long as the shadow map itself loses at that spot,");
-				ImGui::Text("  at least the ray tracer's start gap; RT Caster Contact Length is no longer read (no ~8-12 unit bands under straps).");
+				ImGui::Text("  at least 2 units; RT Caster Contact Length is then not read (no ~8-12 unit bands under straps).");
 				ImGui::Text("Off: 54n (Contact Only sized by RT Caster Contact Length).");
 			}
 			{
@@ -498,7 +498,7 @@ void RayTracing::DrawSunPage()
 			const bool contactOnlyReads = volShadows.loaded && volShadows.settings.SssContactOnly && volShadows.settings.SoftSunShadows &&
 			                              !(settings.SssSkipRtCasters && OcclusionOwners::settings.ContactOnlyFollowsSkip);
 			ImGui::BeginDisabled(settings.SssSkipRtCasters && !contactOnlyReads);
-			ImGui::SliderFloat("RT Caster Contact Length", &settings.RtContactScale, 0.0f, 32.0f, "%.1f x ray offset");
+			ImGui::SliderFloat("RT Caster Contact Length", &settings.RtContactScale, 0.0f, 32.0f, "%.1f x base length");
 			ImGui::EndDisabled();
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("How far (along the sun ray) a ray-traced object may still cast a small screen-space contact shadow at its base,");
@@ -681,7 +681,7 @@ void RayTracing::DrawObjectRows()
 		ImGui::Checkbox("Characters: Face Normals Follow Expressions", &settings.CharFaceNormals);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("The ray-traced copy of a face needs the direction its surface faces at each point (its normals): shadows on the face");
-			ImGui::Text("  start from them and the smoothing of coarse heads bends along them. They were worked out once, when the character was");
+			ImGui::Text("  start out along them and the smoothing of coarse heads bends along them. They were worked out once, when the character was");
 			ImGui::Text("  captured, and smoothed straight across the sharp fold at the mouth corner (where the lips turn into the mouth), so a");
 			ImGui::Text("  smiling or talking mouth kept the normals of another expression and the mouth corner could get a false dark spot.");
 			ImGui::Text("On (default): every face's normals are worked out again from the face as it is whenever it changes (with Sync Faces");
@@ -945,24 +945,19 @@ void RayTracing::DrawDiagnostics()
 			// (53v)
 			ImGui::Text("Point Lights: Character Smooth Normal (needs a No Patches on Bodies switch on, Characters on Ray traced, and a lamp or window");
 			ImGui::Text("  light reaching the body): on a character, 16-pixel columns alternate between the body's own smooth normal from its");
-			ImGui::Text("  vertex normals (what Smooth-Surface Ray Start uses) and the normal guessed from the screen's depth. Colour = direction");
+			ImGui::Text("  vertex normals (its shadow rays start out along it) and the normal guessed from the screen's depth. Colour = direction");
 			ImGui::Text("  (red = +x, green = +y, blue = up). Right: neighbouring columns of the same body area show nearly the same colour and the");
-			ImGui::Text("  smooth columns change gently, without facets. Magenta = a character with no vertex normals there. Shadows are not shown.");
+			ImGui::Text("  smooth columns change gently, without facets. Magenta = a character without one there (a flat spot, hair, lace). Shadows are not shown.");
 			// (53z)
 			ImGui::Text("Characters: Shadow Blockers: what blocked each pixel's shadow ray, as the real trace decided it (the same shader with a");
 			ImGui::Text("  recorder). Light: the strongest traced lamp at the pixel (default), a traced slot 1-6, or the sun (outdoors, sun shadows on).");
 			ImGui::Text("  Solid colour = the part that blocked the ray: pink = body skin, orange = head / face, yellow = hair, white = eyes,");
 			ImGui::Text("  brown = brows / lashes / beard, peach = hands, blue = clothing / armour, purple = physics part, red = another actor,");
-			ImGui::Text("  grey = static world, green = tree / foliage, black = blocked by a rule without a ray (into the surface / dark side).");
-			ImGui::Text("  Bright = the blocker touches the surface, dim = about 2 m away. Half-strength colour = only a partial shadow (facing rule).");
-			ImGui::Text("  Diagonal stripes = the ray DID hit something there but a rule let it through; stripe colour = the rule: cyan = inside hit,");
-			ImGui::Text("  magenta = the receiving triangle itself (primitive exclusion), yellow = alpha / faint strand, green = left to the smooth");
-			ImGui::Text("  start, white = nearer than the ray start, orange = the light's carrier, blue = own-body facing rule, violet = below the smooth");
-			ImGui::Text("  surface (own body not tested: 53aa only), teal = the receiving triangle met from inside (the light above it), light green");
-			ImGui::Text("  = the same stretch of skin within the facet scale (53ai Facet-Scale Hits Ignored), red = other. (53ai) With Own Body:");
-			ImGui::Text("  Shading Offset a lit skin sample the offset dims shows as half-strength black (a rule without a ray).");
-			ImGui::Text("  (53af) With Own Hair: Partial Transmission a strand lets a ray through by chance (yellow stripe = let through this");
-			ImGui::Text("  frame): thin strands look speckled and change every frame -- the filter averages them.");
+			ImGui::Text("  grey = static world, green = tree / foliage, black = no single blocker (see-through layers together, or a window-light");
+			ImGui::Text("  ray from a surface facing away from the window).");
+			ImGui::Text("  Bright = the blocker touches the surface, dim = about 2 m away. Half-strength colour = only a partial shadow (see-through layers).");
+			ImGui::Text("  Diagonal stripes = the ray DID hit something there but a rule let it through; stripe colour = the rule: magenta = the");
+			ImGui::Text("  receiving triangle itself, yellow = a hole or a see-through layer that let light through, orange = the light's carrier.");
 			ImGui::Text("  No colour = lit. Dark grey dots = a light inside the fixture clearance / a pixel not traced this frame. Drawn over");
 			ImGui::Text("  hair and other see-through surfaces (after them).");
 			ImGui::Text("Characters: RT Geometry: the ray-traced characters as the shadow rays see them this frame (this frame's skinned pose),");
@@ -977,7 +972,7 @@ void RayTracing::DrawDiagnostics()
 			// (U1-2)
 			ImGui::Text("Characters: Receiver Match (outdoors, the sun trace): which ray-traced character surface each pixel inside a character's bounds receives on.");
 			ImGui::Text("  Light green = one surface found (cyan: found along the surface normal at a silhouette, blue: an older pose accepted by its bound).");
-			ImGui::Text("  Red = no answer: a traced character surface lies near the pixel but none fits its error interval; yellow = more than one fits;");
+			ImGui::Text("  Red = no answer: a traced character surface lies in front of the pixel but none fits its error interval; yellow = more than one fits;");
 
 			ImGui::Text("  magenta = the only surface is an older pose with no bound. No colour = a world surface (or not asked).");
 			// (47h)
@@ -1131,7 +1126,7 @@ void RayTracing::DrawDiagnostics()
 			const char* state = !ContractInBuild()            ? "Light Limit Fix is not loaded, so lit surfaces read no ray-traced lamp or hair shadows (the visibility contract needs it)." :  // (54o, unification audit)
 			                    !activeThisFrame              ? "Ray Tracing does not run this frame." :
 			                    skinDraws.empty()             ? "no ray-traced characters this frame." :
-			                    !ActorMarks()                 ? "running; the character marks could not be made this frame." :
+			                    !ActorMarks()                 ? "running (the character marks, which no ray reads, could not be made this frame)." :
 			                    characters.PlayerHoldsLight() ? "running; you hold a light: your hand and the item are told by identity." :
 			                                                    "running.";
 			ImGui::TextWrapped("Shadow rays: %s", state);
@@ -1490,8 +1485,8 @@ void RayTracing::DrawDiagnostics()
 					ImGui::Text("  Ray segments, per frame: receiving-triangle hits %s (opaque characters: %s staying outside, %s going through), hits behind the light %s, empty intervals %s",
 						num(total[0]).c_str(), num(total[1]).c_str(), num(total[2]).c_str(), num(total[3]).c_str(), num(total[4]).c_str());
 					if (auto _tt = Util::HoverTooltipWrapper()) {
-						ImGui::Text("Every visibility ray starts on its receiving surface, moved off by the surface's floating-point error bound");
-						ImGui::Text("only (opaque characters: always to the side you see); its direction and length are recomputed from that start (to the light's point, less the lamp's clearance).");
+						ImGui::Text("Every visibility ray starts on its receiving surface, moved off by the surface's floating-point error bound (opaque characters:");
+						ImGui::Text("always to the side you see; skin toward the sun and lamps also by Shallow Relief Tolerance); its direction and length are recomputed from that start (to the light's point, less the lamp's clearance).");
 						ImGui::Text("Receiving-triangle hits: candidates on the receiving triangle itself, counted before any filter drops them. First number (world,");
 						ImGui::Text("  hair, lace: the ray starts on the side it goes to): expected 0. Opaque characters: a ray staying on the seen side never meets its");
 						ImGui::Text("  own triangle (expected 0); a ray to a light behind the surface goes through it right after the start (left out by its identity; no expected value).");

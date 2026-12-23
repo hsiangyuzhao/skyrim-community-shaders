@@ -16,7 +16,7 @@
  *  - a sun ray: from a pixel inside the sun trace's rect toward the sun, at most kMaxRayLength long. The set of such segments is the
  *    frustum cut by the rect's four sides, extruded toward the sun; its superset here moves every plane out by the extrusion's support
  *    along its normal (max(0, length x n . toSun));
- *  - a short ray (RTAO <= 210 units, surface / coverage probes <= 96, character self-shadow offsets): inside the frustum moved out by
+ *  - a short ray (RTAO <= 210 units, surface probes <= 96, the coverage probe <= 128 past the surface): inside the frustum moved out by
  *    the near reach;
  *  - a point-light ray: from a pixel (or the water above it) to a point on its source's emitter (a ball around the light, or around
  *    its aim): inside the convex hull of the frustum and that ball, whose superset moves each frustum plane out to the ball's support.

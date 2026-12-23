@@ -72,8 +72,8 @@ CharVersion CharVersionAt(uint a_inst, uint a_geom)
 }
 
 /// (U1-2) The byte offset of a character triangle's surface record: a merged character's member (its member entry),
-/// else a cut-out shape with a BLAS of its own (its version entry's fourth word: first record + 1). False: no record. Only the receiving
-/// surface's entry reads a cut-out's record (SurfaceHit.hlsli); the smooth start's readers keep the member walk and never meet one.
+/// else a cut-out shape with a BLAS of its own (its version entry's fourth word: first record + 1). False: no record. Read through
+/// SurfaceNormalsAt (SurfaceHit.hlsli) by the receiving surface's entry and, for the hair card it found, by the hair pass.
 /// o_member: it is a merged character's member (the table has its records).
 bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte, out bool o_member)
 {
@@ -100,7 +100,7 @@ bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte,
 }
 
 #	ifndef VIS_DBG_SMOOTH
-#		define VIS_DBG_SMOOTH(lift, hitP, n0, n1, n2, bary, ns)  // the point trace's debug variants define it (the probe's record of the smooth start)
+#		define VIS_DBG_SMOOTH(lift, hitP, n0, n1, n2, bary, ns)  // the point trace's debug variants define it (the probe's record of the smooth surface)
 #	endif
 /// (U2-1) The lifted point itself (no start offset: the ray segment moves the start, RayOriginTable.hlsli RaySegmentOf) and Ns, from the words of the
 /// triangle's record (the receiving surface's entry has read it). False: no usable normal, or one facing away from the side the probe met.
@@ -110,7 +110,7 @@ bool SmoothLiftOf(uint3 a_normalWords, uint3 a_heightWords, float2 a_bary, float
 	o_ns = 0.0;
 	CHAR_SURFACE_DECODE(a_normalWords, a_heightWords, n0, n1, n2, e0, e1, e2);
 	const float b1 = a_bary.x, b2 = a_bary.y, b0 = 1.0 - b1 - b2;
-	// (A2) The one smooth start (RayOriginTable.hlsli RAY_ORIGIN_SMOOTH_*), shared with the world surfaces' RoSmoothStart.
+	// (A2) The one lift (RayOriginTable.hlsli RAY_ORIGIN_SMOOTH_*), shared with the world surfaces' RoSmoothStart.
 	RAY_ORIGIN_SMOOTH_HEIGHTS(d0, d1, d2, b0, b1, b2, e0, e1, e2);
 	const float3 lifted = RAY_ORIGIN_SMOOTH_LIFT(a_hitP, b0, b1, b2, n0, n1, n2, d0, d1, d2);
 	float3 ns = b0 * n0 + b1 * n1 + b2 * n2;

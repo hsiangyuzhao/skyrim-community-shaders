@@ -476,8 +476,8 @@ namespace RayTracingPointLights
 			c.dropped = false;
 			std::fill_n(c.boxLo, 3, 0.0);
 			std::fill_n(c.boxHi, 3, 0.0);
-			// (46e) Carried by a traced character (an NPC's torch): its rays do not test that character (the player's own
-			// lights skip the player's body through kSourceNoPlayer already).
+			// (46e) Carried by a traced character (an NPC's torch): that character's key (Visibility.hlsli VisCarrierSkip). The player's own
+			// lights: below, or kSourceNoPlayer.
 			c.owner = 0;
 			if (a_config.owners && r.owner && c.kind != 1) {
 				const auto it = std::lower_bound(a_config.owners->begin(), a_config.owners->end(), r.owner,
@@ -2082,9 +2082,9 @@ namespace RayTracingPointLights
 			out.info[0] = (isl ? kSourceISL : 0u) | (group.native ? kSourceNative : 0u);
 			float clearance = std::min(a_config.clearance, group.radius * 0.5f);
 			if (group.kind != 0) {
-				// (46d) The player's lights: the player's body is not tested (the torch, the arm, the torso); their own
+				// (46d) The player's lights: without a carrier key the player's body is not tested (the torch, the arm, the torso); their own
 				// fixture is part of the player (excluded) or does not exist (spells): a small clearance only.
-				if (group.kind == 1 && group.owner == 0)  // (46q) with a carrier key the body blocks except near the light
+				if (group.kind == 1 && group.owner == 0)  // (46q) with a carrier key: VisCarrierSkip
 					out.info[0] |= kSourceNoPlayer;
 				clearance = std::min(a_config.ownClearance, group.radius * 0.5f);
 				stats_.player += group.kind == 1 ? 1 : 0;

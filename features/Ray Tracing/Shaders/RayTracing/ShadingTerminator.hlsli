@@ -4,9 +4,9 @@
 // (U3-3, refout contract "character RT shadow" U3) THE terminator correction of the direct light, in Lighting's shading stage only (Lighting.hlsl
 // includes this with RT_POINT_SHADOWS and LIGHT_LIMIT_FIX). Chiang, Li & Burley 2019 ("Taming the Shadow Terminator", SIGGRAPH Talks; Cycles
 // bump_shadowing_term): g = (Nr . L) / ((Nsh . L) (Nr . Nsh)), G = g + g^2 - g^3 for g < 1, 1 from g >= 1 on, where
-//   Nr   the REFERENCE normal: the normal of the surface the shadow rays start from, written per pixel by the trace pass from the receiving surface's
-//        record (Visibility.hlsli ReceiverSurfaceAt / ReferenceNormalStore: the smooth surface's Ns with the lifted start, the triangle's Ng with the
-//        flat one), the same normal the traces' horizon decides with -- so G reaches 0 where that horizon turns the light off (Nr . L = 0);
+//   Nr   the REFERENCE normal: the normal along which the shadow rays' start is moved off the surface, written per pixel by the trace pass from the receiving
+//        surface's record (SurfaceHit.hlsli ReceiverSurfaceAt, Visibility.hlsli ReferenceNormalStore: the smooth surface's Ns where that surface holds,
+//        else the triangle's Ng);
 //   Nsh  this frame's real shading normal, the one the fragment's BRDF uses (with its normal map).
 // It multiplies the direct REFLECTION of the sun and of every point light: the BRDF's diffuse, coat and specular (Nsh = the normal that BRDF
 // uses), the wet layers' direct specular (the wet film and the wetness specular, each with its own layer normal) and the LOD land blend's

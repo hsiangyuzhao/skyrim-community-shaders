@@ -23,7 +23,7 @@ struct ReceiverCtx
 	uint ownerKey;
 	float tMin;
 	uint flags;
-	float pathDist;  // the distance already travelled (reflection hits: the ray's offset scales with it)
+	float pathDist;  // the distance already travelled (no row reads it)
 	uint mask;       // the instance mask of the scene ray
 	float footprint;
 	uint budget;
@@ -53,8 +53,8 @@ struct LightVisResult
 #define LightVisibilityB(row) LightVisibility_##row
 
 #if defined(RL_LV_FROXEL_LIGHT)
-// kLvFroxelLight (E7), form A: a froxel's ray to one of its top-4 lights (kFroxel through Blocked; mask 0x01, kBeamCull for beam-like
-// sources in rc.flags); l.L the unit direction, l.dist the ray's tMax. V = 0 when blocked.
+// kLvFroxelLight (E7), form A: a froxel's (or a water point's) ray to one of its lamps (kFroxel through Blocked; rc.mask the scene, with the characters
+// for a lamp no one carries and that is not the player's own; rc.flags kBeamCull for beam-like sources); l.L the unit direction, l.dist the ray's tMax. V = 0 when blocked.
 LightVisResult LightVisibility_kLvFroxelLight(ReceiverCtx rc, LightSample l)
 {
 	LightVisResult r;
@@ -67,8 +67,8 @@ LightVisResult LightVisibility_kLvFroxelLight(ReceiverCtx rc, LightSample l)
 #endif
 
 #if defined(RL_LV_FROXEL_SUN)
-// kLvFroxelSun (E6), form A: a froxel's sun ray (kFroxel through Blocked; mask 0xF7, characters in); rc.P the froxel's position already moved
-// towards the sun by the start offset, l.L the unit direction to the sun, l.dist the ray's length. V = 0 when blocked.
+// kLvFroxelSun (E6), form A: a froxel's sun ray (kFroxel through Blocked; mask 0xF7, characters in); rc.P the segment's origin (the froxel's point in
+// air: no offset), l.L the unit direction to the sun, l.dist the ray's length. V = 0 when blocked.
 LightVisResult LightVisibility_kLvFroxelSun(ReceiverCtx rc, LightSample l)
 {
 	LightVisResult r;
@@ -121,21 +121,21 @@ LightVisResult LightVisibility_kLvHairSun(ReceiverCtx rc, LightSample l)
 
 #if defined(RL_LV_POINT_REMAINDER)
 // kLvPointRemainder (E3), form B: the remainder's ratio ray to the CDF-picked light, an alias of SlotRaySeg (kPointSlot's scene ray, its character
-// rays and body rules), called with its arguments; true = blocked (o_shadow its amount, o_tHit, o_len, o_skip). Form A (a function taking a
+// query), called with its arguments; true = blocked (o_shadow its amount, o_tHit, o_len, o_skip). Form A (a function taking a
 // ReceiverCtx with the receiver's P / N / distance and passing its per-pixel state through) changed TracePointLights{,Alpha}
 // (measured).
 #	define LightVisibility_kLvPointRemainder SlotRaySeg
 #endif
 
 #if defined(RL_LV_POINT_SLOT)
-// kLvPointSlot (E2), form B: a Selector slot's ray (the main ray and the edge rays), an alias of SlotRaySeg (kPointSlot's scene ray, its character
-// rays and body rules), called with its arguments; true = blocked. Form A as kLvPointRemainder's changed TracePointLights{,Alpha} (measured).
+// kLvPointSlot (E2), form B: a Selector slot's ray, an alias of SlotRaySeg (kPointSlot's scene ray, its character query), called with its
+// arguments; true = blocked. Form A as kLvPointRemainder's changed TracePointLights{,Alpha} (measured).
 #	define LightVisibility_kLvPointSlot SlotRaySeg
 #endif
 
 #if defined(RL_LV_SUN_PREPASS)
 // kLvSunPrepass (E1), form B: one of a prepass pixel's sun rays (base, adaptive and fill rays), an alias of SunRayBlocked (kSunPrepass_Any /
-// _Closest and the character rays kSunChar_*), called with its arguments (origin, the jittered direction, footprint, character mask, closest,
+// _Closest and the character query CharacterTable), called with its arguments (origin, the jittered direction, footprint, character mask, closest,
 // inout output flags, out tHit); true = blocked. Form A (a function with a ReceiverCtx / LightSample, closest and the flags passed through)
 // changed TraceShadows{,CharAlpha} (measured).
 #	define LightVisibility_kLvSunPrepass SunRayBlocked

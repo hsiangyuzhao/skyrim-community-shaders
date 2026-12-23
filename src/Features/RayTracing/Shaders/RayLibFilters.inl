@@ -1,14 +1,13 @@
-// (S1.3 C3, specs\spec-s13.md sections 2.4 / 3; decision 1) RayLib's named filters: the rule logic of every character loop, verbatim from the
-// S1.2 kernels (TraceShadowsCS, TracePointLightsCS, TraceHairCS, TraceAOCS, Visibility.hlsli). RayLibTrace.inl's filter form includes this file
-// at each part of the generated ray function, with RL_FILTER = the filter (RL_F_*, RayLib.hlsli: the S13.3 coverage numbers) and RL_PART =
+// (S1.3 C3, specs\spec-s13.md sections 2.4 / 3; decision 1) RayLib's named filters: the rule logic of every character loop (TraceShadowsCS,
+// TraceHairCS, TraceAOCS, Visibility.hlsli, SurfaceHit.hlsli). RayLibTrace.inl's filter form includes this file
+// at each part of the generated ray function, with RL_FILTER = the filter (RL_F_*, RayLib.hlsli) and RL_PART =
 //   RL_P_PROLOGUE        statements before the RayDesc (gates, output defaults, locals the S1.2 function declared there)
 //   RL_P_PRE_QUERY       between the RayDesc and the query
 //   RL_P_AFTER_TRACE     after TraceRayInline (the call counter, the loop's locals and budget)
 //   RL_P_BODY            the loop body after the candidate-type check (one candidate's decision)
 //   RL_P_EPILOGUE        after the loop (the commit counter, the outputs, the return)
 //   RL_P_AFTER_TRACE_PLAIN / RL_P_EPILOGUE_PLAIN   the same for the no-loop form (RT_ALPHA off) of the filters that have one
-// The call site keeps the function's name, signature and ray (origin, direction, TMin, TMax, flags, mask). Nothing here is unified or changed:
-// each filter is its kernel's S1.2 code, with its quirks (spec section 9); the RT_ALPHA switches sit where they sat.
+// The call site keeps the function's name, signature and ray (origin, direction, TMin, TMax, flags, mask).
 // No include guard: included many times, each time expanding only the part asked for.
 #if RL_FILTER == RL_F_CHARACTER_CLOSEST_HIT  // CharacterClosestHit (TraceShadowsCS.hlsl)
 #	if RL_PART == RL_P_AFTER_TRACE_PLAIN
@@ -124,7 +123,7 @@
 			continue;
 		}
 		if (t < tStart)
-			continue;  // the 47g ray started at tStart: not a candidate there, no budget used
+			continue;  // the ray's interval starts at tStart: not a candidate, no budget used
 		if (AO_OWN_CARD(q, t))
 			continue;
 #if defined(RT_ALPHA)
@@ -345,7 +344,7 @@
 			}
 			else
 			{
-			// Hair on its own hair: the near range stays until R3 tells the coincident twin and the strand layers apart (spec-r1-r2 A12).
+			// Hair on its own hair: an own hair card nearer than kMismatchTMin is not tested (its coincident twin and its neighbour strand layers).
 			if (own && r.smooth == kRecvHair && t < kMismatchTMin && VisIsHair(id)) {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
 				continue;
@@ -387,7 +386,7 @@
 	o_tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 #	endif
-#elif RL_FILTER == RL_F_SURFACE  // (U1-2 / U1-3) SurfaceHitProbe (Visibility.hlsli): the receiving surface's one probe
+#elif RL_FILTER == RL_F_SURFACE  // (U1-2 / U1-3) SurfaceHitProbe (SurfaceHit.hlsli): the receiving surface's one probe
 #	if RL_PART == RL_P_AFTER_TRACE
 	float best = 1e30;      // the nearest accepted candidate's distance from the pixel
 	float lo = 1e30, hi = -1e30;  // the accepted candidates' span along the probe

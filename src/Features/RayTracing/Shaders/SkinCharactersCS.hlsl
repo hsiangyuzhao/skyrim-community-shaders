@@ -14,7 +14,7 @@
 // A non-finite result (a bad bone) falls back to the first bone alone, then to the origin, so a
 // BLAS never holds NaN vertices (an update may not turn triangles inactive).
 //
-// (53v) SKIN_SURFACE: the surface record pass (Smooth-Surface Ray Start, TracePointLightsCS), one thread per triangle of a shape whose
+// (53v) SKIN_SURFACE: the surface record pass (CharacterNormalsLayout.h), one thread per triangle of a shape whose
 // skinning has run (this frame or before: its output range holds the pose its BLAS was built / refit from). Bindings (same root signature):
 //   b0 constants: x triangle count, y the shape's first record in Surface, z unused, w vertex count
 //   t0 the shape's index buffer (raw, uint32 x 3 per triangle), t1 its output range (skinned positions + normals, as above)

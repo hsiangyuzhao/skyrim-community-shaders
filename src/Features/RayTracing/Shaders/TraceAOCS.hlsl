@@ -71,7 +71,7 @@ struct AOConstants
 	float4 RenderSize;               // xy render size, zw 1 / size
 	float4 Rect;                     // camera-relative xy min / max of the traced area
 	float4 Params;                   // x frame, y flags (asuint), z ray length (units), w unused
-	float4 Fade;                     // x / y distance where the weight starts to fall / reaches 0, z constant ray offset, w per unit of distance
+	float4 Fade;                     // x / y distance where the weight starts to fall / reaches 0, z / w unused (kept: the layout does not move)
 	float4 Extra;                    // x near range of a card receiver's own cut-outs (AO_OWN_CARD), (46t) y detail length (units, < Params.z), z detail directions (extra), w unused
 	float4 Spheres[2];               // character bounds (camera-relative xyz, radius; 0 = none): [0] the player, [1] the others
 };
@@ -96,7 +96,7 @@ static const uint kFlagHalfFar = 64u;     // (46y) two scales: the far part only
 static const uint kFlagDither8 = 128u;    // (47h) the output is RGBA8: dither the weight (.g)
 static const uint kFlagSelfFix = 256u;    // sent by RayTracing.cpp (kAOTraceSelfFix), not read here
 static const uint kFlagSmoothNormals = 512u;  // (47j) RTAO: Smooth Normals (see main)
-static const uint kFlagSmoothNormals2 = 1024u;  // (47k) RTAO: Smooth Normals v2 (with kFlagSmoothNormals): offsets along Ns, projection
+static const uint kFlagSmoothNormals2 = 1024u;  // (47k) RTAO: Smooth Normals v2: sent by RayTracing.cpp (kAOTraceSmoothNormals2), not read here
 static const uint kFlagDynamic = 2048u;         // (47n) RTAO: Tight History Near Moving Things (see the top)
 #include "RayLibConstants.hlsli"  // (A2 r9) the shared kernel constants: one definition each
 static const uint kFlagQuarterFar = 4096u;      // (47q) two scales: the far part on one pixel of each 2x2, rotating every frame
@@ -117,14 +117,13 @@ static const uint kCapDynamic = 32u;   // a character / moving instance blocked 
 static const uint kFlagNoiseGrid = 32768u;
 static const uint kFlagOwnNotDynamic = 65536u;  // (53c) Own Body Is Not a Moving Occluder (see the top)
 static const uint kFlagNearDynamic = 131072u;   // (53c) Only Near Hits Shorten the Detail History (see the top)
-// (R1 / R2, specs\spec-r1-r2.md) Every ray starts on the surface itself, TMin 0; the hidden third-person body is told by identity, not by distance. On a
-// character pixel only the triangle the rays start on is skipped (by id).
-// (fix54m) The own sheer garment: a skin pixel's AO ray passes its own
-// character's non-hair cut-out garment (a sheer bodysuit, stockings: a closed shell 0.05 - 0.5 u above the skin, which the new TMin 0 start now
-// sees from inside) with the transmittance 1 - coverage x strength (strength = Own Clothing Cut-outs: Shadow Strength x 255 in bits 24 - 31): the
-// 53al rule the sun and the points already apply to the same garment (Visibility.hlsli VisClothBlocks, Williams 1983 prefiltered coverage), here
-// resolved as its expected value (Heitz et al. 2016 / DXR any-hit translucency: scale the visibility and let the ray go on) instead of the
-// binary alpha test that closed the whole hemisphere. Opaque hits still block.
+// (R1 / R2, specs\spec-r1-r2.md) Every ray starts on the surface itself, TMin 0; the hidden third-person body is no receiver. On a
+// character pixel the triangle the rays start on is skipped (by id).
+// (fix54m) The own sheer garment: from an opaque character surface a ray passes its own
+// character's non-hair cut-out garment (a sheer bodysuit, stockings: a closed shell 0.05 - 0.5 u above the skin)
+// with the transmittance 1 - coverage x strength (strength = Own Clothing Cut-outs: Shadow Strength x 255 in bits 24 - 31): the coverage prefiltered
+// (Visibility.hlsli VisClothBlocks, Williams 1983), taken as its expected value (DXR any-hit translucency: scale the visibility and let the ray go
+// on). Opaque hits still block.
 static const uint kSheerStrengthShift = 24u;
 #include "RayOrigin.hlsli"
 #include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
@@ -163,7 +162,7 @@ SamplerState AlphaSampler : register(s0);
 #define RL_ALPHA_COVERAGE  // (fix54m) AO_OWN_SHEER
 #define RL_ALPHA_SKIP_COPIES
 #include "RayLibAlpha.hlsli"
-// (fix54m) The receiver's own non-hair character cut-out over a skin receiver (not a card: AO_OWN_CARD keeps those), tested in the
+// (fix54m) The receiver's own non-hair character cut-out over an opaque receiver (not a card: AO_OWN_CARD keeps those), tested in the
 // AO character filters (RayLibFilters.inl): its transmittance multiplies g_aoSheerT and the ray goes on.
 static float g_aoSheerStrength = 0.0;
 static float g_aoSheerT = 1.0;
@@ -466,8 +465,7 @@ uint2 SwizzledGroup(uint2 a_group)
 			const float u2 = frac(InterleavedGradientNoise(np.yx + float2(29.0, 61.0), frame * 7u + 3u) + float(frame % 64u) * 0.6180339887);
 			// (47j) kFlagSmoothNormals: the hemisphere (every cosine direction, the Fine Detail ones too) is built around the smooth
 			// normal Ns (AONormalPrepCS: last frame's G-buffer normal reprojected, already blended toward Ng by its confidence), bent
-			// smoothly toward the depth normal N (= Ng) where they disagree; (47k, always since 47n) a direction below the Ng plane is
-			// laid onto it and the ray start offsets follow Ns. Off: Ns = Ng (47i exactly).
+			// smoothly toward the depth normal N (= Ng) where they disagree; a direction below the Ng plane is laid onto it (AboveNg). Off: Ns = Ng.
 			float3 Ns = N;
 			const bool smoothOn = (flags & kFlagSmoothNormals) != 0u;
 			[branch] if (smoothOn)
@@ -526,8 +524,7 @@ uint2 SwizzledGroup(uint2 a_group)
 					}
 					aoHit = h;
 				}
-				// (54r F2) No view model rule (as the sun): a pixel without an answer is NO ANSWER, never a world one; the first-person view's marks
-				// are left out where they are made (PrepareCS).
+				// (54r F2) No view model rule (as the sun): a pixel without an answer is NO ANSWER, never a world one.
 				g_aoSurf = RaySurfaceOf(aoHit, RaySurfaceKindOf(aoHit, false), aoHit.position, P, N, depthErr);
 				aoNoAnswer = !RaySurfaceValid(g_aoSurf);  // (U1-3) no TMin stands in for the missing surface
 				g_aoCharMask = kCharacterMasks;
@@ -560,7 +557,7 @@ uint2 SwizzledGroup(uint2 a_group)
 			bool dynFar = false;
 			// (46y, Single Long Ray: always, 47n) One closest-hit ray over [0, L]: blocked before D = near blocked (no far sample),
 			// between D and L = near open and far blocked, nothing = both open: the two segments' result with one ray. The character ray
-			// likewise, over [Extra.x, D] when the scene already blocks the far part, else over [Extra.x, L].
+			// likewise, over [0, D] when the scene already blocks the far part, else over [0, L].
 			[branch] if (!aoMainVoid && farHere && shortLength < rayLength)
 			{
 				bool sceneHit, charHit = false;
