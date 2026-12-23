@@ -72,7 +72,7 @@ static float g_visConePerT = 0.0;
 // (53ax) "Own Clothing Cut-outs: Shadow Strength": the fraction of the prefiltered coverage that blocks (VisClothBlocks; 1 = 53al).
 static float g_visClothStrength = 1.0;
 // (53ax) Deterministic transmittance (point lights and the hair pass; Clothing and Hair Shadows: Stochastic (Old) off): while g_visTransmit is
-// set (only around one light sample's rays: TracePointLightsCS SlotRay, TraceHairCS's slot / sun rays) the coverage candidates -- own clothing
+// set (only around one light sample's rays: TracePointLightsCS SlotRaySeg, TraceHairCS's slot / sun rays) the coverage candidates -- own clothing
 // (VisClothBlocks), hair under Hair Shadow Density (VisDensityBlocks) and own hair under Partial Transmission (VisOwnCutBlocks) -- no longer
 // block with probability f (the per-ray coin flip that left 0 / 1 noise under a sheer bodysuit) but multiply the sample's transmittance by
 // 1 - f and let the ray go on: the expected value of the coin flip, without its variance. Precedent: DXR any-hit translucent shadows (the
@@ -416,7 +416,7 @@ bool VisIsHair(uint a_id)
 #endif
 
 // (53v) The receiving character as the receiver probe found it: code (key | kBodyFrontKnown | kBodyOuterFront as 53t; 0 = none; kBodyKeyUnknown
-// = not probed yet), its hit triangle (TLAS instance, geometry, primitive) and its smooth start (smooth: 1 made, 0 none; (53ay) 2 the flat start of kVisAySelfId).
+// = not probed yet), its hit triangle (TLAS instance, geometry, primitive) and its receiver kind (smooth: a kRoRecv* kind, RayOriginTable.hlsli).
 struct BodyRecv
 {
 	uint code;

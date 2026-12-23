@@ -158,7 +158,7 @@ void DbgHeaderStore3(uint a_word, float3 a_value)
 #include "RayLibCover.hlsli"
 
 static const uint kFlagCharacters = 1u;   // characters are in the TLAS: the character ray
-static const uint kFlagFirstPerson = 2u;  // no character ray for pixels near the camera
+static const uint kFlagFirstPerson = 2u;  // first person: the receiving surface is looked for among the other characters only
 static const uint kFlagCharCull = 4u;     // the character ray only where the segment passes a character's bounds
 static const uint kFlagSticky = 8u;          // (46g) last frame's sources of the pixel rank x kStickyBonus and pass at half the share cut
 // (46g) Window beam rays cull triangles facing the ray start (the room shell from inside). (47q) Always (Window Beam Culling has been fixed
@@ -290,8 +290,8 @@ static const uint kParamClothCov = 16u;
 // Shadows: Stochastic (Old)", the 53al coin flip); bits 15 - 22: Own Clothing Cut-outs: Shadow Strength x 255 (g_visClothStrength).
 static const uint kParamTransmit = 16384u;
 static const uint kParamClothStrengthShift = 15u;
-static bool g_visTransmitOn = false;  // set once in main; SlotRay arms g_visTransmit around its rays only
-// (53ax) Params.w bit 23: Direct Fills: Own-Body Shadow Toward the Lamp (SlotRay aimLamp; RayTracing.cpp kPointParamAimOwnLamp).
+static bool g_visTransmitOn = false;  // set once in main; SlotRaySeg arms g_visTransmit around its rays only
+// (53ax) Params.w bit 23: Direct Fills: Own-Body Shadow Toward the Lamp (SlotRaySeg aimLamp; RayTracing.cpp kPointParamAimOwnLamp).
 static const uint kParamAimOwnLamp = 8388608u;
 static bool g_aimOwnLamp = false;
 static uint g_cntBudgetRays = 0u;  // (53az) this pixel's samples whose rays went past the cut-out budget
@@ -1109,7 +1109,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			bool pairBlocked = false;
 			if (plen > 1e-3 && pt1 > pt0) {
 				RayDesc pray;
-				pray.Origin = pr.PosRadius.xyz;  // (A2) at the light itself: a point in air, RayOriginTable kRoAirStart (no offset)
+				pray.Origin = pr.PosRadius.xyz;  // (A2) at the light itself: a point in air (no offset)
 				pray.Direction = pd / plen;
 				pray.TMin = pt0;
 				pray.TMax = pt1;

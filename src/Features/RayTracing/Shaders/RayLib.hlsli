@@ -74,7 +74,7 @@
 #define kSunPrepass_Closest_ALPHA(q, f) kSunPrepass_Any_ALPHA(q, f)
 
 // ---- kPointSlot: the point trace's scene / plain character ray (TracePointLightsCS Blocked). Also the scene ray of kPointRemainder
-// (the same SlotRay), kPointWater (TraceFromWater), kHair and kSunForward (TraceHairCS: the point Blocked with the scene mask). Dynamic
+// (the same SlotRaySeg), kPointWater (TraceFromWater), kHair and kSunForward (TraceHairCS: the point Blocked with the scene mask). Dynamic
 // flags kBeamCull for beam-like sources (call site); cut-outs by Visibility.hlsli (VisCutBlocks over the point RL_AlphaBlocks, past the
 // budget VisBudgetBlocks); constant footprint; no-alpha: cut-outs culled. ----
 #define kPointSlot_TEMPLATE (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)
@@ -154,7 +154,7 @@
 
 // ---- (S1.3 C4) Probe rows (decision 2: the same core, their own entries). kSunSurfaceProbe (TraceShadowsCS SurfaceProbe: any hit, cut-outs
 // solid) and kPointSurfaceProbe (TracePointLightsCS SurfaceProbe: any hit, cut-outs solid with RT_ALPHA, culled without); one Proceed each.
-// The character probes (HairProbe, SurfaceHitProbe, ProbeCharacter) are kChar with their filters. ----
+// The character probes (HairProbe, SurfaceHitProbe) are kChar with their filters. ----
 #define kSunSurfaceProbe_TEMPLATE (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
 #define kSunSurfaceProbe_NOALPHA kSunSurfaceProbe_TEMPLATE
 #define kSunSurfaceProbe_LOOP 0

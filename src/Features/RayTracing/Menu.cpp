@@ -1490,7 +1490,7 @@ void RayTracing::DrawDiagnostics()
 					ImGui::Text("  Ray segments, per frame: receiving-triangle hits %s (opaque characters: %s staying outside, %s going through), hits behind the light %s, empty intervals %s",
 						num(total[0]).c_str(), num(total[1]).c_str(), num(total[2]).c_str(), num(total[3]).c_str(), num(total[4]).c_str());
 					if (auto _tt = Util::HoverTooltipWrapper()) {
-						ImGui::Text("Every visibility ray of the new rules starts on its receiving surface, moved off by the surface's floating-point error bound");
+						ImGui::Text("Every visibility ray starts on its receiving surface, moved off by the surface's floating-point error bound");
 						ImGui::Text("only (opaque characters: always to the side you see); its direction and length are recomputed from that start (to the light's point, less the lamp's clearance).");
 						ImGui::Text("Receiving-triangle hits: candidates on the receiving triangle itself, counted before any filter drops them. First number (world,");
 						ImGui::Text("  hair, lace: the ray starts on the side it goes to): expected 0. Opaque characters: a ray staying on the seen side never meets its");

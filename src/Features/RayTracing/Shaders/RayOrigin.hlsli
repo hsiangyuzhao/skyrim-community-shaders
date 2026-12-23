@@ -56,7 +56,7 @@ float RoSheetGap(uint a_byte)
 #	define RO_SHEET_SKIP(q)
 #endif
 
-// (fix54m F4) "Ray Start: Smooth Start on World Surfaces". An opaque world triangle that faces away from the light keeps its shadow only if the
+// (fix54m F4) "Smooth Start on World Surfaces". An opaque world triangle that faces away from the light keeps its shadow only if the
 // smooth surface the vertex normals describe faces away too; else the ray starts on that smooth surface (Hanika 2021, "Hacking the Shadow
 // Terminator", Ray Tracing Gems II ch. 4: P' = sum_i b_i (P - min(0, dot(P - p_i, n_i)) n_i); Cycles shadow_ray_smooth_surface_offset), moved off
 // it by the traced point's error bound along the face normal (Waechter & Binder, RTG ch. 6), with its own triangle excluded (Cycles: the ray's
@@ -198,7 +198,7 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 			}
 		}
 	}
-	// (fix54m F3, "Trust the Traced Triangle") When the own triangle was found, its facing alone decides the dark side: the depth normal is a
+	// (fix54m F3) When the own triangle was found, its facing alone decides the dark side: the depth normal is a
 	// one-pixel finite difference that tilts across seams and bevels (floor planks), and an opaque triangle with the light behind it would else
 	// restart BEHIND itself and leak the light through the seam. The depth normal decides only without the triangle. An
 	// opaque surface therefore always restarts on its visible side (Waechter & Binder, RTG ch. 6: the offset goes to the side the

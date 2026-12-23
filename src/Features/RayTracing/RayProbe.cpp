@@ -292,7 +292,7 @@ namespace RayProbe
 			}
 
 			point["flags"] = std::format("{:08X}", w.U(30));
-			// (53ac) The shared Visibility rules in this frame's second flag word (TracePointLightsCS kBody2NoGate / OwnTriSide / HairCaster / WaterTMin0).
+			// (53ac) Bits of this frame's second flag word (RayTracing.cpp kPointBody2NoGate / OwnTriSide / HairCaster / WaterTMin0): sent, read by no trace.
 			{
 				const std::uint32_t body2 = w.U(31);
 				point["sharedRules"] = { { "ownBodyBelowSmoothTested", (body2 & 128u) != 0u }, { "receivingTriangleBySide", (body2 & 256u) != 0u },

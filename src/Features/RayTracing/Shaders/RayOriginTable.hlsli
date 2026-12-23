@@ -236,7 +236,7 @@ static bool g_roSegVoid = false;
 				g_roSegSelfAcross += 1u;                                                                    \
 		}
 
-/// The box exit of a beam / aimed fill (the former ExitDistance of the point and fog passes, as a row of the segment).
+/// The box exit of a beam / aimed fill (the point and fog passes), as a row of the segment.
 float RaySegExit(float3 a_origin, float3 a_dir, float3 a_lo, float3 a_hi, float a_margin)
 {
 	float tExit = 1e30;

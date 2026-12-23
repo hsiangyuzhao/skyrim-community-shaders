@@ -272,12 +272,12 @@ public:
 		// (47q) AOBroadRate replaces AOHalfResFar (read once, for the migration): the RTAO Custom tier's broad (long) ray rate, 0 every
 		// pixel, 1 half (checkerboard swapped every frame), 2 one in four (each 2x2 block, rotating over 4 frames).
 		int AOBroadRate = 0;
-		// (47h) Outside the settings macro too. AOCharacterSelfFix "RTAO: Character Self-Occlusion Fix" (TraceAOCS kFlagSelfFix).
+		// (47h) Outside the settings macro too.
 		// SunDepthCheckTranslucent "Sun Shadow: Depth Check for Translucent Surfaces": a forward (blended) Lighting surface that is not
 		// the one in the depth buffer takes the cascades at its own position instead of the ray-traced screen mask (Lighting.hlsl).
 		// PointShadowsOnWater "Point Light Shadows on Water": (47i) the point trace also traces from last frame's water surface; the
 		// Water shader uses that where its fragment matches (TracePointLightsCS kFlagWater, PointLightShadows.hlsli GetWater). All three off = 47g.
-		// (47n) The Character Self-Occlusion Fix is always on (the AOCharacterSelfFix key is gone).
+		// (47n) AOCharacterSelfFix is not a setting: its trace bit kAOTraceSelfFix is sent, TraceAOCS does not read it.
 		// (47o) SunDepthCheckTranslucent, PointShadowsOnWater, PointLightsSSPLSNonRT: permanent (not settings); PointLightsKeepSSPLS: gone.
 		// (47j) AOSmoothNormals "RTAO: Smooth Normals": the AO hemisphere around last frame's G-buffer normal reprojected to this frame
 		// (AONormalPrepCS, confidence-blended toward the depth normal), not the per-facet depth normal. Off = 47i. (47n) The RTAO Custom
@@ -777,19 +777,14 @@ public:
 		// per receiver takes the opening's solid angle (the sky seen through it is the emitter); the slider stays the minimum. Beams through
 		// cut-out window masks or a fragmented opening keep the slider (their pattern stays crisp); no opening found: the slider.
 		bool PointBeamOpening = true;
-		// (53t) Characters' RT shadows without the shadow-terminator problem (Point Light Shadows page, under the 53r switches; each needs one
-		// of them and works within its scope; each off = 53s). TracePointLightsCS kBody2*, sent as Params.x bits 8+.
-		//   PointBodySide "Own Body: Only Outside Hits Shadow" (item 1): an own-body hit blocks by the side of the triangle (outer side = the ray
-		//     enters a part from outside: full shadow at any facing; inner side after an entry: ignored) instead of the 53r facing smoothstep.
-		//   (53v) PointBodySmooth "Own Body: Smooth-Surface Ray Start" (replaces 53t item 2): the own-body ray starts on the smooth surface lifted
-		//     from the receiver probe's triangle by its skinned vertex normals (Hanika 2021), the receiving triangle skipped; own hits count above
-		//     that smooth surface only (off = 53u with item 2 off). Needs Characters in the BVH (the character normals buffer).
-		//   (53v) PointBodyOnBody "No Shadow Ghost Next to Bodies" (item 6): the body rules only on pixels on a character: the receiver probe at
-		//     the pixel (characters in the BVH), PrepareCS's tight mark (no dilation across depth steps, no skin from where a nearer surface stood
-		//     last frame) otherwise.
-		//   PointBodyNoBack "Window Light on Skin: No Ray-less Dark Side" (item 3): no 53r back-face fade (depth-fit normal stripes).
-		//   PointBodyCloth "Hair and Clothing: Same as Skin" (item 4): pixels the skin mark misses inside a traced character's bounds take the
-		//     body rules where the receiver probe finds a character (needs Characters in the BVH).
+		// (53t) Character body switches (Point Light Shadows page, under the 53r switches; each needs one of them and works within its scope),
+		// sent in the point trace's second flag word (RayTracing.cpp kPointBody2*, Params.x bits 8+).
+		//   PointBodySide "Own Body: Only Outside Hits Shadow", PointBodySmooth "Own Body: Smooth-Surface Ray Start", PointBodyNoBack "Window Light
+		//     on Skin: No Ray-less Dark Side": their bits are sent, no trace reads them.
+		//   (53v) PointBodyOnBody "No Shadow Ghost Next to Bodies": PrepareCS makes the skin mark tight (no dilation across depth steps, no skin
+		//     from where a nearer surface stood last frame).
+		//   PointBodyCloth "Hair and Clothing: Same as Skin": pixels the skin mark misses inside a traced character's bounds count as body pixels
+		//     where the receiving surface is a character's (needs Characters in the BVH).
 		bool PointBodySide = true;
 		bool PointBodySmooth = true;
 		bool PointBodyOnBody = true;
@@ -797,7 +792,7 @@ public:
 		// (53ax) PointDirectFillFollowLamp "Direct Fills: Body Shadows Follow the Lamp" (Indoors; (53ay) default on after the user's A/B, new key: the
 		//   53ax key PointDirectFillOwnLamp is no longer read, so the saved off does not carry over): a character
 		//   receiver's own-body tests of an aimed direct fill (kSourceAim) aim at the lamp (its shading direction) instead of the window spot
-		//   (TracePointLightsCS SlotRay aimLamp; Params.w kParamAimOwnLamp). The scene ray keeps the window spot.
+		//   (TracePointLightsCS SlotRaySeg aimLamp; Params.w kParamAimOwnLamp). The scene ray keeps the window spot.
 		bool PointDirectFillFollowLamp = true;
 		bool PointBodyCloth = true;
 		// (53w) Lighting contract batch 1 (each off = 53v for its item):
@@ -808,8 +803,8 @@ public:
 		//   KeepCharactersInSunMap "See-through Surfaces: Characters in the Sun Shadow Map" (Sun Shadows): traced characters are drawn into the
 		//     47z forward cascades (t18, the shared capture: forward Lighting, water, effects, VSM, fog) instead of being left out of them.
 		//   PointBodyClothMark "Hair and Clothing: Works With Characters on Shadow Map" (under Hair and Clothing: Same as Skin): Lighting marks
-		//     actor geometry in the G-buffer masks (.y = 0.5), PrepareCS turns it into DepthMask bit 1, TracePointLightsCS kBody2ClothMark takes
-		//     the item-4 rule there without a character in the BVH.
+		//     actor geometry in the G-buffer masks (.y = 0.5) and PrepareCS turns it into DepthMask bit 1. Its trace bit (kPointBody2ClothMark) is
+		//     read by no trace.
 		bool PointOwnRtNearby = true;
 		// (53aj) HairOwnRays "Hair: Own Shadow Rays" (Point Light Shadows page, after the 53w item; not under Own RT Shadow Only): TraceHairCS traces
 		//   point-light and sun shadow rays from the hair the camera sees (Backend::RecordHairPass); Lighting reads them at t56 (LightLimitFix
@@ -820,14 +815,14 @@ public:
 		//   in the RT "non-RT casters only" march, occluders in the RT scene cast no screen-space shadow at all (contact range 0); off = 54m.
 		bool SssSkipRtCasters = true;
 		bool PointBodyClothMark = true;
-		// (53ac) The shared Visibility rules (Shaders/Visibility.hlsli; audit reviews/audit-rt-visibility-rules-2026-12.md, spec specs/spec-batch53ac.md).
-		// Master VisReferenceRules "Reference Rules (Debug)" (Point Light Shadows page, under the body rules): off = 53aa for every item below.
-		//   VisNoGate "Own Body: Tested Below the Smooth Surface Too" (#8a, TracePointLightsCS kBody2NoGate).
-		//   VisOwnTriSide "Own Body: Receiving Triangle by Its Side" (#6, kBody2OwnTriSide; the sun's kFlagSunOwnTriSide).
-		//   VisHairCaster "Own Hair Casts Like Any Caster" (#10, kBody2HairCaster; the sun's kFlagSunHairCaster).
-		//   VisWaterTMin0 "Water: Characters Shadow From the Surface" (#5, kBody2WaterTMin0).
-		//   VisSunOwnBody "Sun: Own Body From the Smooth Surface" (Sun Shadows page; (a), TraceShadowsCS kFlagSunOwnBody).
-		//   VisSkipOverlays "Skin Overlay Layers: Not Traced" (Objects in Ray Tracing > Characters; #15, Characters::SetSkipOverlays).
+		// (53ac) The Reference Rules group (audit reviews/audit-rt-visibility-rules-2026-12.md, spec specs/spec-batch53ac.md).
+		// Master VisReferenceRules "Reference Rules (Debug)" (Point Light Shadows page, under the body rules).
+		//   VisNoGate "Own Body: Tested Below the Smooth Surface Too", VisOwnTriSide "Own Body: Receiving Triangle by Its Side", VisWaterTMin0
+		//     "Water: Characters Shadow From the Surface": their bits are sent, no trace reads them.
+		//   VisHairCaster "Own Hair Casts Like Any Caster": its bit is read by no trace; it gates VisHairStochastic.
+		//   VisSunOwnBody "Sun: Own Body From the Smooth Surface" (Sun Shadows page): asks for the sun's skin mark and gates the sun's
+		//     VisHairStochastic and VisClothCoverage; kFlagSunOwnBody itself is only written into the ray probe's record.
+		//   VisSkipOverlays "Skin Overlay Layers: Not Traced" (Objects in Ray Tracing > Characters; Characters::SetSkipOverlays).
 		bool VisReferenceRules = true;
 		bool VisNoGate = true;
 		bool VisOwnTriSide = true;
@@ -835,13 +830,9 @@ public:
 		bool VisWaterTMin0 = true;
 		bool VisSunOwnBody = true;
 		bool VisSkipOverlays = true;
-		// (53af) Under VisHairCaster (Point Light Shadows page, indented under "Own Hair Casts Like Any Caster"; shared by the sun and the points;
-		// each off = 53ae, specs/spec-batch53af.md):
-		//   VisHairOnCard "Own Hair: Not on the Pixel's Own Card" (A, kBody2HairOnCard / kFlagSunHairOnCard): a receiver whose probe hit lies
-		//     more than kVisRecvOnCard (0.5 u) behind the pixel (a hair card over the skin) takes no hair-caster rule. The brief's clearance is
-		//     not implemented (it removes the bangs' shadow on the forehead: spec-batch53af.md).
-		//   VisHairOnly "Own Hair: Hair Parts Only" (B, kBody2HairOnly / kFlagSunHairOnly).
-		//   VisHairStochastic "Own Hair: Partial Transmission" (C, kBody2HairStoch / kFlagSunHairStoch).
+		// (53af) Under VisHairCaster (Point Light Shadows page, indented under "Own Hair Casts Like Any Caster"; specs/spec-batch53af.md):
+		//   VisHairOnCard "Own Hair: Not on the Pixel's Own Card", VisHairOnly "Own Hair: Hair Parts Only": their bits are sent, no trace reads them.
+		//   VisHairStochastic "Own Hair: Partial Transmission" (kPointBody2HairStoch / kFlagSunHairStoch; the sun, the points and the hair pass).
 		// PointBodyMarkCheck "Skin Mark: Checked Against Last Frame" (D, under the body rules; PrepareCS BodyParams.x 2): the skin mark's taps
 		//   take last frame's mark through the camera reprojection where last frame showed the same depth there, else both candidates with the
 		//   same-surface test (no constant-velocity guess accepted unchecked). Also feeds the sun's own-body rule.
@@ -849,10 +840,10 @@ public:
 		bool VisHairOnly = true;
 		bool VisHairStochastic = true;
 		bool PointBodyMarkCheck = true;
-		// (53ai) Character self-shadow terminator (Point Light Shadows page, under "Own Body: Receiving Triangle by Its Side"; shared by the sun and
-		// the points, skin receivers with a smooth start only; each off = 53af; specs/spec-batch53ai.md):
-		//   VisNearRelease "Own Body: Facet-Scale Hits Ignored" (kBody2NearRelease / kFlagSunNearRelease -> Visibility.hlsli kVisNearRelease).
-		//   VisShadingOffset "Own Body: Shading Offset" (Cycles shift_cos_in; kBody2ShadeOffset / kFlagSunShadeOffset; the sun only without SIGMA).
+		// (53ai) Character self-shadow terminator switches (Point Light Shadows page, under "Own Body: Receiving Triangle by Its Side";
+		// specs/spec-batch53ai.md):
+		//   VisNearRelease "Own Body: Facet-Scale Hits Ignored": saved and shown in the menu only.
+		//   VisShadingOffset "Own Body: Shading Offset": its bits (kPointBody2ShadeOffset / kFlagSunShadeOffset) are sent, no trace reads them.
 		bool VisNearRelease = true;
 		bool VisShadingOffset = false;
 		// (53al) Partial occlusion by thin see-through layers (Point Light Shadows page, under the Reference Rules; shared by the sun and the
@@ -872,8 +863,8 @@ public:
 		//   Density, own hair Partial Transmission) block by a per-ray coin flip on the point lights and the hair pass (53al); off: their
 		//   transmittance is multiplied along the ray (Visibility.hlsli g_visTransmit). The sun keeps the coin flip either way (SIGMA_SHADOW).
 		float VisClothStrength = 0.5f;
-		// (53ay) VisAy "Own Body Shadows: 53ay Rules" (Point Light Shadows page, Reference Rules group; master, default on; off = 53ax exactly) and its
-		//   sub-switches (Visibility.hlsli kVisAy*; the word rides Params.y >> 10 of the point and sun traces):
+		// (53ay) VisAy "Own Body Shadows: 53ay Rules" (Point Light Shadows page, Reference Rules group; master, default on) and its sub-switches
+		//   (bits 0 - 4 of the rules word, Params.y >> 10 of the point, sun and hair traces; no trace reads them):
 		//   VisAyProbeWindow "Body Probe: Only at the Pixel", VisAyExit "Exit Hits Always Shadow", VisAyThisFrame "Receiver Found This Frame",
 		//   VisAySelfId "Self by Triangle, Not Distance", VisAyHorizon "Smooth Surface Decides Near the Skin (Hanika)".
 		bool VisAy = true;
@@ -892,7 +883,7 @@ public:
 			const std::uint32_t az = VisReferenceRules ? ((VisAzBudget ? 1u : 0u) | (VisAzUnreadable ? 2u : 0u)) : 0u;
 			return AyWord() | (az << 5);
 		}
-		/// (53ay) The kVisAy* word for the traces (0 = the 53ax rules).
+		/// (53ay) The VisAy bits of the rules word.
 		[[nodiscard]] std::uint32_t AyWord() const
 		{
 			if (!VisAy || !VisReferenceRules)
@@ -900,12 +891,8 @@ public:
 			return (VisAyHorizon ? 1u : 0u) | (VisAyExit ? 2u : 0u) | (VisAySelfId ? 4u : 0u) | (VisAyProbeWindow ? 8u : 0u) | (VisAyThisFrame ? 16u : 0u);
 		}
 		bool VisCoverageStochastic = false;
-		// (53ao) VisOtherNoTMin "Other Actors: No Character TMin" (audit #4; under the Reference Rules; off = 53al2; specs/spec-batch53ao.md):
-		//   the character ray's TMin (points 2 - 6 u, sun 6 u: the acne guard for a character's own coarse mesh) is kept only by the receiving
-		//   character's own instances (the receiver probe's key): the range the character ray skips (its normal offset + TMin) is traced again
-		//   against the other actors from the receiving surface (Visibility.hlsli VisNearOthers; an opaque hit blocks where the ray enters
-		//   that actor, by the surface records -- requested while this is on). A world surface: every character is "other".
-		//   kPointParamOtherTMin0 / kFlagSunOtherTMin0.
+		// (53ao) VisOtherNoTMin "Other Actors: No Character TMin" (audit #4; under the Reference Rules; specs/spec-batch53ao.md): its bits
+		//   (kPointParamOtherTMin0 / kFlagSunOtherTMin0) are sent, no trace reads them (every ray's TMin is 0).
 		bool VisOtherNoTMin = true;
 		// (53af) E. CrashDiagnostics "Crash Diagnostics (DRED)" (Ray Tracing > Diagnostics): DRED auto-breadcrumbs / page faults on the D3D12 device
 		// (Utils/Dred.h). Read straight from SettingsUser.json before the first D3D12 device is made: takes effect at the next start.
@@ -946,14 +933,10 @@ public:
 		//   texture does not exist, Lighting's term is 1.
 		bool DebugSoftTerminator = false;
 		// (54p item 5, specs\contracts\face-normalmap-facing.zh.md) NewRuleSkinNormalMap "New Rules: Ray Start: Skin Facing From the Normal Map":
-		//   on character skin with a normal map (this frame's skin mark, an opaque traced receiver with a surface record, a shading normal within 87
-		//   degrees of its smooth normal) the normal map decides the facing (no ray only where both normals face away; Chiang's term not applied) and
-		//   the receiver's own skin shape's hits nearer than 1 unit x min(angle(smooth, shading) / 30 degrees, 1) are released (same stretch of skin
-		//   only). One rule for the sun and the lamps (Visibility.hlsli SkinMapBegin / VisHorizonBlocks / SkinMapReleases). Off: the 54o rules.
+		//   saved and shown in the menu (greyed out) only; no trace has this rule.
 		bool NewRuleSkinNormalMap = true;
-		// (V1 F2, roadmap "V1 面部光追阴影") NewRuleSkinNearFade "New Rules: Ray Start: Skin Facing: Fade Near Own Bumps" (under the rule above):
-		//   an own-skin bump on the same stretch of skin nearer than 3 units no longer shadows outright; it lets through the share of light the
-		//   normal-map disagreement explains (Visibility.hlsli SkinMapFadeWeight). Sun (not on the SIGMA route) and lamps. Off: such bumps block (F1 only).
+		// (V1 F2, roadmap "V1 面部光追阴影") NewRuleSkinNearFade "New Rules: Ray Start: Skin Facing: Fade Near Own Bumps" (under the item above):
+		//   saved and shown in the menu (greyed out) only; no trace has this rule.
 		bool NewRuleSkinNearFade = true;
 		// (R6 fix 54m, reviews\fix54m-b-report.md) the R6 shared estimate's fixes, one new / old switch each (Diagnostics > New Rules):
 		//   NewRuleR6MergedEmitters "New Rules: Light Selection: Merged Emitters": lights within Light Merge Distance cast from their cluster's

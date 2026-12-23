@@ -107,7 +107,7 @@ RWTexture2D<uint> ReflectSurf1 : register(u4);
 #endif
 
 static const uint kFlagCharacters = 1u;   // characters are in the TLAS: the character ray
-static const uint kFlagFirstPerson = 2u;  // no character ray for pixels near the camera
+static const uint kFlagFirstPerson = 2u;  // first person: passed to the receiving surface's entry (SurfaceHitAt)
 static const uint kFlagTerrain = 4u;      // terrain instances exist (kTerrainMask): include them
 static const uint kFlagRoughSolid = 8u;   // (48d) "Rough Rays: Leaves Solid"
 static const uint kFlagWater = 16u;       // (53f) water mirror rays (WaterHeight holds last frame's water)

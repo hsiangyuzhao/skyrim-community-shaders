@@ -12,7 +12,7 @@
 //   RL_LOCALS           after the budget's initialisation (loop form)
 //   RL_ON_CANDIDATE     after the candidate-type check (may `continue`)
 //   RL_ON_COMMIT / RL_ON_ACCEPT / RL_ON_REJECT   at the decision's commit / accept (closest form) / reject
-//   RL_ALL_CANDIDATES   (filter form) the filter sees every candidate: no candidate-type check (the S1.2 RTAO ProbeCharacter)
+//   RL_ALL_CANDIDATES   (filter form) the filter sees every candidate: no candidate-type check
 //   RL_PLAIN_DRAIN      the plain form drains the query (`while (q.Proceed()) {}`, the S1.2 closest-hit form) instead of one Proceed
 //   RL_EPILOGUE_LOOP / RL_EPILOGUE_PLAIN         after the traversal of each form, ending in a return (default RL_EPILOGUE: tHit = the
 //                       committed t; return committed-triangle-hit)

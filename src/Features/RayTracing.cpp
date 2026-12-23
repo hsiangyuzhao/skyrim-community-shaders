@@ -63,11 +63,12 @@ namespace
 	constexpr std::uint32_t kFlagPenumbra = 128u, kFlagCombineBlockerDist = 256u;                                       // Common.hlsli
 	// (45l) Cost switches of the trace and the denoiser stages.
 	constexpr std::uint32_t kFlagBlockerEdges = 1024u, kFlagCharCull = 2048u, kFlagFalloff = 4096u;  // TraceShadowsCS
-	constexpr std::uint32_t kFlagSunOwnBody = 262144u, kFlagSunOwnTriSide = 524288u, kFlagSunHairCaster = 1048576u;  // (53ac) TraceShadowsCS: Sun: Own Body From the Smooth Surface
-	constexpr std::uint32_t kFlagSunHairOnCard = 2097152u, kFlagSunHairOnly = 4194304u, kFlagSunHairStoch = 8388608u;  // (53af) TraceShadowsCS: under kFlagSunHairCaster
-	constexpr std::uint32_t kFlagSunNearRelease = 16777216u, kFlagSunShadeOffset = 33554432u;  // (53ai) TraceShadowsCS: own-body terminator rules
+	// TraceShadowsCS reads kFlagSunOwnBody (the ray probe's record only) and kFlagSunHairStoch; the other six bits below have no reader in it.
+	constexpr std::uint32_t kFlagSunOwnBody = 262144u, kFlagSunOwnTriSide = 524288u, kFlagSunHairCaster = 1048576u;  // (53ac) Sun: Own Body From the Smooth Surface
+	constexpr std::uint32_t kFlagSunHairOnCard = 2097152u, kFlagSunHairOnly = 4194304u, kFlagSunHairStoch = 8388608u;  // (53af) under kFlagSunHairCaster
+	constexpr std::uint32_t kFlagSunNearRelease = 16777216u, kFlagSunShadeOffset = 33554432u;  // (53ai) own-body terminator bits
 	constexpr std::uint32_t kFlagSunHairDensity = 67108864u, kFlagSunClothCov = 134217728u;  // (53al) TraceShadowsCS: thin see-through layers (density: world[3])
-	constexpr std::uint32_t kFlagSunOtherTMin0 = 268435456u;  // (53ao) TraceShadowsCS: Other Actors: No Character TMin
+	constexpr std::uint32_t kFlagSunOtherTMin0 = 268435456u;  // (53ao) Other Actors: No Character TMin; no trace reads it
 	constexpr std::uint32_t kFlagSunLayers = 536870912u;      // (R3 / R4) TraceShadowsCS: moded alpha records multiply (not on the SIGMA route)
 	constexpr std::uint32_t kFlagSunTransmit = 0x40000000u;   // (A2) TraceShadowsCS: coverage candidates by their expected value (not on the SIGMA route)
 	constexpr std::uint32_t kPatternNpcReduced = 16u;                                                  // TraceShadowsCS Extra.w
@@ -231,19 +232,20 @@ namespace
 	// ((50n) 134217728u was (50l) Weak-Light Cut: Hysteresis at the Floor, deleted; (53r) reused below.)
 	// (53r) TracePointLightsCS: Window Light / Lamp Light: No Patches on Bodies (body pixels: DepthMask's lowest bit, PrepareCS RT_BODY_MARK).
 	constexpr std::uint32_t kPointFlagBodyBeam = 4194304u, kPointFlagBodyLamp = 134217728u;
-	// (53t) TracePointLightsCS kBody2*: the second flag word, sent as Params.x = sources to scan + 256 x these (0 = 53s's value).
+	// (53t) The point trace's second flag word, sent as Params.x = sources to scan + 256 x these. TracePointLightsCS reads kPointBody2Cloth,
+	// kPointBody2DebugNormal and kPointBody2HairStoch; no trace reads the other bits.
 	constexpr std::uint32_t kPointBody2Side = 1u, kPointBody2Smooth = 2u, kPointBody2NoBack = 4u, kPointBody2Cloth = 8u, kPointBody2OnBody = 16u;  // (53v) Smooth (was 53t Terminator), OnBody
 	constexpr std::uint32_t kPointBody2DebugNormal = 32u;  // (53v) Debug View "Point Lights: Character Smooth Normal"
 	constexpr std::uint32_t kPointBody2ClothMark = 64u;    // (53w) Hair and Clothing: Works With Characters on Shadow Map (DepthMask bit 1)
-	constexpr std::uint32_t kPointBody2NoGate = 128u;      // (53ac) the shared Visibility rules (TracePointLightsCS kBody2*)
+	constexpr std::uint32_t kPointBody2NoGate = 128u;      // (53ac) the Reference Rules items
 	constexpr std::uint32_t kPointBody2OwnTriSide = 256u;
 	constexpr std::uint32_t kPointBody2HairCaster = 512u;
 	constexpr std::uint32_t kPointBody2WaterTMin0 = 1024u;
 	constexpr std::uint32_t kPointBody2HairOnCard = 2048u, kPointBody2HairOnly = 4096u, kPointBody2HairStoch = 8192u;  // (53af) under kPointBody2HairCaster
-	constexpr std::uint32_t kPointBody2NearRelease = 16384u, kPointBody2ShadeOffset = 32768u;  // (53ai) the last bits params[0] (scan + 256 x bodyRules, a float) keeps exact
+	constexpr std::uint32_t kPointBody2ShadeOffset = 32768u;  // (53ai) the last bit params[0] (scan + 256 x bodyRules, a float) keeps exact; 16384 is not sent
 	// (53al) TracePointLightsCS Params.w above K (bits 0 - 2; kParamHairDensity / kParamClothCov), the hair density x 255 in bits 5 - 12.
 	constexpr std::uint32_t kPointParamHairDensity = 8u, kPointParamClothCov = 16u;
-	constexpr std::uint32_t kPointParamOtherTMin0 = 8192u;  // (53ao) TracePointLightsCS kParamOtherTMin0 (above the density bits 5 - 12)
+	constexpr std::uint32_t kPointParamOtherTMin0 = 8192u;  // (53ao) Other Actors: No Character TMin (above the density bits 5 - 12); no trace reads it
 	// (53ax) TracePointLightsCS kParamTransmit (bit 14) and Own Clothing Cut-outs: Shadow Strength x 255 in bits 15 - 22 (all exact in a float).
 	constexpr std::uint32_t kPointParamTransmit = 16384u, kPointParamClothStrengthShift = 15u;
 	constexpr std::uint32_t kPointParamAimOwnLamp = 8388608u;  // (53ax) bit 23: Direct Fills: Own-Body Shadow Toward the Lamp
@@ -293,7 +295,7 @@ namespace
 	constexpr float kAONormalPower = 8.0f;  // Normal-Guided: tap weight dot(N, N_tap)^8 (0.6 at 20 degrees, 0.06 at the 45 degree gate)
 	constexpr std::uint32_t kAOTraceDetail = 4u, kAOTraceAlphaHalf = 8u, kAOTraceAlphaOpen = 16u;  // TraceAOCS
 	constexpr std::uint32_t kAOTraceSingleRay = 32u, kAOTraceHalfFar = 64u;  // (46y) TraceAOCS (two scales only)
-	constexpr std::uint32_t kAOTraceDither8 = 128u, kAOTraceSelfFix = 256u;  // (47h) TraceAOCS: RGBA8 output dither, Character Self-Occlusion Fix
+	constexpr std::uint32_t kAOTraceDither8 = 128u, kAOTraceSelfFix = 256u;  // (47h) TraceAOCS: RGBA8 output dither; kAOTraceSelfFix is not read by it
 	constexpr std::uint32_t kAOTraceSmoothNormals = 512u;  // (47j) TraceAOCS: RTAO: Smooth Normals (AONormalPrepCS)
 	constexpr std::uint32_t kAOTraceSmoothNormals2 = 1024u;  // (47k) TraceAOCS: RTAO: Smooth Normals v2 (offset along Ns, projection; always since 47n)
 	constexpr std::uint32_t kAOTraceDynamicFlag = 2048u;     // (47n) TraceAOCS: mark pixels whose rays hit characters / moving objects (.b + 0.6)
@@ -4220,7 +4222,7 @@ void RayTracing::RunFrame()
 		const double cam[3] = { camX, camY, camZ };
 		characters.GetBounds(cam, &input.constants.spheres[0], &input.constants.spheres[4]);
 		traceFlags |= kFlagCharCull;
-		// (53ac) Sun: Own Body From the Smooth Surface (the shared Visibility rules; reads the character surface records, requested below).
+		// (53ac) Sun: Own Body From the Smooth Surface (a Reference Rules item; what its bits still do: RayTracing.h VisSunOwnBody).
 		if (settings.VisReferenceRules && settings.VisSunOwnBody)
 			traceFlags |= kFlagSunOwnBody | (settings.VisOwnTriSide ? kFlagSunOwnTriSide : 0u) | (settings.VisHairCaster ? kFlagSunHairCaster : 0u) |
 			              (settings.VisHairCaster && settings.VisHairOnCard ? kFlagSunHairOnCard : 0u) |  // (53af) A. / B. / C.
@@ -4237,7 +4239,7 @@ void RayTracing::RunFrame()
 		}
 		input.constants.world[3] = static_cast<float>(sunWorldW);
 		if (settings.VisReferenceRules && settings.VisOtherNoTMin)
-			traceFlags |= kFlagSunOtherTMin0;  // (53ao) Other Actors: No Character TMin (the TMin for the receiving character only)
+			traceFlags |= kFlagSunOtherTMin0;  // (53ao) Other Actors: No Character TMin (no trace reads the bit)
 		// (R3 / R4, decision D-10) The records' alpha modes multiply the sun ray's light on the Penumbra and RR routes (the output is a fraction). SIGMA reads
 		// its input as lit / shadowed until its translucent instance exists (R3 step 7): there the moded records keep the old per-ray rules.
 		if (AlphaRuleBits() != 0u && !sigmaMode)
@@ -9445,8 +9447,8 @@ bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_trac
 	if (tier.broadRate > 0)  // (50r) fixed on
 		flags |= kAOTraceNoiseGrid;
 	flags |= shape.alphaBudget == 1 ? kAOTraceAlphaHalf : (shape.alphaBudget == 2 ? kAOTraceAlphaOpen : 0u);
-	// (47h) The trace output fell back to RGBA8: dither its weight. Character Self-Occlusion Fix (always, 47n; only with characters in
-	// the TLAS).
+	// (47h) The trace output fell back to RGBA8: dither its weight. kAOTraceSelfFix is sent with characters in
+	// the TLAS; TraceAOCS does not read it.
 	if (backend.AOIs8Bit())
 		flags |= kAOTraceDither8;
 	if (flags & kAOTraceCharacters)

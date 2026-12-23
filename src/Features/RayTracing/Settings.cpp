@@ -345,8 +345,8 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.CellEventMs = read("CellEventMs", defaults.CellEventMs);
 		settings.PointLightsBeamSoftness = read("PointLightsBeamSoftness", defaults.PointLightsBeamSoftness);  // (46o)
 		// (53b) "Lights Without a Visible Flame" fixed at Soft: "PointLightsFlameless" / "PointLightsMeshless" are ignored.
-		// (46t) RTAO ((47n) Fine Detail, Normal-Guided Filter, Single Long Ray, Character Self-Occlusion Fix and Smooth Normals v2
-		// are always on: their keys are ignored and dropped on the next save)
+		// (46t) RTAO ((47n) Fine Detail, Normal-Guided Filter, Single Long Ray and Smooth Normals v2
+		// are always on: their keys and "AOCharacterSelfFix" are ignored and dropped on the next save)
 		settings.AODetailStrength = read("AODetailStrength", defaults.AODetailStrength);
 		settings.AODetailLength = read("AODetailLength", defaults.AODetailLength);
 		settings.AODetailRays = read("AODetailRays", defaults.AODetailRays);

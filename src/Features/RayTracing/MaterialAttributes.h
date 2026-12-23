@@ -61,7 +61,7 @@ namespace RayTracingRT
 			return static_cast<std::uint16_t>(q(ex) | (q(ey) << 8));
 		}
 
-		/// The inverse of PackOct8 (TraceReflectCS OctDecode8).
+		/// The inverse of PackOct8 (the shaders' is Common/OctNormal.hlsli OctDecodeUnorm8).
 		inline void UnpackOct8(std::uint16_t a_packed, float o_n[3])
 		{
 			const float ex = static_cast<float>(a_packed & 0xFFu) / 255.0f * 2.0f - 1.0f;

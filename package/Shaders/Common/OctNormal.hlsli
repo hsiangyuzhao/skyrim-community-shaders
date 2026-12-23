@@ -51,8 +51,8 @@ float3 OctDecodeUnorm6(uint w)
 {
 	return OctDecodeSigned(float2(w & 63u, (w >> 6) & 63u) / 63.0 * 2.0 - 1.0);
 }
-/// 2 x f16 ((x - 0.5) x 4: y in the low half, x in the high half; 0 = none): the shading-normal prep's AONormal texture (TraceAOCS smooth normals,
-/// Visibility.hlsli VisShadeNormalDecode; new-path variants only). 0 where none (packed 0, or a degenerate unfold).
+/// 2 x f16 ((x - 0.5) x 4: y in the low half, x in the high half; 0 = none): the shading-normal prep's AONormal texture (TraceAOCS smooth
+/// normals). 0 where none (packed 0, or a degenerate unfold).
 float3 OctDecodeHalf2(uint a_packed)
 {
 	if (a_packed == 0u)

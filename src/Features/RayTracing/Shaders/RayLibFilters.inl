@@ -345,7 +345,7 @@
 			}
 			else
 			{
-			// Hair on its own hair: the old near range stays until R3 tells the coincident twin and the strand layers apart (spec-r1-r2 A12).
+			// Hair on its own hair: the near range stays until R3 tells the coincident twin and the strand layers apart (spec-r1-r2 A12).
 			if (own && r.smooth == kRecvHair && t < kMismatchTMin && VisIsHair(id)) {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
 				continue;

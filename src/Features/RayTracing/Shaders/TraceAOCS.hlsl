@@ -34,22 +34,21 @@
 //   near / far values with one ray instead of two; past the alpha budget the two segments are traced instead). kFlagHalfFar: the
 //   far part only on a checkerboard that swaps every frame; elsewhere .b = 0 (no far sample), filled by the filter's weighted mean.
 //
-// Rays: the scene (instance mask 0x01) and, when characters are in the TLAS, a second ray against them (0x06, TMin =
-// Extra.x against their own coarse polygons) where the segment passes a character's bounds. Without RT_ALPHA the
+// Rays: each starts on the receiving surface (RayOriginTable.hlsli RaySegmentOf), TMin 0 (a far segment: D). The scene (instance mask 0x01)
+// and, when characters are in the TLAS, a second ray against them (0x06) where the segment passes a character's bounds. Without RT_ALPHA the
 // alpha-tested instances (traced leaves / cut-outs) are culled; with it they are tested against their cut-out, at
 // most kAlphaCandidateBudget candidates per ray (past it the ray counts as blocked: bounded cost). (46t) AO Alpha
 // Budget: past the budget the ray may instead count as half open (kFlagAlphaHalf) or open (kFlagAlphaOpen).
 //
-// (47n) Fine Detail (kFlagDetail), Single Long Ray, the Character Self-Occlusion Fix and Smooth Normals v2 are always on (their
-// off paths are gone; the flags stay as they were set). The 47l blue-noise rays (t6) are gone.
+// (47n) Fine Detail (kFlagDetail), Single Long Ray and Smooth Normals v2 are always on (their flags are set every frame).
 // (47n) kFlagDynamic "RTAO: Tight History Near Moving Things": .b carries whether any of the pixel's rays was blocked by a
 // character (the character rays) or a moving scene instance (InstanceContributionToHitGroupIndex == kMovingKey): the far weight
 // w (0, 0.5 or 1) is stored as 0.4 w, plus 0.6 for such a pixel (exact in 8 bits too; RTAOCommon.hlsli RawFarWeight / RawDynamic).
 //
 // (53c) "Steady Detail AO on Characters" (RT Ambient Occlusion > Advanced; both flags off = 53b exactly, bit for bit in .b):
 //   kFlagOwnNotDynamic "Own Body Is Not a Moving Occluder": at a character pixel (SelfInfo valid) a character ray blocked by that
-//     same character (CharacterVisibilitySelf / CharacterClosestSelf report the owner: the committed hit's key == self.owner, or the
-//     own inner-side hit) does not set the moving-occluder flag: the receiver moves with its own body and the motion vectors carry
+//     same character (CharacterVisibilitySelf / CharacterClosestSelf report the owner: the committed hit's key == self.owner, or,
+//     past the alpha budget, the candidate the ray stopped at) does not set the moving-occluder flag: the receiver moves with its own body and the motion vectors carry
 //     both, so there is no trail to cut. Another character's hits and kMovingKey scene instances still set it.
 //   kFlagNearDynamic "Only Near Hits Shorten the Detail History": the flag is kept per range: dynNear = such a hit nearer than the
 //     detail length D (the near segments, the detail rays, the long ray's hits before D), dynFar = one in [D, L]. The broad term keeps
@@ -60,16 +59,11 @@
 //     a far hit only (115 + 24 w) / 255 (115, 127, 139 / 255): inside the gap (0.42, 0.58) that no 47n code and no RTAOResolveCS
 //     output (0.4 x a continuous weight, + 0.6 when flagged) ever uses, so one decoder reads the trace and the resolve output alike.
 //
-// (47h) kFlagSelfFix "RTAO: Character Self-Occlusion Fix": the character ray already starts Extra.x (6 units) along, yet near a
-// character's silhouette the ray-traced (GPU-skinned) mesh is a little off the drawn one, so a ray from a body pixel can start just
-// inside its own traced mesh and leave it through the inside of the surface (a dark band along the sides of the legs, strongest
-// with the short detail rays). At a pixel that is a character (CharacterAt: a short probe from the camera side finds that
-// character's traced mesh; it gives the owner key and which side of its triangles faces outward), the character rays skip that
-// character's opaque triangles met from their inner side when the ray did not enter that character first (before the TMin): such a
-// ray started inside its own traced mesh. The ray start also moves out by up to kSelfGrazeOffset more along the normal, the more the
-// ray grazes the surface. A real contact (an arm against the torso, the other leg, also within the TMin) still counts, as in 47g;
-// static geometry and every other pixel are unchanged. (Hits on the same character closer than 1.5-2 units are
-// already ignored by the 6-unit character TMin; the band came from rays leaving their own mesh beyond it.)
+// Character pixels: the receiving surface's entry (SurfaceHit.hlsli SurfaceHitAt) finds the pixel's character (SelfInfo: its key). The
+// character rays (CharacterVisibilitySelf / CharacterClosestSelf, RayLibFilters.inl) leave out the receiving triangle by its id; every
+// other hit blocks, entry or exit, on the same character too. Two exceptions, both for the own character's cut-outs: at a cut-out (card)
+// receiver one nearer than Extra.x is the card's own twin or layer and is skipped (AO_OWN_CARD); at an opaque receiver the own non-hair
+// garment lets light through (AO_OWN_SHEER).
 
 struct AOConstants
 {
@@ -78,7 +72,7 @@ struct AOConstants
 	float4 Rect;                     // camera-relative xy min / max of the traced area
 	float4 Params;                   // x frame, y flags (asuint), z ray length (units), w unused
 	float4 Fade;                     // x / y distance where the weight starts to fall / reaches 0, z constant ray offset, w per unit of distance
-	float4 Extra;                    // x character ray TMin, (46t) y detail length (units, < Params.z), z detail directions (extra), w unused
+	float4 Extra;                    // x near range of a card receiver's own cut-outs (AO_OWN_CARD), (46t) y detail length (units, < Params.z), z detail directions (extra), w unused
 	float4 Spheres[2];               // character bounds (camera-relative xyz, radius; 0 = none): [0] the player, [1] the others
 };
 
@@ -93,14 +87,14 @@ Texture2D<float> AONormals : register(t5);   // (47j) kFlagSmoothNormals: AONorm
 RWTexture2D<unorm float4> AOBentOut : register(u2);
 
 static const uint kFlagCharacters = 1u;   // characters are in the TLAS: the character ray
-static const uint kFlagFirstPerson = 2u;  // no character ray for pixels near the camera
+static const uint kFlagFirstPerson = 2u;  // first person: passed to the receiving surface's entry (SurfaceHitAt)
 static const uint kFlagDetail = 4u;       // (46t) two scales (see the top)
 static const uint kFlagAlphaHalf = 8u;    // (46t) past the alpha candidate budget: half open
 static const uint kFlagAlphaOpen = 16u;   // (46t) past the alpha candidate budget: open
 static const uint kFlagSingleRay = 32u;   // (46y) two scales: the long direction as one closest-hit ray (see ClosestBlocker)
 static const uint kFlagHalfFar = 64u;     // (46y) two scales: the far part only on a checkerboard that swaps every frame
 static const uint kFlagDither8 = 128u;    // (47h) the output is RGBA8: dither the weight (.g)
-static const uint kFlagSelfFix = 256u;    // (47h) RTAO: Character Self-Occlusion Fix (see the top)
+static const uint kFlagSelfFix = 256u;    // sent by RayTracing.cpp (kAOTraceSelfFix), not read here
 static const uint kFlagSmoothNormals = 512u;  // (47j) RTAO: Smooth Normals (see main)
 static const uint kFlagSmoothNormals2 = 1024u;  // (47k) RTAO: Smooth Normals v2 (with kFlagSmoothNormals): offsets along Ns, projection
 static const uint kFlagDynamic = 2048u;         // (47n) RTAO: Tight History Near Moving Things (see the top)
@@ -136,10 +130,10 @@ static const uint kSheerStrengthShift = 24u;
 #include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 #	include "../../../../package/Shaders/Common/OctNormal.hlsli"  // (A2) OctDecodeHalf2 (the smooth normals)
 static const uint kAoKeys = 0x7FFFFFu;   // (R2) an instance key without the carried group bit (Visibility.hlsli kCarriedKey)
-// A cut-out of the receiving character within the old near range of a cut-out receiver: its twin and layers, R3's (spec-r1-r2 A12).
+// A cut-out of the receiving character within the near range of a cut-out receiver: its twin and layers, R3's (spec-r1-r2 A12).
 #define AO_OWN_CARD(q, t) (g_roRecvCard && t < RayOriginCardNearRange(C.Extra.x) && ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u)
 static RaySurface g_aoSurf;              // (U2) the pixel's receiving surface for the ray segment
-static uint g_aoCharMask = 0x06u;        // the receiver probe's and the character ray's mask
+static uint g_aoCharMask = 0x06u;        // the character ray's mask
 static const uint kMaxDetailRays = 4u;
 
 #if defined(RT_ALPHA)

@@ -181,7 +181,7 @@ void RayTracing::DrawPointLightPage()
 		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
-		// (53ax) TracePointLightsCS SlotRay aimLamp (Params.w kParamAimOwnLamp). A diagnostic hypothesis: default off.
+		// (53ax) TracePointLightsCS SlotRaySeg aimLamp (Params.w kParamAimOwnLamp). A diagnostic hypothesis: default off.
 		ImGui::Checkbox("Direct Fills: Body Shadows Follow the Lamp", &settings.PointDirectFillFollowLamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Some interiors have a strong fill light aimed at a window spot (e.g. the Dawnguard hall's 'FarmInteriorSunLight01'): its");
@@ -380,21 +380,18 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  dense hair (and on the wall behind it). Now the remaining layers let light through by their average coverage instead.");
 			ImGui::Text("  Character cut-outs only; plants and windows keep the old rule.");
 		}
-		// (53ay) Visibility.hlsli kVisAy* (point lights and the sun; Params.y >> 10). Alphabetical position in this group; sub-switches alphabetical.
+		// (53ay) RayTracing::Settings::AyWord's switches (Params.y >> 10; no trace reads them). Alphabetical position in this group; sub-switches alphabetical.
 		ImGui::Checkbox("Own Body Shadows: 53ay Rules", &settings.VisAy);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("New rules for how a character's body shadows itself (point lights and the sun), as one switch for a quick before / after.");
-			ImGui::Text("  Aimed at the comb-like teeth on thighs and shins, the bright streaks at the ankles and the bright crescent under the");
-			ImGui::Text("  breasts when a light comes from straight above, the bright spots beside the nose / under the breast by a fireplace,");
-			ImGui::Text("  the lit forehead for a frame on a fast turn and the ragged back shadow when you start to walk.");
-			ImGui::Text("Off: 53ax (each item below off too).");
+			ImGui::Text("Batch 53ay's switches for how a character's body shadows itself. No effect now: no ray trace reads them;");
+			ImGui::Text("  this switch and the ones below are only saved.");
 		}
 		ImGui::BeginDisabled(!settings.VisAy);
 		ImGui::Indent();
 		ImGui::Checkbox("Body Probe: Only at the Pixel", &settings.VisAyProbeWindow);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("The short test that finds which part of the body a pixel is on now only looks right at the pixel, so a part in front of it");
-			ImGui::Text("  (the breast above the fold under it) can no longer make the test fail and drop the pixel to the old, leaky rules.");
+			ImGui::Text("  (the breast above the fold under it) can no longer make the test fail.");
 		}
 		ImGui::Checkbox("Exit Hits Always Shadow", &settings.VisAyExit);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

@@ -95,6 +95,7 @@ namespace RayTracingReceivers
 		{ LightRow::kHairSun, "kLvHairSun", Class::kForward, "TraceHairCS", "kSunForward" },
 		{ LightRow::kFroxelSun, "kLvFroxelSun", Class::kFroxel, "TraceFogCS", "kFroxel" },
 		{ LightRow::kFroxelLight, "kLvFroxelLight", Class::kFroxel, "TraceFogCS", "kFroxel" },
+		// The two reflection rows have no kLv define in RayLibLight.hlsli: TraceReflectCS traces their ray rows from its own ray segment.
 		{ LightRow::kReflectSun, "kLvReflectSun", Class::kReflectHit, "TraceReflectCS", "kReflectSun_Plain / _Alpha" },
 		{ LightRow::kReflectLamp, "kLvReflectLamp", Class::kReflectHit, "TraceReflectCS", "kReflectLamp" },
 	} };

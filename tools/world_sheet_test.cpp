@@ -116,7 +116,7 @@ int main(int argc, char** argv)
 		const int part = na.z > 0.5 || na.z < -0.5 ? 0 : 1;  // 0 roof top, 1 hanging panel
 		for (const auto& b : kBary) {
 			const V3 p = Add(Add(Mul(P(a, 0), 1 - b[0] - b[1]), Mul(P(a, 1), b[0])), Mul(P(a, 2), b[1]));
-			const V3 o = Add(p, Mul(na, lit ? kStart : -kStart));  // off the sheet, to the light's side (WorldRestart offSide)
+			const V3 o = Add(p, Mul(na, lit ? kStart : -kStart));  // off the sheet, to the light's side (as WorldRestart's restarted ray)
 			bool hitOld = false, hitNew = false;
 			for (std::uint32_t c = 0; c < tcount; ++c) {
 				if (c == a)

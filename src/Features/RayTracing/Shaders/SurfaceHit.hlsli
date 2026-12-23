@@ -12,7 +12,7 @@
 
 // ---- (U1-2 / U1-3) The receiving surface: THE entry of every pass that asks which traced character surface a pixel shows (the sun, the lamps and
 // their remainder, the hair pass, AO, the reflections). One probe (SurfaceHitProbe), one tolerance (RayOriginSurfaceTolerance: an error interval),
-// one answer: the surface record below, valid or not, with the reason. The SAME rule for every pass and every new-rule variant:
+// one answer: the surface record below, valid or not, with the reason. The SAME rule for every pass and every variant:
 // the entry reads nothing but the pixel (SURFACE_PIXEL_AT: the depth buffer's point, normal and bounds) and one fact of the frame the C++ gives
 // every pass alike (first person); no pass, route, variant or caller policy selects another rule. (F2-D) The pixel's identity is this frame's
 // geometry alone: a traced character surface found along the view ray within the error interval makes it a character pixel, none a world one;

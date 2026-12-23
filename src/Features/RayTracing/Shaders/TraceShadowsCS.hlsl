@@ -302,14 +302,11 @@ static const uint kFlagSunLayers = 536870912u;
 // value, as the lamps and the hair pass already do (Visibility.hlsli g_visTransmit, 53ax: DXR any-hit translucent shadows, Cycles transparent
 // shadows): the ray's light is scaled by 1 - coverage x density and goes on, instead of a per-ray 0 / 1 coin flip. Penumbra and RR routes only (the
 // output is a fraction there; RayTracing.cpp never sets it on the SIGMA route, whose input is lit / shadowed until NRD SIGMA_SHADOW_TRANSLUCENCY).
-// New rules only (CharacterTable); the light it lets through is summed into g_sunPartial like the moded records'.
+// Read by the character query (CharacterTable); the light it lets through is summed into g_sunPartial like the moded records'.
 static const uint kFlagSunTransmit = 0x40000000u;
 static const float kSunBodyMargin = 8.0;  // the character spheres grown by this much for the receiver probe (TracePointLightsCS kClothBoundsMargin)
 ByteAddressBuffer CharSurface : register(t6);
 ByteAddressBuffer CharSurfaceTable : register(t7);
-#	if !defined(RT_ALPHA)
-#		define RECV_CUT_SOLID
-#	endif
 #	define VIS_REF_NORMAL_REGISTER u4  // (U3-3) Visibility.hlsli ReferenceNormalStore: this table's view (Backend kDynSunRefNormal; null unless the sun writes it)
 #	define VIS_SURF_ID_REGISTER u5     // (F2-D) Visibility.hlsli SurfaceIdentityStore: this table's view (Backend kDynSunSurfId; null unless the sun writes it)
 #	include "Visibility.hlsli"
