@@ -5868,8 +5868,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(SSS) && defined(SKIN)
 	psout.Masks = float4(saturate(baseColor.a), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace), Color::RGBToYCoCg(directionalAmbientColor).x, psout.Diffuse.w);
 #		else
-	// (53w) Masks.y = 0.5 on a character's non-skin pixels (hair, clothing, armour) while Ray Tracing's "Hair and Clothing: Works With Characters
-	// on Shadow Map" asks (bit 16 = State::ExtraShaderDescriptors::ActorMasksMark, set with IsActorGeometry; kept out of Permutation.hlsli).
+	// (53w) Masks.y = 0.5 on a character's non-skin pixels (hair, clothing, armour) while Ray Tracing asks for it (RayTracing::ActorMasksMark:
+	// bit 16 = State::ExtraShaderDescriptors::ActorMasksMark, set with IsActorGeometry; kept out of Permutation.hlsli).
 	// Readers: Subsurface Scattering reads .y only where .x > 0 (skin); PrepareCS RT_BODY_MARK tells it from skin (1.0) by its value.
 	psout.Masks = float4(0, (Permutation::ExtraShaderDescriptor & (1u << 16)) ? 0.5 : 0.0, Color::RGBToYCoCg(directionalAmbientColor).x, psout.Diffuse.w);
 #		endif
