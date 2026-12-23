@@ -32,6 +32,7 @@
 #include "Utils/GpuTimers.h"
 #include "Utils/OcclusionOwners.h"
 #include "Utils/PerfOptions.h"
+#include "Utils/ShadowCasterCull.h"
 #include "Utils/UI.h"
 #include "Utils/WaterReflections.h"
 
@@ -119,17 +120,22 @@ namespace Batch39Engine
 		RE::NiPoint3 g_cullEye{};
 		uint32_t g_smallCulled = 0, g_smallCulledLast = 0;
 
-		/// A character's part (skinned, or anything under an actor's 3D: weapons, hair, worn items) always casts.
+		/// Whose part a geometry is. Each node's own reference (CommonLib's GetUserData() falls back to the parents and stops at the first one,
+		/// so a reference held under an actor's 3D would hide the actor).
+		ShadowCasterCull::Owner OwnerOf(const RE::BSGeometry* a_geometry)
+		{
+			return ShadowCasterCull::FindOwner(static_cast<const RE::NiAVObject*>(a_geometry),
+				[](const RE::NiAVObject* a_node) { return static_cast<const RE::NiAVObject*>(a_node->parent); },
+				[](const RE::NiAVObject* a_node) {
+					const auto* ref = REL::RelocateMember<RE::TESObjectREFR*>(a_node, 0x0F8, 0x110);
+					return !ref ? 0 : ref->Is(RE::FormType::ActorCharacter) ? 2 : 1;
+				});
+		}
+
+		/// A character's part: skinned, or anything under an actor's 3D (weapons, shields, torches, hair, worn items).
 		bool IsCharacterPart(const RE::BSGeometry* a_geometry)
 		{
-			if (a_geometry->GetGeometryRuntimeData().skinInstance)
-				return true;
-			const RE::NiAVObject* node = a_geometry;
-			for (int depth = 0; node && depth < 12; ++depth, node = node->parent) {
-				if (auto* ref = node->GetUserData())
-					return ref->Is(RE::FormType::ActorCharacter);
-			}
-			return false;
+			return a_geometry->GetGeometryRuntimeData().skinInstance || OwnerOf(a_geometry) == ShadowCasterCull::Owner::kCharacter;
 		}
 
 		bool CullSmallCaster(const RE::BSRenderPass* a_pass)
@@ -140,7 +146,8 @@ namespace Batch39Engine
 			if (!(b.radius > 0.0f))
 				return false;
 			const float distance = b.center.GetDistance(g_cullEye);
-			if (!(b.radius < kSmallCasterSlope * distance) || IsCharacterPart(a_pass->geometry))
+			if (!(b.radius < kSmallCasterSlope * distance) || a_pass->geometry->GetGeometryRuntimeData().skinInstance ||
+				OwnerOf(a_pass->geometry) != ShadowCasterCull::Owner::kOther)  // a character's part, or no telling whose
 				return false;
 			++g_smallCulled;
 			return true;
