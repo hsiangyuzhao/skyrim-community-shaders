@@ -42,8 +42,8 @@ RWTexture2D<unorm float4> FogLightId : register(u2);
 
 static const uint kFlagInterior = 1u;  // the beams' rays end where they leave the interior box (Rect xy, Bounds xy as z)
 static const uint kSlicesPerThread = 8u;
-static const uint kFlagRayStart = 2u;   // (R1) a point in air needs no offset: the rays start at the froxel's point
-static const uint kFlagCharTable = 4u;  // (R2) characters shadow the lights in the fog (a light someone carries: the scene only, its hand would hide it)
+// (R1) A point in air needs no offset: the rays start at the froxel's point. (R2) Characters shadow the lights in the fog (a light someone carries: the
+// scene only, its hand would hide it).
 // (R8, spec-r6-r8 4.2.5) FOG_LIGHTS: the three strongest lights get a ray each; slot 3 holds the ratio of all the other lights of the texel (Heitz, Hill,
 // McGuire, I3D 2018: shadowed = unshadowed x ratio), estimated by one ray to one of them picked in proportion to its rank (weighted reservoir sampling,
 // Chao 1982; as ReSTIR, Bitterli et al. 2020). Its id is kRestId; a light found in no slot reads it (RTFogVisibility.hlsli). The fog's own temporal
@@ -133,7 +133,7 @@ SamplerState AlphaSampler : register(s0);
 #define RL_LV_FROXEL_LIGHT
 #include "RayLibLight.inl"
 
-// (U2) This kernel takes its rays from the ray segment (RayOriginTable.hlsli RaySegmentOf) in its arm (kFlagRayStart and kFlagCharTable on).
+// (U2) This kernel takes its rays from the ray segment (RayOriginTable.hlsli RaySegmentOf).
 #if defined(FOG_WATER)
 #include "RayOrigin.hlsli"  // (R1) RayOriginDepthError: the water rays' start
 #else
@@ -250,26 +250,11 @@ float Rank(PLSource src, float3 P)
 	return max(src.Atten.w, 0.0) * atten * SpotFactor(src, P);
 }
 
-float ExitDistance(float3 origin, float3 dir)
-{
-	const float3 lo = float3(C.Rect.x, C.Rect.y, C.Bounds.x);
-	const float3 hi = float3(C.Rect.z, C.Rect.w, C.Bounds.y);
-	float tExit = 1e30;
-	[unroll] for (uint a = 0u; a < 3u; ++a)
-	{
-		if (dir[a] > 1e-6)
-			tExit = min(tExit, (hi[a] - origin[a]) / dir[a]);
-		else if (dir[a] < -1e-6)
-			tExit = min(tExit, (lo[a] - origin[a]) / dir[a]);
-	}
-	return max(tExit, 0.0) + C.Lights.w;
-}
-
 #	if defined(FOG_WATER)
 // (R8, spec-r6-r8 4.3) One thread per render pixel. A pixel with water in front of its opaque surface: the water point W on this frame's view ray at the
 // drawn distance; the four sources that light W most with the water's normal (0, 0, 1) (the fog's rank x the facing term, as TracePointLightsCS ranks a
 // surface) get one ray each from W (the 47i water rays: one ray, no denoiser). The surface was drawn from the engine's flat water shapes: the vertex waves
-// are not in it (spec 4.3.4: Water.hlsl's 2 % + 4 u tolerance). Ray start: R1's depth error bound (as TracePointLightsCS's water rays), else C.Lights.z.
+// are not in it (spec 4.3.4: Water.hlsl's 2 % + 4 u tolerance). Ray start: R1's depth error bound (as TracePointLightsCS's water rays).
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	const uint2 size = uint2(C.RenderSize.xy);
 	if (any(dtid.xy >= size))
@@ -317,8 +302,6 @@ float ExitDistance(float3 origin, float3 dir)
 			best[at] = r;
 			bestIdx[at] = s + 1u;
 		}
-		const float start = (C.Grid.w & kFlagRayStart) != 0u ? RayOriginDepthError(waterDist, rNear) : RayOriginOldOffset(C.Lights.z);  // (A2) RayOriginTable rows
-		const float3 origin = RayOriginScene(W, N, start);
 		const float footprint = max(waterDist * 2.0 * C.RenderSize.w, 1.0);
 		[loop] for (uint k = 0u; k < 4u; ++k)
 		{
@@ -327,42 +310,31 @@ float ExitDistance(float3 origin, float3 dir)
 			const PLSource src = Sources[bestIdx[k] - 1u];
 			const bool beamLike = (src.Info.x & (kSourceBeam | kSourceAim)) != 0u;
 			const float3 target = (src.Info.x & kSourceAim) ? src.Spot.xyz : src.PosRadius.xyz;
-			// (U2) The segment's arm: the water point's segment to the lamp's point (its fixture clearance, its former "lit within 1 unit", an interior
-			// beam's box exit; RayOriginTable.hlsli RaySegmentOf). The switched-off arm as before (contract E2).
-			const bool segArm = (C.Grid.w & (kFlagRayStart | kFlagCharTable)) == (kFlagRayStart | kFlagCharTable);
-			g_roSegArm = segArm;
-			RaySegment seg = (RaySegment)0;  // made in the segment's arm only
-			[branch] if (segArm)
-			{
-				seg = RaySegmentOf(RaySurfaceMake(W, N, RayOriginDepthError(waterDist, rNear), kRaySurfOpaque),
-					RayTargetInBox(RayTargetLamp(target, max(asfloat(src.Info.y), 0.0), 1.0), beamLike && interior, float3(C.Rect.x, C.Rect.y, C.Bounds.x),
-						float3(C.Rect.z, C.Rect.w, C.Bounds.y), C.Lights.w));
-			}
-			[branch] if (segArm && seg.state == kRaySegNone)
+			// (U2) The water point's segment to the lamp's point (its fixture clearance, its former "lit within 1 unit", an interior
+			// beam's box exit; RayOriginTable.hlsli RaySegmentOf).
+			g_roSegArm = true;
+			const RaySegment seg = RaySegmentOf(RaySurfaceMake(W, N, RayOriginDepthError(waterDist, rNear), kRaySurfOpaque),
+				RayTargetInBox(RayTargetLamp(target, max(asfloat(src.Info.y), 0.0), 1.0), beamLike && interior, float3(C.Rect.x, C.Rect.y, C.Bounds.x),
+					float3(C.Rect.z, C.Rect.w, C.Bounds.y), C.Lights.w));
+			[branch] if (seg.state == kRaySegNone)
 			{
 				outv[k] = 0u;  // (U2-3) no valid segment: no sample for this light (no source in the slot)
 				continue;
 			}
-			const float3 L = target - origin;
-			const float len = length(L);
-			const float3 dir = segArm ? seg.dir : L / max(len, 1e-3);
-			float tMax = segArm ? seg.tMax : len - max(asfloat(src.Info.y), 0.0);
-			if (beamLike && interior && !segArm)
-				tMax = min(tMax, ExitDistance(origin, dir));
 			float v = 1.0;
-			[branch] if (segArm ? seg.state == kRaySegEmit : tMax > 1.0)
+			[branch] if (seg.state == kRaySegEmit)
 			{
 				ReceiverCtx rc = (ReceiverCtx)0;
-				rc.P = segArm ? seg.origin : origin;
-				rc.tMin = segArm ? seg.tMin : 0.0;
+				rc.P = seg.origin;
+				rc.tMin = seg.tMin;
 				rc.receiverClass = kRcFroxel;
 				rc.flags = beamLike ? kBeamCull : RAY_FLAG_NONE;
-				rc.mask = kSceneMask | (((C.Grid.w & kFlagCharTable) != 0u && src.Info.w == 0u && (src.Info.x & kSourceNoPlayer) == 0u) ? kCharacterMasks : 0u);
+				rc.mask = kSceneMask | ((src.Info.w == 0u && (src.Info.x & kSourceNoPlayer) == 0u) ? kCharacterMasks : 0u);
 				rc.footprint = footprint;
 				LightSample light = (LightSample)0;
 				light.ref = bestIdx[k];
-				light.L = dir;
-				light.dist = tMax;
+				light.L = seg.dir;
+				light.dist = seg.tMax;
 				if (LightVisibility(rc, light, kLvFroxelLight).V == 0.0)
 					v = float(src.Info.x >> 24u) * (1.0 / 255.0);  // (53q) Steady Light Shadows: 1 - the source strength (0 at full)
 			}
@@ -489,44 +461,31 @@ float ExitDistance(float3 origin, float3 dir)
 				const PLSource src = Sources[bestIdx[k] - 1u];
 				const bool beamLike = (src.Info.x & (kSourceBeam | kSourceAim)) != 0u;
 				const float3 target = (src.Info.x & kSourceAim) ? src.Spot.xyz : src.PosRadius.xyz;
-				// (U2) The segment's arm: the froxel point (a point in air: no offset) to the lamp's point, its fixture clearance, its former "lit within
-				// 1 unit", an interior beam's box exit (RayOriginTable.hlsli RaySegmentOf). The switched-off arm as before (contract E2).
-				const bool segArm = (C.Grid.w & (kFlagRayStart | kFlagCharTable)) == (kFlagRayStart | kFlagCharTable);
-				g_roSegArm = segArm;
-				RaySegment seg = (RaySegment)0;  // made in the segment's arm only
-				[branch] if (segArm)
-				{
-					seg = RaySegmentOf(RaySurfaceMake(P, 0.0, 0.0, kRaySurfAir),
-						RayTargetInBox(RayTargetLamp(target, max(asfloat(src.Info.y), 0.0), 1.0), beamLike && interior, float3(C.Rect.x, C.Rect.y, C.Bounds.x),
-							float3(C.Rect.z, C.Rect.w, C.Bounds.y), C.Lights.w));
-				}
-				[branch] if (segArm && seg.state == kRaySegNone)
+				// (U2) The froxel point (a point in air: no offset) to the lamp's point, its fixture clearance, its former "lit within
+				// 1 unit", an interior beam's box exit (RayOriginTable.hlsli RaySegmentOf).
+				g_roSegArm = true;
+				const RaySegment seg = RaySegmentOf(RaySurfaceMake(P, 0.0, 0.0, kRaySurfAir),
+					RayTargetInBox(RayTargetLamp(target, max(asfloat(src.Info.y), 0.0), 1.0), beamLike && interior, float3(C.Rect.x, C.Rect.y, C.Bounds.x),
+						float3(C.Rect.z, C.Rect.w, C.Bounds.y), C.Lights.w));
+				[branch] if (seg.state == kRaySegNone)
 				{
 					ids[k] = 0u;  // (U2-3) no valid segment: no sample for this light (no light in the slot)
 					continue;
 				}
-				const float3 L = target - P;
-				const float len = length(L);
-				const float3 dir = segArm ? seg.dir : L / max(len, 1e-3);
-				const float start = (C.Grid.w & kFlagRayStart) != 0u ? kRoAirStart : RayOriginOldOffset(C.Lights.z);  // (A2) RayOriginTable rows
-				const float3 origin = segArm ? seg.origin : RayOriginAlong(P, dir, start);
-				float tMax = segArm ? seg.tMax : len - start - max(asfloat(src.Info.y), 0.0);
-				if (beamLike && interior && !segArm)
-					tMax = min(tMax, ExitDistance(origin, dir));
 				ids[k] = (rest && k == 3u) ? kRestId : bestIdx[k];  // (R8) slot 3: the rest ratio
-				if (segArm ? seg.state != kRaySegEmit : tMax <= 1.0)
+				if (seg.state != kRaySegEmit)
 					continue;  // inside the fixture's clearance: lit
 				ReceiverCtx rc = (ReceiverCtx)0;
-				rc.P = origin;
-				rc.tMin = segArm ? seg.tMin : 0.0;
+				rc.P = seg.origin;
+				rc.tMin = seg.tMin;
 				rc.receiverClass = kRcFroxel;
 				rc.flags = beamLike ? kBeamCull : RAY_FLAG_NONE;
-				rc.mask = kSceneMask | (((C.Grid.w & kFlagCharTable) != 0u && src.Info.w == 0u && (src.Info.x & kSourceNoPlayer) == 0u) ? kCharacterMasks : 0u);
+				rc.mask = kSceneMask | ((src.Info.w == 0u && (src.Info.x & kSourceNoPlayer) == 0u) ? kCharacterMasks : 0u);
 				rc.footprint = footprint;
 				LightSample light = (LightSample)0;
 				light.ref = bestIdx[k];
-				light.L = dir;
-				light.dist = tMax;
+				light.L = seg.dir;
+				light.dist = seg.tMax;
 				if (LightVisibility(rc, light, kLvFroxelLight).V == 0.0)
 					vis[k] = float(src.Info.x >> 24u) * (1.0 / 255.0);  // (53q) Steady Light Shadows: 1 - the source strength (0 at full, as before)
 			}
@@ -582,25 +541,16 @@ float ExitDistance(float3 origin, float3 dir)
 				continue;
 			const float footprint = max(viewDepth * 16.0 * C.RenderSize.w, 1.0);
 			LightSample sun = (LightSample)0;
-			sun.L = toSun;
-			sun.dist = C.ToSun.w;
 			ReceiverCtx rc = (ReceiverCtx)0;
-			// (U2) The segment's arm: the froxel point (in air) toward the sun, to the scene bound C.ToSun.w (RayOriginTable.hlsli RaySegmentOf).
-			g_roSegArm = (C.Grid.w & (kFlagRayStart | kFlagCharTable)) == (kFlagRayStart | kFlagCharTable);
-			[branch] if (g_roSegArm)
-			{
-				const RaySegment seg = RaySegmentOf(RaySurfaceMake(P, 0.0, 0.0, kRaySurfAir), RayTargetToward(toSun, C.ToSun.w));
-				if (seg.state == kRaySegNone)
-					continue;  // (U2-3) no valid segment: no sample in this cell (its trust stays 0: no data)
-				rc.P = seg.origin;
-				rc.tMin = seg.tMin;
-				sun.L = seg.dir;
-				sun.dist = seg.tMax;
-			}
-			else
-			{
-				rc.P = RayOriginAlong(P, toSun, (C.Grid.w & kFlagRayStart) != 0u ? kRoAirStart : RayOriginOldOffset(C.Lights.z));  // (A2) RayOriginTable rows
-			}
+			// (U2) The froxel point (in air) toward the sun, to the scene bound C.ToSun.w (RayOriginTable.hlsli RaySegmentOf).
+			g_roSegArm = true;
+			const RaySegment seg = RaySegmentOf(RaySurfaceMake(P, 0.0, 0.0, kRaySurfAir), RayTargetToward(toSun, C.ToSun.w));
+			if (seg.state == kRaySegNone)
+				continue;  // (U2-3) no valid segment: no sample in this cell (its trust stays 0: no data)
+			rc.P = seg.origin;
+			rc.tMin = seg.tMin;
+			sun.L = seg.dir;
+			sun.dist = seg.tMax;
 			rc.receiverClass = kRcFroxel;
 			rc.mask = kSunMask;
 			rc.footprint = footprint;
