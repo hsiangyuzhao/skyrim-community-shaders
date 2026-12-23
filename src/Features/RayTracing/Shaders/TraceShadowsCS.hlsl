@@ -715,8 +715,6 @@ static const uint kSunSegWord = 3u;
 	VisSetLayerSeed(uint2(p), frame);
 #endif
 #endif
-#if defined(SUN_DEBUG)
-#endif
 
 	[branch] if (valid)
 	{

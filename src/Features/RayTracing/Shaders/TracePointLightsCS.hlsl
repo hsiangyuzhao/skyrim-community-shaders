@@ -1778,8 +1778,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		float tHit, len;
 		bool skip;
 		float shadowAmount;  // (53r) 1, or a body rule's partial shadow
-#if defined(PL_NEARSKIP)
-#endif
 		const bool blocked = LightVisibilityB(kLvPointSlot)(src, g, u, P, N, dist, flags, characters, beamSmooth, bodyRules, recv, rays, tHit, len, skip, shadowAmount);
 #if defined(PL_DEBUG)
 		DbgLightStore(32u, g_dbgCount);

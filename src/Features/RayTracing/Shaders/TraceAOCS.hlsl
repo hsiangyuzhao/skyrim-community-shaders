@@ -288,12 +288,6 @@ ByteAddressBuffer CharSurface : register(t6);
 ByteAddressBuffer CharSurfaceTable : register(t7);
 #	include "SurfaceHit.hlsli"
 
-bool PointInSphere(float3 P, float4 sphere)
-{
-	const float3 d = P - sphere.xyz;
-	return sphere.w > 0.0 && dot(d, d) <= sphere.w * sphere.w;
-}
-
 // (47h) Visibility() / ClosestBlocker() against the characters for a pixel that is a character (SelfInfo), over [tStart, tMax]: every
 // candidate comes back (forced non-opaque); the receiving triangle is left out by its id, every other opaque hit blocks, entry or exit. Alpha-tested
 // instances as in Visibility / ClosestBlocker.
@@ -506,14 +500,9 @@ uint2 SwizzledGroup(uint2 a_group)
 			g_aoSheerStrength = float(flags >> kSheerStrengthShift) * (1.0 / 255.0);
 #	endif
 			const bool characters = (flags & kFlagCharacters) != 0u;
-			// (47h) Character Self-Occlusion Fix (always, 47n): is this pixel a character (only inside the character bounds)?
-			SelfInfo self;
+			SelfInfo self;  // the pixel's own character (the receiving surface's entry below)
 			self.valid = false;
 			self.owner = 0u;
-			[branch] if (characters && (PointInSphere(P, C.Spheres[0]) || PointInSphere(P, C.Spheres[1])))
-			{
-				rays += 1u;
-			}
 			const float depthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 			g_ownP = P;
 			g_ownN = N;
