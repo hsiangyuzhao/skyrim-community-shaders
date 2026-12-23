@@ -883,8 +883,8 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  Terrain shadows are applied later by the lighting and are not shown.");
 			ImGui::Text("RT vs Shadow Map: inside the ray-traced area, red = only RT sees a shadow, blue = only the shadow map does.");
 			ImGui::Text("  While this view is on, the shadow map keeps every caster so the two can be compared.");
-			ImGui::Text("BLAS Coverage: green = the surface is in the ray-traced scene, magenta = it is not (character, leaves, grass, terrain, skipped object;");
-			ImGui::Text("  terrain is always magenta here: the probe tests the shadow scene, the reflection-only terrain layer is not tested),");
+			ImGui::Text("BLAS Coverage: green = the surface is in the ray-traced scene, magenta = it is not (character, leaves, grass, skipped object;");
+			ImGui::Text("  the ground is green while RT Reflections has its terrain in the scene, though shadow rays do not see that layer),");
 			ImGui::Text("  yellow/orange = the ray-traced scene has a surface up to a few metres IN FRONT of the depth the game wrote here:");
 			ImGui::Text("  something the game does not draw (faded out, switched off), a part that moved since capture, or a surface");
 			ImGui::Text("  missing from the depth buffer (seen through alpha-tested cut-outs). Small yellow seams along edges are harmless.");

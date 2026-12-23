@@ -483,9 +483,9 @@ void RayTracing::DrawReflectionsPage()
 			ImGui::Checkbox("Terrain in RT Scene (reflections only)", &settings.ReflectionsTerrain);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("On (all presets): the ground of the loaded cells goes into the ray-traced scene for the reflection rays only (a separate");
-				ImGui::Text("  layer no shadow or ambient-occlusion ray sees: sun shadows, light shadows and RTAO stay exactly the same).");
-				ImGui::Text("  Takes effect only while RT Reflections is not Off. (53j) It does NOT show in the BLAS Coverage debug view: that view tests the");
-				ImGui::Text("  shadow scene, which has no terrain, so the ground stays magenta there even while it is in the reflection scene.");
+				ImGui::Text("  layer): on screen it casts no ray-traced shadow and no RTAO; inside a reflection it blocks the sun and the lights too.");
+				ImGui::Text("  Takes effect only while RT Reflections is not Off. The BLAS Coverage debug view does see it: the ground is green there");
+				ImGui::Text("  while it is in the reflection scene, magenta while it is not.");
 				ImGui::Text("  Off: reflection rays pass through hills (on water they may show sky where a hill should be); saves its video memory.");
 			}
 			// (48d) Which pixels trace a ray.

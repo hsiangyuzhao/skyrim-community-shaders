@@ -14,11 +14,11 @@
 
 namespace RayTracingTerrain
 {
-	inline constexpr std::uint32_t kSide = 17;                // vertices along a quadrant's edge
+	inline constexpr std::uint32_t kSide = 17;                 // vertices along a quadrant's edge
 	inline constexpr std::uint32_t kVertices = kSide * kSide;  // of a quadrant
-	inline constexpr float kSpacing = 128.0f;                 // units between two of them
-	inline constexpr float kQuadUnits = 2048.0f;              // a quadrant's edge = the cell centre's distance from its origin, in x and y
-	inline constexpr float kTolerance = 0.01f;                // units two descriptions of the same land may differ by (float noise: land heights are multiples of 8)
+	inline constexpr float kSpacing = 128.0f;                  // units between two of them
+	inline constexpr float kQuadUnits = 2048.0f;               // a quadrant's edge = the cell centre's distance from its origin, in x and y
+	inline constexpr float kTolerance = 0.01f;                 // units two descriptions of the same land may differ by (float noise: world land heights are multiples of 8)
 
 	/// The cell's one transform: a point relative to the cell's centre and middle height -> relative to the cell's origin (x, y), world height (z).
 	struct Transform
