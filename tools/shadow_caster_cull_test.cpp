@@ -1,7 +1,7 @@
 // Offline check of src/Utils/ShadowCasterCull.h (which shadow casters are left out of a shadow map).
-//  1. Random counterexamples: for casters the rule leaves out, points of the shadow they can throw (spot, spot mirrored behind the light,
-//     hemisphere and omni maps with their straight-line rasterisation, the mask's filter) are never inside the view. The adversary uses up the
-//     declared margins (view, plane offset, bound), so the test is tight, not merely passed by the slack.
+//  1. Random counterexamples: for casters the rule leaves out, positions whose mask they can change (spot, spot mirrored behind the light,
+//     hemisphere and omni maps with their straight-line rasterisation, the mask's filter) are never inside the view, at any distance from the
+//     light. The adversary uses up the declared margins (view, plane offset, bound), so the test is tight, not merely passed by the slack.
 //  2. The far-cascade rule gives the answer of the 54x code for every input, and its character rule for chains that code could follow.
 //  3. Edge cases, the owner search, the camera comparison.
 // Build (x64 Native Tools prompt, in the repo): cl /std:c++latest /EHsc /O2 /W4 /WX /nologo /I src tools\shadow_caster_cull_test.cpp
@@ -132,17 +132,15 @@ namespace
 			const double world = U(0, 1) < 0.2 ? 100000.0 : 3000.0;
 			const D3 at{ U(-world, world), U(-world, world), U(-3000, 3000) };
 			Light l;
-			const double reach = U(0, 1) < 0.1 ? LogU(8000, 250000) : LogU(150, 8000);
+			const double size = U(0, 1) < 0.1 ? LogU(8000, 250000) : LogU(150, 8000);  // of the scene around the light
 			const D3 axis = RandomUnit();
-			l.position = ToF(at), l.axis = ToF(axis), l.reach = static_cast<float>(reach);
-			l.filterAngle = static_cast<float>(U(0, 1) < 0.3 ? 0.0 : LogU(0.0005, 0.02));
-			l.filterOffset = static_cast<float>(U(0, 1) < 0.5 ? 0.0 : U(0, 8));
-			l.paraboloid = a_kind != Kind::kSpot, l.bothHalves = a_kind == Kind::kOmni;
 			const double cone = U(0, 1) < 0.2 ? LogU(1.5, 8) : U(0.1, 1.5);  // spot: tangent of the half-angle its mask ends at
-			l.coneTangent = static_cast<float>(cone);
+			const float map = static_cast<float>(512 << static_cast<int>(U(0, 4))), poisson = static_cast<float>(U(0, 1) < 0.3 ? 0.0 : U(0, 8)), tangent = static_cast<float>(cone);
+			l = a_kind == Kind::kSpot ? SpotLight(ToF(at), ToF(axis), -tangent, tangent, tangent * 0.8f, -tangent * 0.8f, 1.0f, map, poisson) :
+			                            ParaboloidLight(ToF(at), ToF(axis), a_kind == Kind::kOmni, map, poisson);
 			const double coneCos = 1.0 / std::sqrt(1.0 + cone * cone);
 			// The eye anywhere around the light, sometimes on top of it or looking from inside the shadows.
-			const Camera cam = RandomCamera(at + RandomUnit() * (U(0, 1) < 0.1 ? LogU(1, 60) : U(0, 1) < 0.7 ? U(0, 1.2) * std::min(reach, 9000.0) : LogU(50, 20000)));
+			const Camera cam = RandomCamera(at + RandomUnit() * (U(0, 1) < 0.1 ? LogU(1, 60) : U(0, 1) < 0.7 ? U(0, 1.2) * std::min(size, 9000.0) : LogU(50, 20000)));
 			const Context ctx = ShadowVolume(cam, l);
 			if (ctx.rule != Rule::kShadowVolume) {
 				Check(false, "a valid camera and light give no rule");
@@ -154,7 +152,7 @@ namespace
 				++o_t.casters;
 				const double radius = LogU(1, 1500);
 				// Often just past the edge of the ball round the light, or grazing it.
-				const double dist = U(0, 1) < 0.3 ? radius * U(1.0, 1.6) + 2 : U(0, 1.05) * std::min(reach, 9000.0);
+				const double dist = U(0, 1) < 0.3 ? radius * U(1.0, 1.6) + 2 : U(0, 1.05) * std::min(size, 9000.0);
 				const Vec3 center = ToF(at + (a_kind == Kind::kSpot && U(0, 1) < 0.9 ? Turn(axis, 1.3 * std::atan(cone)) : RandomUnit()) * dist);
 				const float fr = static_cast<float>(radius);
 				if (!ShadowMissesView(ctx, center, fr))
@@ -184,7 +182,7 @@ namespace
 								continue;
 						}
 						if (DotD(dir, axis) * (behind ? -1.0 : 1.0) < coneCos)
-							continue;  // the mask is 0 there (and nothing behind the light is drawn into its map)
+							continue;  // the mask is 0 there with and without the caster (and nothing behind the light is drawn into its map)
 					} else {
 						// A triangle of the caster, drawn with straight edges between its projected corners.
 						const double s = a_kind == Kind::kOmni && U(0, 1) < 0.5 ? -1.0 : 1.0;
@@ -210,16 +208,15 @@ namespace
 						const D3 a{ s * 2 * pu / (1 + t), s * 2 * pw / (1 + t), s * (1 - t) / (1 + t) };
 						dir = Turn(right * a.x + up * a.y + axis * a.z, l.filterAngle * 0.999);
 					}
-					if (depth > reach)
-						continue;
-					const double range = U(0, 1) < 0.3 ? (U(0, 1) < 0.5 ? depth : reach) : U(depth, reach);
+					// Any distance: a pixel can be a wall far beyond the light's radius, or the sky at the far plane.
+					const double range = U(0, 1) < 0.15 ? depth : U(0, 1) < 0.3 ? depth + LogU(1, 1e6) : U(depth, 4 * size);
 					D3 p = ToD(l.position) + dir * range;
 					p = p + RandomUnit() * (l.filterOffset * 0.999);
 					++o_t.points;
 					o_t.mirrored += behind;
 					if (InGrownView(cam, p, !behind || ctx.mirrored) && ++o_t.bad <= 3)
-						std::printf("  %s: caster r %.2f at %.1f from the light, reach %.0f, receiver at %.1f%s is in the view\n", kNames[static_cast<int>(a_kind)], radius,
-							Len(c), reach, range, behind ? " (mirrored)" : "");
+						std::printf("  %s: caster r %.2f at %.1f from the light, scene %.0f, receiver at %.1f%s is in the view\n", kNames[static_cast<int>(a_kind)], radius,
+							Len(c), size, range, behind ? " (mirrored)" : "");
 				}
 			}
 		}
@@ -321,14 +318,20 @@ namespace
 	void Edges()
 	{
 		const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
-		Light l;
-		l.axis = { 1, 0, 0 }, l.reach = 3000, l.coneTangent = 1.0f;
+		Light l = SpotLight({ 0, 0, 0 }, { 1, 0, 0 }, -1, 1, 1, -1, 1.0f, 4096, 4);
 		const Camera view = Plain();
 		const auto culls = [&](const Camera& a_c, const Light& a_l, Vec3 a_p, float a_r) { return CastsNothingVisible(ShadowVolume(a_c, a_l), a_p, a_r); };
 		// A spot light shines along +x from the origin: casters outside its 45-degree cone are culled wherever the view is.
-		l.position = { 0, 0, 0 };
 		Check(culls(view, l, { 300, 700, 0 }, 40), "a caster outside the spot light's cone is culled");
 		Check(!culls(view, l, { 300, 340, 0 }, 40), "a caster across the rim of the cone is drawn");
+		// The pixel behind a pane can lie far outside the light's radius.
+		{
+			const Light lamp = ParaboloidLight({ -2000, 1000, 0 }, { 0, 0, -1 }, true, 4096, 4);
+			Check(!culls(view, lamp, { -2100, 1173.2f, 0 }, 5), "a caster whose shadow enters the view only 3500 units from the light is drawn");
+			Light beam = SpotLight({ -2000, 1000, 0 }, { -0.5f, 0.8660254f, 0 }, -1, 1, 1, -1, 1.0f, 4096, 4);
+			Check(!culls(view, beam, { -2100, 1173.2f, 0 }, 5), "the same for a spot light");
+			Check(!culls(view, lamp, { -2000.0f - 100.0f * 1.02f, 1000.0f + 100.0f, 0 }, 5), "a shadow that runs along the edge of the view for ever is drawn");
+		}
 		// A nearly half-space spot light behind and to the right of the eye, aimed at the middle of the view.
 		l.coneTangent = 50.0f, l.axis = { -0.70710678f, 0.70710678f, 0 };
 		l.position = { 500, -500, 0 };
@@ -365,13 +368,22 @@ namespace
 			Light b = l;
 			b.position.y = bad;
 			Check(ShadowVolume(view, b).rule == Rule::kOff, "light position");
-			b = l, b.reach = bad;
-			Check(ShadowVolume(view, b).rule == Rule::kOff, "light reach");
+			Check(!SpotLight(l.position, l.axis, -1, 1, 1, -1, bad, 4096, 4).usable, "falloff");
+			Check(!SpotLight(l.position, l.axis, -1, 1, bad, -1, 1, 4096, 4).usable, "spot view");
+			Check(ShadowVolume(view, SpotLight(l.position, l.axis, -1, 1, 1, -1, 1, 4096, bad)).rule == Rule::kOff, "filter radius");
+			Check(ShadowVolume(view, ParaboloidLight(l.position, l.axis, true, 4096, bad)).rule == Rule::kOff, "omni filter radius");
 			b = l, b.coneTangent = bad;
 			Check(ShadowVolume(view, b).rule == Rule::kOff, "light cone");
 			b = l, b.filterAngle = bad;
 			Check(ShadowVolume(view, b).rule == Rule::kOff, "filter");
 		}
+		for (const float bad : { 0.0f, -1.0f })
+			Check(!SpotLight(l.position, l.axis, -1, 1, 1, -1, bad, 4096, 4).usable, "a spot light whose mask does not fade to 0 is not tested");
+		Check(!SpotLight(l.position, l.axis, -1, 1, 1, -1, 1, 0, 4).usable && !ParaboloidLight(l.position, l.axis, false, 0, 4).usable, "no shadow map");
+		// The filter: 6 texels of 4096 at the default radius of 4.
+		Check(std::abs(SpotLight(l.position, l.axis, -0.5f, 0.5f, 0.5f, -0.5f, 1, 4096, 4).filterAngle - 6.0f / 4096) < 1e-7f, "spot filter");
+		Check(std::abs(ParaboloidLight(l.position, l.axis, false, 4096, 4).filterAngle - 24.0f / 4096) < 1e-7f, "hemisphere filter");
+		Check(std::abs(ParaboloidLight(l.position, l.axis, true, 4096, 4).filterAngle - 48.0f / 4096) < 1e-7f, "omni filter");
 		Check(ShadowVolume(Camera{}, l).rule == Rule::kOff, "an empty camera");
 		Check(ShadowVolume(view, Light{}).rule == Rule::kOff, "an empty light");
 		Check(!CastsNothingVisible(Context{}, { 1e6f, 0, 0 }, 1.0f), "no rule culls nothing");
@@ -414,19 +426,19 @@ namespace
 		std::vector<float> radii(4096);
 		for (size_t i = 0; i < centers.size(); ++i)
 			centers[i] = ToF(RandomUnit() * U(50, 4000)), radii[i] = static_cast<float>(LogU(2, 300));
-		// An owner chain of 24 nodes spread over memory, as a held weapon's.
-		std::vector<Node> pool(1 << 16);
-		std::vector<const Node*> starts(4096);
-		for (auto& s : starts) {
-			Node* n = &pool[g_rng() % pool.size()];
-			s = n;
-			for (int i = 0; i < 23; ++i) {
-				Node* p = &pool[g_rng() % pool.size()];
-				if (p->parent || p <= n)
-					break;
-				n->parent = p, n = p;
-			}
-			n->reference = 1;
+		// Owner chains of 24 nodes, no two next to each other in memory (a held weapon's; a static has about 8).
+		constexpr size_t kChain = 24;
+		std::vector<Node> pool(centers.size() * kChain);
+		std::vector<Node*> order(pool.size());
+		for (size_t i = 0; i < pool.size(); ++i)
+			order[i] = &pool[i];
+		std::shuffle(order.begin(), order.end(), g_rng);
+		std::vector<const Node*> starts(centers.size());
+		for (size_t i = 0; i < starts.size(); ++i) {
+			starts[i] = order[i * kChain];
+			for (size_t k = 0; k + 1 < kChain; ++k)
+				order[i * kChain + k]->parent = order[i * kChain + k + 1];
+			order[i * kChain + kChain - 1]->reference = 1;
 		}
 		const auto run = [&](const char* a_name, auto&& a_fn) {
 			double best = 1e9;
@@ -441,15 +453,15 @@ namespace
 			std::printf("bench %-52s %.1f ns per caster (%.0f%% culled)\n", a_name, best, 100.0 * static_cast<double>(sum) / (60.0 * 8 * static_cast<double>(centers.size())));
 		};
 		for (const bool omni : { false, true }) {
-			Light l;
-			l.position = { 100, -300, 200 }, l.axis = { 0.6f, 0.0f, -0.8f }, l.reach = 4000, l.filterAngle = 0.003f, l.coneTangent = 6.0f;
-			l.paraboloid = l.bothHalves = omni;
+			const Vec3 at{ 100, -300, 200 }, axis{ 0.6f, 0.0f, -0.8f };
+			const Light l = omni ? ParaboloidLight(at, axis, true, 4096, 4) : SpotLight(at, axis, -6, 6, 6, -6, 1, 4096, 4);
 			const Context ctx = ShadowVolume(Plain(), l);
 			run(omni ? "omni light, geometry only" : "spot light, geometry only", [&](size_t i) { return Judge(ctx, centers[i], radii[i], [] { return Keep::kNone; }) == Verdict::kCull; });
 			run(omni ? "omni light, with the owner search" : "spot light, with the owner search", [&](size_t i) {
 				return Judge(ctx, centers[i], radii[i], [&] { return OwnerOf(starts[i]) == Owner::kOther ? Keep::kNone : Keep::kCharacter; }) == Verdict::kCull;
 			});
 		}
+		run("owner search alone, 24 parents spread over 1.5 MB", [&](size_t i) { return OwnerOf(starts[i]) == Owner::kOther; });
 		const Context sun = SmallFar({ 0, 0, 0 }, 0.03f);
 		run("far cascade, geometry only", [&](size_t i) { return Judge(sun, centers[i], radii[i], [] { return Keep::kNone; }) == Verdict::kCull; });
 	}

@@ -157,27 +157,27 @@ namespace Batch39Engine
 			const auto* geometry = a_pass->geometry;
 			if (geometry->GetGeometryRuntimeData().skinInstance)
 				return Keep::kCharacter;
-			bool billboard = false;
-			if (g_cullRule.rule == Rule::kShadowVolume) {
-				// Only plain triangle shapes whose vertices stay where the bound was made; wind-animated trees move theirs in the shader.
-				using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-				const auto* property = a_pass->shaderProperty;
-				if (geometry->GetType() != RE::BSGeometry::Type::kTriShape || !property ||
-					property->flags.any(Flag::kSkinned, Flag::kTreeAnim, Flag::kBillboard, Flag::kLODLandscape, Flag::kLODObjects, Flag::kHDLODObjects))
+			// The far sun cascades: what has no reference anywhere counts as nobody's.
+			if (g_cullRule.rule == Rule::kSmallFar)
+				return OwnerOf(geometry) == Owner::kCharacter ? Keep::kCharacter : Keep::kNone;
+			// Only plain triangle shapes whose vertices stay where the bound was made; wind-animated trees move theirs in the shader.
+			using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+			const auto* property = a_pass->shaderProperty;
+			if (geometry->GetType() != RE::BSGeometry::Type::kTriShape || !property ||
+				property->flags.any(Flag::kSkinned, Flag::kTreeAnim, Flag::kBillboard, Flag::kLODLandscape, Flag::kLODObjects, Flag::kHDLODObjects))
+				return Keep::kUncertain;
+			if (g_ownMapOnly) {
+				auto* shadowState = globals::game::shadowState;
+				if (!shadowState)
 					return Keep::kUncertain;
-				if (g_ownMapOnly) {
-					auto* shadowState = globals::game::shadowState;
-					if (!shadowState)
-						return Keep::kUncertain;
-					GET_INSTANCE_MEMBER(depthStencilSlice, shadowState)
-					if (static_cast<uint32_t>(depthStencilSlice) != g_ownMapOnly->shadowmapIndex)
-						return Keep::kUncertain;
-				}
+				GET_INSTANCE_MEMBER(depthStencilSlice, shadowState)
+				if (static_cast<uint32_t>(depthStencilSlice) != g_ownMapOnly->shadowmapIndex)
+					return Keep::kUncertain;
 			}
-			const auto owner = OwnerOf(geometry, &billboard);
-			if (owner != Owner::kOther)
+			bool billboard = false;
+			if (OwnerOf(geometry, &billboard) != Owner::kOther)
 				return Keep::kCharacter;  // an actor's, or no telling whose
-			return billboard && g_cullRule.rule == Rule::kShadowVolume ? Keep::kUncertain : Keep::kNone;
+			return billboard ? Keep::kUncertain : Keep::kNone;
 		}
 
 		/// True: this pass is left out of the shadow map being drawn. The one decision, for the sun's far cascades and for lights.
@@ -208,55 +208,35 @@ namespace Batch39Engine
 				f.fRight, f.fTop, f.fBottom };
 		}
 
-		/// The shadow camera(s), reach and filter of a light about to draw its shadow maps. False: not usable, everything is drawn.
-		bool ReadLight(RE::BSShadowLight& a_light, bool a_paraboloid, ShadowCasterCull::Light& o_light)
+		/// Reads what the rule needs of a light about to draw its shadow maps. Not usable: everything is drawn.
+		ShadowCasterCull::Light ReadLight(RE::BSShadowLight& a_light, bool a_paraboloid)
 		{
-			static RE::Setting* const poissonSetting = RE::GetINISetting("fPoissonRadiusScale:Display");
+			static RE::Setting* const poisson = RE::GetINISetting("fPoissonRadiusScale:Display");
 			const auto& descriptors = a_light.GetRuntimeData().shadowmapDescriptors;
 			const uint32_t maps = a_light.shadowMapCount;
-			if (!a_light.light || !poissonSetting || maps < 1 || maps > (a_paraboloid ? 2u : 1u) || descriptors.size() < maps || !descriptors[0].camera)
-				return false;
-			const RE::NiCamera& camera = *descriptors[0].camera;
-			const auto& frustum = camera.GetRuntimeData2().viewFrustum;
-			o_light.position = ToVec3(camera.world.translate);
-			o_light.axis = ToVec3(camera.world.rotate.GetVectorX());
-			o_light.paraboloid = a_paraboloid;
-			o_light.bothHalves = maps == 2;
-			if (maps == 2) {
-				// The second half is drawn from the same place along the same axis (the vertex shader turns it round).
-				if (!descriptors[1].camera || !(descriptors[1].camera->world.translate.GetDistance(camera.world.translate) < 0.01f) ||
-					!(descriptors[1].camera->world.rotate.GetVectorX().GetDistance(camera.world.rotate.GetVectorX()) < 0.001f))
-					return false;
-			}
-			// Inverse-square lights set their radius after the shadow maps are drawn, so it can grow by a frame's flicker: a quarter more.
-			const auto& radius = a_light.light->GetLightRuntimeData().radius;
-			o_light.reach = std::max({ radius.x, radius.y, radius.z, frustum.fFar }) * 1.25f;
-
-			// The mask's filter (Utility.hlsl): a disc of fPoissonRadiusScale texels, plus 2 for the comparison's four texels and the rasteriser's
-			// texel centres. In the omni variant it is instead a box of fPoissonRadiusScale x 2048 / size units round the receiver.
-			int32_t port[4];  // left, right, top, bottom
-			static_assert(sizeof(port) == sizeof(descriptors[0].port));
-			std::memcpy(port, &descriptors[0].port, sizeof(port));
-			const int32_t width = std::abs(port[1] - port[0]), height = std::abs(port[2] - port[3]);
-			const float poisson = poissonSetting->data.f;
-			if (width < 64 || height < 64 || !(poisson >= 0.0f && poisson <= 64.0f))
-				return false;
-			// Angle per texel: tangents for a spot light; 2 radians per unit of a paraboloid map, which is 2 units across.
-			const float texel = a_paraboloid ? 4.0f / static_cast<float>(std::min(width, height)) :
-			                                   std::max((frustum.fRight - frustum.fLeft) / static_cast<float>(width), (frustum.fTop - frustum.fBottom) / static_cast<float>(height));
+			// Every light's maps are slices of this one array; its size is what the mask's filter radius was divided by.
+			auto* texture = globals::game::renderer ? globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS].texture : nullptr;
+			if (!poisson || !texture || maps < 1 || maps > (a_paraboloid ? 2u : 1u) || descriptors.size() < maps || !descriptors[0].camera)
+				return {};
+			D3D11_TEXTURE2D_DESC desc{};
+			reinterpret_cast<ID3D11Texture2D*>(texture)->GetDesc(&desc);
+			const float size = static_cast<float>(std::min(desc.Width, desc.Height));
+			const auto& world = descriptors[0].camera->world;
+			const auto position = ToVec3(world.translate), axis = ToVec3(world.rotate.GetVectorX());
 			if (!a_paraboloid) {
-				// The mask fades with (distance from the map's centre)^falloff and is 0 from the circle on that touches its sides (Utility.hlsl).
+				const auto& f = descriptors[0].camera->GetRuntimeData2().viewFrustum;
 				const float falloff = REL::RelocateMember<float>(&a_light, 0x568, 0x5C8);  // BSShadowFrustumLight::falloff
-				if (!ShadowCasterCull::Finite(falloff) || !(falloff > 0.0f))
-					return false;
-				o_light.coneTangent = std::max({ std::abs(frustum.fLeft), std::abs(frustum.fRight), std::abs(frustum.fTop), std::abs(frustum.fBottom) });
+				return ShadowCasterCull::SpotLight(position, axis, f.fLeft, f.fRight, f.fTop, f.fBottom, falloff, size, poisson->data.f);
 			}
-			o_light.filterAngle = (poisson + 2.0f) * texel;
-			o_light.filterOffset = a_paraboloid ? 1.7321f * poisson * 2048.0f / static_cast<float>(std::max(width, height)) : 0.0f;
-			return true;
+			// An omni light's second half is drawn from the same place along the same axis (the vertex shader turns it round).
+			if (maps == 2 && (!descriptors[1].camera || !(descriptors[1].camera->world.translate.GetDistance(world.translate) < 0.01f) ||
+								 !(descriptors[1].camera->world.rotate.GetVectorX().GetDistance(world.rotate.GetVectorX()) < 0.001f)))
+				return {};
+			return ShadowCasterCull::ParaboloidLight(position, axis, maps == 2, size, poisson->data.f);
 		}
 
-		/// After the depth prepass: is the camera the light rule used this frame the one the prepass drew with?
+		/// After the depth prepass: is the camera the light rule used this frame the one the prepass drew with? If it ever is not, the rule stays
+		/// off for the rest of the session (BeginLightShadow).
 		void CheckCullCamera()
 		{
 			if (!globals::state || g_cullCameraFrame != globals::state->frameCount)
@@ -271,7 +251,13 @@ namespace Batch39Engine
 			const ShadowCasterCull::Camera drawn{ { eye.x, eye.y, eye.z }, { v._31, v._32, v._33 }, { v._21, v._22, v._23 }, { v._11, v._12, v._13 },
 				(-1.0f - p._13) / p._11, (1.0f - p._13) / p._11, (1.0f - p._23) / p._22, (-1.0f - p._23) / p._22 };
 			++g_cullCameraCheck.compared;
-			g_cullCameraCheck.different += ShadowCasterCull::CamerasDiffer(g_cullCamera, drawn);
+			if (ShadowCasterCull::CamerasDiffer(g_cullCamera, drawn)) {
+				g_cullCameraCheck.stopped = true;
+				logger::warn("[Engine] Light shadow culling stopped for this session: its camera ({:.1f} {:.1f} {:.1f}, forward {:.4f} {:.4f} {:.4f}) is not the "
+							 "one the depth prepass drew with ({:.1f} {:.1f} {:.1f}, forward {:.4f} {:.4f} {:.4f}), after {} matching frames",
+					g_cullCamera.eye.x, g_cullCamera.eye.y, g_cullCamera.eye.z, g_cullCamera.forward.x, g_cullCamera.forward.y, g_cullCamera.forward.z, drawn.eye.x,
+					drawn.eye.y, drawn.eye.z, drawn.forward.x, drawn.forward.y, drawn.forward.z, g_cullCameraCheck.compared - 1);
+			}
 		}
 
 		struct BSBatchRenderer_RenderPassImmediately
@@ -589,14 +575,16 @@ namespace Batch39Engine
 		g_testCasters = g_inLightShadow = true;
 		g_ownMapOnly = nullptr;
 		++g_lightCasters.lights;
-		if (!lightCasterCull || !a_light || !globals::state || REL::Module::IsVR())
+		if (!lightCasterCull || g_cullCameraCheck.stopped || !a_light || !globals::state)
+			return;
+		// What the rule relies on (the mask pass, its cleared channels, the light's fields) was read off SkyrimSE.exe 1.5.97 only.
+		if (!REL::Module::IsSE())
 			return;
 		// The root camera object itself: this early in the frame nothing has been uploaded for it yet (UpscalingCamera::GetWorldCamera).
 		const auto* camera = UpscalingCamera::GetWorldCamera().rootCamera;
-		Light light;
-		if (camera && !camera->GetRuntimeData2().viewFrustum.bOrtho && ReadLight(*a_light, a_paraboloid, light)) {
+		if (camera && !camera->GetRuntimeData2().viewFrustum.bOrtho) {
 			const Camera view = ToCullCamera(*camera);
-			g_cullRule = ShadowVolume(view, light);
+			g_cullRule = ShadowVolume(view, ReadLight(*a_light, a_paraboloid));
 			if (g_cullRule.rule != Rule::kOff) {
 				g_cullCamera = view;
 				g_cullCameraFrame = globals::state->frameCount;
@@ -856,7 +844,7 @@ namespace Batch39Engine
 		j["small_caster_cull"] = { { "culled_last_frame", g_smallCulledLast }, { "slope", kSmallCasterSlope } };  // (47p)
 		j["light_caster_cull"] = { { "on", lightCasterCull }, { "lights", g_lightCastersLast.lights }, { "lights_not_tested", g_lightCastersLast.lightsNotTested },
 			{ "drawn", g_lightCastersLast.drawn }, { "culled", g_lightCastersLast.culled }, { "kept_character", g_lightCastersLast.keptCharacter },
-			{ "camera_frames_compared", g_cullCameraCheck.compared }, { "camera_frames_different", g_cullCameraCheck.different } };
+			{ "camera_frames_compared", g_cullCameraCheck.compared }, { "stopped_camera_mismatch", g_cullCameraCheck.stopped } };
 
 		j["engine_ini"] = {
 			{ "fCubeMapRefreshRate:Water_seconds", ReadEngineFloat("fCubeMapRefreshRate:Water", -1.0f) },

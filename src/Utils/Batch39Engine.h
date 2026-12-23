@@ -128,7 +128,7 @@ namespace Batch39Engine
 	bool InDepthPrepass();
 
 	// Shadow casters left out of a shadow map (ShadowCasterCull.h: the rules). GpuPhaseTimeline's hooks bracket the maps; between the brackets
-	// RenderPassImmediately leaves out what CullCaster says. Characters, and what no reference tells the owner of, always cast.
+	// RenderPassImmediately leaves out what CullCaster says. Characters always cast; in lights' maps so does what has no reference to tell its owner by.
 	/// @brief (47p, A) RenderShadowmap bracket: the sun cascade being drawn (its shadowmapIndex, 0 nearest), -1 outside the sun cascades. In
 	/// cascade 1 and beyond a caster is left out when its bound radius < kSmallCasterSlope x its distance to the camera.
 	void SetSunCascade(int a_index);
@@ -136,8 +136,8 @@ namespace Batch39Engine
 	/// Passes left out by that rule during the last completed frame.
 	uint32_t SmallCastersCulledLastFrame();
 
-	/// @brief A spot (a_paraboloid false), hemisphere or omni light draws its shadow maps: a caster whose shadow cannot reach the world camera's
-	/// view is left out, with ray tracing on or off.
+	/// @brief A spot (a_paraboloid false), hemisphere or omni light draws its shadow maps: a caster that changes the light's shadow mask nowhere
+	/// in the world camera's view is left out, with ray tracing on or off.
 	void BeginLightShadow(RE::BSShadowLight* a_light, bool a_paraboloid);
 	void EndLightShadow();
 	/// TEMPORARY A/B switch, not saved: Performance Overlay > Overlay options > Screenshot and frame trace > Diagnostics / A-B switches. Remove it once the user has accepted the culling.
@@ -145,17 +145,19 @@ namespace Batch39Engine
 	struct LightCasterCounts
 	{
 		uint32_t lights = 0;           ///< lights that drew shadow maps
-		uint32_t lightsNotTested = 0;  ///< of those, with the switch on: camera or light data not usable, everything drawn
+		uint32_t lightsNotTested = 0;  ///< of those, with the switch on: camera or light data not usable, everything drawn (0 while the rule is stopped)
 		uint32_t drawn = 0;            ///< passes drawn into their maps
 		uint32_t culled = 0;           ///< passes left out
 		uint32_t keptCharacter = 0;    ///< of drawn: only because they are a character's part or have no reference
 	};
 	/// The last completed frame.
 	const LightCasterCounts& LightCastersLastFrame();
-	/// Session totals: frames whose depth prepass camera was compared with the camera the rule used, and how many differed (expected 0).
+	/// Frames of this session whose depth prepass camera was compared with the camera the rule used. The first one that differs stops the rule for
+	/// the rest of the session (logged, shown in the overlay).
 	struct CullCameraCheck
 	{
-		uint64_t compared = 0, different = 0;
+		uint64_t compared = 0;
+		bool stopped = false;
 	};
 	const CullCameraCheck& CullCameraChecks();
 

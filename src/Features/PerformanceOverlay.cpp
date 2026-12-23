@@ -5242,16 +5242,15 @@ namespace
 	{
 		const auto& c = Batch39Engine::LightCastersLastFrame();
 		const auto& check = Batch39Engine::CullCameraChecks();
-		ImGui::Text("Light shadows: %u drawn / %u left out / %u kept as characters%s", c.drawn, c.culled, c.keptCharacter,
-			Batch39Engine::lightCasterCull ? "" : " (leaving out: off)");
+		ImGui::Text("Light shadow draws: %u made / %u left out / %u made only for characters%s", c.drawn, c.culled, c.keptCharacter,
+			check.stopped ? " (leaving out: stopped)" : Batch39Engine::lightCasterCull ? "" : " (leaving out: off)");
 		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextUnformatted("Objects drawn into the game's shadow maps of its lights, left out because their shadow cannot reach the picture, and drawn\n"
-								   "only because they belong to a character (or nothing tells whose they are).");
+			ImGui::TextUnformatted("Draws into the game's shadow maps of its lights: made, left out because their shadow cannot reach the picture, and made only\n"
+								   "because the object belongs to a character (or nothing tells whose it is). An object can take several draws.");
 		if (c.lightsNotTested > 0)
 			ImGui::Text("  %u of %u lights could not be tested: everything is drawn", c.lightsNotTested, c.lights);
-		if (check.different > 0)
-			ImGui::Text("  Camera mismatch in %llu of %llu frames (expected 0)", static_cast<unsigned long long>(check.different),
-				static_cast<unsigned long long>(check.compared));
+		if (check.stopped)
+			ImGui::Text("  Stopped until the game restarts: the camera used for it was not the one the picture was drawn with (see the log)");
 	}
 }
 

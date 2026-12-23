@@ -1443,8 +1443,8 @@ namespace Util::FrameTrace
 				out << "#   dn_passes = denoiser passes (name=GPU ms/calls); grass_path 0 = engine, 1 = optimized, 2 = waiting for shaders; shadow_cascade_ranges =\n";
 				out << "#   start-end/units per texel. gp_* is the GPU time of the row's own frame; ph_* / opq_* GPU, dn_*, opq_pixels and grass_instances_drawn are the\n";
 				out << "#   newest result on that row, a few frames old. The first rows (timers not delivered yet) and gp_* of the last ones are -1.\n";
-				out << "#   shadow_light_casters_* (54y) = objects of the game's light shadow maps: drawn, culled (their shadow cannot reach the view), kept_character = drawn only\n";
-				out << "#   because they belong to a character or have no reference.\n";
+				out << "#   shadow_light_casters_* (54y) = draws into the game's light shadow maps: made, culled (their shadow cannot reach the view), kept_character = made only\n";
+				out << "#   because the object belongs to a character or has no reference.\n";
 				out << "#   GPU gap / idle of a frame = gpu_elapsed_ms - gpu_work_ms; untracked GPU = gpu_work_ms - gp_total_gpu_ms.\n";
 				out << "# (R6) r6_enter / r6_leave = lights that entered / left the New Rules: Light Selection table, r6_fade_dropped = fading lights dropped for a\n";
 				out << "#   stronger new one, summed since the previous row; r6_cap_lights = valid lights beyond the table and its group records (mean per selection); -1 = not running.\n";
