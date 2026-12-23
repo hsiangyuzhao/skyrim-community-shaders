@@ -83,8 +83,8 @@ LightVisResult LightVisibility_kLvFroxelSun(ReceiverCtx rc, LightSample l)
 #if defined(RL_LV_POINT_WATER)
 // kLvPointWater (E4), form B: a water point's scene ray to one of the pixel's slot lights, an alias of the generated Blocked (kPointSlot),
 // called with its arguments (origin, direction to the jittered emitter point, tMax, scene mask, tMin, footprint, kBeamCull for beam-like
-// sources, out tHit); true = blocked. The character rays that follow stay at the call site. Form A changed TracePointLights{,Debug}'s DXIL in
-// the policy and cover builds (both field orders measured).
+// sources, out tHit); true = blocked. The character rays that follow stay at the call site. Form A changed TracePointLights{,Debug}'s DXIL
+// (both field orders measured).
 #	define LightVisibility_kLvPointWater Blocked
 #endif
 
@@ -120,23 +120,23 @@ LightVisResult LightVisibility_kLvHairSun(ReceiverCtx rc, LightSample l)
 #endif
 
 #if defined(RL_LV_POINT_REMAINDER)
-// kLvPointRemainder (E3), form B: the remainder's ratio ray to the CDF-picked light, an alias of SlotRay (kPointSlot's scene ray, its character
+// kLvPointRemainder (E3), form B: the remainder's ratio ray to the CDF-picked light, an alias of SlotRaySeg (kPointSlot's scene ray, its character
 // rays and body rules), called with its arguments; true = blocked (o_shadow its amount, o_tHit, o_len, o_skip). Form A (a function taking a
-// ReceiverCtx with the receiver's P / N / distance and passing SlotRay's per-pixel state through) changed TracePointLights{,Alpha} in all three
-// builds (measured).
-#	define LightVisibility_kLvPointRemainder SlotRay
+// ReceiverCtx with the receiver's P / N / distance and passing its per-pixel state through) changed TracePointLights{,Alpha}
+// (measured).
+#	define LightVisibility_kLvPointRemainder SlotRaySeg
 #endif
 
 #if defined(RL_LV_POINT_SLOT)
-// kLvPointSlot (E2), form B: a Selector slot's ray (the main ray and the edge rays), an alias of SlotRay (kPointSlot's scene ray, its character
+// kLvPointSlot (E2), form B: a Selector slot's ray (the main ray and the edge rays), an alias of SlotRaySeg (kPointSlot's scene ray, its character
 // rays and body rules), called with its arguments; true = blocked. Form A as kLvPointRemainder's changed TracePointLights{,Alpha} (measured).
-#	define LightVisibility_kLvPointSlot SlotRay
+#	define LightVisibility_kLvPointSlot SlotRaySeg
 #endif
 
 #if defined(RL_LV_SUN_PREPASS)
 // kLvSunPrepass (E1), form B: one of a prepass pixel's sun rays (base, adaptive and fill rays), an alias of SunRayBlocked (kSunPrepass_Any /
 // _Closest and the character rays kSunChar_*), called with its arguments (origin, the jittered direction, footprint, character mask, closest,
 // inout output flags, out tHit); true = blocked. Form A (a function with a ReceiverCtx / LightSample, closest and the flags passed through)
-// changed TraceShadows{,CharAlpha} in the game and policy builds (measured).
+// changed TraceShadows{,CharAlpha} (measured).
 #	define LightVisibility_kLvSunPrepass SunRayBlocked
 #endif

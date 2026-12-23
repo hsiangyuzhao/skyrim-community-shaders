@@ -47,26 +47,15 @@
 #define RL_P_EPILOGUE 5
 #define RL_P_AFTER_TRACE_PLAIN 6
 #define RL_P_EPILOGUE_PLAIN 7
-#define RL_F_CHARACTER_ANY_HIT 0
-#define RL_F_CHARACTER_NEAREST_HIT 1
-#define RL_F_CHARACTER_SKIP_OWN 2
-#define RL_F_OWN_BODY_SMOOTH 3
-#define RL_F_VIS_NEAR_OTHERS 4
-#define RL_F_BLOCKED_EXCEPT 6
-#define RL_F_BLOCKED_BODY 7
 #define RL_F_HAIR_CHAR_BLOCKED 8
 #define RL_F_EXT_CHAR_BLOCKED 9
 #define RL_F_AO_CHARACTER_VISIBILITY_SELF 10
 #define RL_F_AO_CHARACTER_CLOSEST_SELF 11
-#define RL_F_BODY_PROBE 12
-#define RL_F_VIS_CARD_AT_PIXEL 13
 #define RL_F_AO_PROBE_CHARACTER 14
 #define RL_F_HAIR_PROBE 15
-#define RL_F_SURFACE_KEY 16
 #define RL_F_CHARACTER_CLOSEST_HIT 17
 // (R1 / R2) 18 - 20 are coverage counters of other queries (TraceAOCS, TraceReflectCS).
 #define RL_F_CHARACTER_TABLE 21
-#define RL_F_RECEIVER 22
 #define RL_F_FLAT_RECEIVER 23
 #define RL_F_SURFACE 24  // (U1-2) SurfaceHitProbe (Visibility.hlsli): the receiving surface's one probe
 
@@ -159,22 +148,15 @@
 #define kChar_NOALPHA kChar_TEMPLATE
 #define kChar_LOOP 2
 
-// ---- (S1.3 C3) The sun's character rays (filter form): kSunChar_Any (CharacterAnyHit: any hit; without RT_ALPHA cut-outs solid),
-// kSunChar_Nearest (CharacterNearestHit: closest hit; without RT_ALPHA solid, drained), kSunChar_Closest (CharacterClosestHit, the coverage
+// ---- (S1.3 C3) The sun's character ray (filter form): kSunChar_Closest (CharacterClosestHit, the coverage
 // view: closest, cut-outs solid, drained). ----
-#define kSunChar_Any_TEMPLATE (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)
-#define kSunChar_Any_NOALPHA (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
-#define kSunChar_Any_LOOP 1
-#define kSunChar_Nearest_TEMPLATE (RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)
-#define kSunChar_Nearest_NOALPHA (RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
-#define kSunChar_Nearest_LOOP 1
 #define kSunChar_Closest_TEMPLATE (RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
 #define kSunChar_Closest_NOALPHA (RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
 #define kSunChar_Closest_LOOP 0
 
 // ---- (S1.3 C4) Probe rows (decision 2: the same core, their own entries). kSunSurfaceProbe (TraceShadowsCS SurfaceProbe: any hit, cut-outs
 // solid) and kPointSurfaceProbe (TracePointLightsCS SurfaceProbe: any hit, cut-outs solid with RT_ALPHA, culled without); one Proceed each.
-// The character probes (BodyProbe, VisCardAtPixel, ProbeCharacter, HairProbe, SurfaceKey) are kChar with their filters. ----
+// The character probes (HairProbe, SurfaceHitProbe, ProbeCharacter) are kChar with their filters. ----
 #define kSunSurfaceProbe_TEMPLATE (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
 #define kSunSurfaceProbe_NOALPHA kSunSurfaceProbe_TEMPLATE
 #define kSunSurfaceProbe_LOOP 0

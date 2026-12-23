@@ -502,7 +502,6 @@ uint2 SwizzledGroup(uint2 a_group)
 			const float rayLength = C.Params.z;
 			const float footprint = dist * 2.0 * C.RenderSize.w;  // about a pixel's size there (alpha mip choice)
 			const bool firstPerson = (flags & kFlagFirstPerson) != 0u;
-			g_roFix = kRoFixSheet | kRoFixTrust;  // RayOrigin.hlsli
 #	if defined(RT_ALPHA)
 			g_aoSheerStrength = float(flags >> kSheerStrengthShift) * (1.0 / 255.0);
 #	endif

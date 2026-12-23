@@ -183,9 +183,6 @@ static const uint kFlagCoverage = 512u;
 // away from a light the smooth shading normal is still lit by, rank that light (47w: the 1-pixel depth normal, N.L > 0).
 static const uint kFlagCurvedRanking = 1024u;
 static const float kRankWrap = 0.4;
-// (47x) Close-Contact Shadows on Characters: the character ray's TMin is kRoOldCloseContactTMin instead of Bias.z (6), rising back to Bias.z
-// where the light grazes the ranking normal (N.L 0.3 -> 0: the terminator, where facets of the body itself would shadow it).
-static const uint kFlagCloseContact = 2048u;
 #if defined(PL_NEARSKIP)
 // (50i) Capture-only variant (Point Lights > Diagnostics > Capture Shadow Pipeline Frames; the normal variants are compiled without it): per
 // pixel and slot, was this frame's ray lit only because the character ray ignored a character hit nearer than its TMin (charTMin)? The
@@ -217,35 +214,15 @@ static const uint kFlagBeamSmooth = 65536u;
 // the pixel traced the light last frame (no flipping at the threshold). Off: exactly 48b (the ranking stops at K).
 static const uint kFlagExtra = 131072u;
 static const float kExtraShare = 0.07;
-// (48k) Point Lights: Noise Fix, the trace's two parts (off: exactly 48j).
+// (48k) Point Lights: Noise Fix, the trace's part (off: exactly 48j).
 // kFlagNoiseDecorrelate "Decorrelated Sampling": every slot's disc sample comes from BeamSample (the 48a beam pattern: static per pixel, stepped
 // along R2 per frame), not from IGN(p, frame), the same IGN that rotated the denoiser's taps (the filter's tap set was a fixed function of the
 // pixel's own sample: a regular dotted lattice survived the denoiser). The water rays keep n0 / n1.
-// kFlagNoiseDarkSide "Consistent Dark Side": a ray toward a point light whose direction the pixel's ranking normal (NRank: the smoothed one with
-// Trace Lights on Curved Surfaces Reliably, else the depth normal) faces away from counts as blocked at once, but only on a traced caster (the
-// surface probe: kFlagRtSurface's result, else one probe ray per such pixel): a closed traced object facing away from the light is in its own
-// shadow; before, the ray from P + N x bias sometimes slipped past the grazing facets (lit specks, a saw-tooth along the terminator). Surfaces
-// the rays do not see (grass, culled leaves) keep their rays: no wrongly darkened backlit cut-outs. Not for beam-like sources (Beam Smooth).
 static const uint kFlagNoiseDecorrelate = 262144u;
-static const uint kFlagNoiseDarkSide = 524288u;
-// (49m) "Dark Side Test: Tolerant" (with kFlagNoiseDarkSide; Point Lights > Advanced): the 48k test above decided per depth facet (NRank:
-// 1- and 2-pixel fits) at N.L = 0 exactly, so on a faceted body lit at a grazing angle (a torch beside a character) every facet tilted a few
-// degrees away became a hard 0 next to lit facets: a mosaic of dark islands on skin and cloth while the smooth shading normal is still lit.
-// Tolerant: the normal is the mean of the 1-, 2-, 4- and 8-pixel fits (those within 60 degrees of the 1-pixel one), and a sample counts as
-// blocked without a ray only below N.L = -margin, margin = kDarkMarginBase + kDarkMarginSpread x the largest angle (radians) between those
-// fits (a faceted / curved spot gets more slack), at most kDarkMarginMax. True back faces (well past the terminator) stay in their own
-// shadow as in 48k; in the band between, rays are traced (the character ray skips its first 6 units there).
-static const uint kFlagDarkTolerant = 1048576u;
+// (49m) A body pixel's margin: kDarkMarginBase + kDarkMarginSpread x the largest angle (radians) between its depth-normal fits, at most kDarkMarginMax.
 static const float kDarkMarginBase = 0.12;
 static const float kDarkMarginSpread = 1.0;
 static const float kDarkMarginMax = 0.35;
-// (49m) "Grazing-Angle Offset": where a light grazes the surface the ray start moves out further: the scene ray's normal offset x (1 + the
-// grazing share, saturate(1 - N.L / kGrazeStart): up to 2x at N.L <= 0), and with Close-Contact Shadows the character ray's TMin is
-// kRoOldCloseContactTMin / N.L (clamped to [kRoOldCloseContactTMin, Bias.z]) instead of the 47x linear ramp: a mismatch d between the raster and the traced
-// surface along the normal is crossed after d / N.L along the ray (47x: 2 units down to N.L = 0.3, so a 1-unit mismatch shadowed a body lit at
-// N.L 0.3 - 0.5). Off: exactly 49j.
-static const uint kFlagGrazeOffset = 2097152u;
-static const float kGrazeStart = 0.5;
 // (50b) 4194304u was (49m) "Smooth Shadow Edges (extra rays)" (3 more rays from sub-pixel positions at sharp edges): deleted; (53r) kFlagBodyBeam.
 // (49m) "Soft Hand-Off for Weak Lights": a light traced only just above its cut (the share cut / absolute minimum / sun gate, or the 7 % of an
 // extra rank) has its shadow faded in: full only from kSoftCutRange x that cut up; at the cut it is lit, as on the untraced side next to it.
@@ -388,7 +365,6 @@ static const uint kBody2ShadeOffset = 32768u;
 // (Visibility.hlsli g_visHairDensity / g_visClothCov; RayTracing.cpp kPointParamHairDensity / kPointParamClothCov). Both off = a16af90db.
 static const uint kParamHairDensity = 8u;
 static const uint kParamClothCov = 16u;
-static bool g_clothOnSmooth = false;  // (53al) this sample's smooth-start ray tests the own clothing cut-outs (BlockedBody leaves them to it)
 // (53ao) Other Actors: No Character TMin (Params.w bit 13 = 8192): g_tminKey = the receiving character at this pixel (its key: only its own
 // instances keep the character ray's TMin; 0: a world surface, none keeps it; kTMinAll: unknown -- every character keeps it, as before). Set once
 // per pixel in main from the receiver probe; SlotRay then tests the skipped near range against the others (Visibility.hlsli VisNearOthers).
@@ -407,14 +383,11 @@ uint PLFrame()
 {
 	return uint(C.Params.y) & 1023u;
 }
-static const uint kTMinAll = 0xFFFFFFFFu;
-static uint g_tminKey = 0xFFFFFFFFu;
 static const float kClothBoundsMargin = 8.0;  // (item 4) the character spheres grown by this much for the probe test
 static const uint kAyBodyWord = 10u;   // (53ay) RayCounter words: [10] body receivers, [11] of which found by this frame's probe alone
 static const uint kAzHairBudgetWord = 12u;  // (53az) RayCounter words: [12] hair-pass rays past the cut-out budget (TraceHairCS),
 static const uint kAzBudgetWord = 13u;      //   [13] point samples past it, [14] unreadable cut-out records met (point + hair pass)
 static const uint kAzUnreadWord = 14u;
-static const uint kAyAddedWord = 11u;
 static const uint kTracedPixelWord = 3u;     // (48c) RayCounter words: [3] pixels with a traced light ((50f) every trace),
 static const uint kExtraPixelWord = 4u;      //   [4] of which with at least one extra rank traced,
 static const uint kExtraWideWantWord = 5u;   //   [5] pixels where an extra rank 4 - 5 passed its cut (traced, or not for want of PLWide)
@@ -544,26 +517,15 @@ SamplerState AlphaSampler : register(s0);
 static bool g_rlR7Limit = false;  // (R7) no cut-outs tested in this variant
 #endif
 
-#if defined(RT_NEW_RULES) || defined(PL_DEBUG)
 // (fix54m F4) "New Rules: Ray Start: Smooth Start on World Surfaces" (RayOrigin.hlsli RoSmoothStart): the world surface records and this frame's
 // per-instance index (WorldSurfaceLayout.h; Backend kDynWorldSurf / kDynWorldSurfIndex, null views read 0: no record).
 ByteAddressBuffer WorldSurf : register(t15);
 ByteAddressBuffer WorldSurfIndex : register(t16);
-#	define RO_WORLD_SURF
-#endif
+#define RO_WORLD_SURF
 // (53ac) The shared character / surface visibility rules (receiver probe, smooth start, own-body verdict).
-#if defined(RT_NEW_RULES) || defined(PL_DEBUG)
-#	define VIS_SKIN_MAP  // (54p item 5) Skin Facing From the Normal Map (Visibility.hlsli): the new-rules and debug variants only
-#endif
 #define VIS_REF_NORMAL_REGISTER u10  // (U3-3) Visibility.hlsli ReferenceNormalStore: this table's view (Backend kDynPointRefNormal; null unless the point trace writes it)
 #define VIS_SURF_ID_REGISTER u11     // (F2-D) Visibility.hlsli SurfaceIdentityStore: this table's view (Backend kDynPointSurfId; null unless the point trace writes it)
 #include "Visibility.hlsli"
-#if defined(RT_NEW_RULES) || defined(PL_DEBUG)
-// (54n D1) "Soft Terminator on Characters (Chiang 2019)": the shading normal (Backend kDynAONormal, point table offset 8: RTAO's
-// normal prep, packed; a null view reads 0: none). Read once per pixel in main into g_shadeN.
-Texture2D<float> ShadeNormal : register(t17);
-#endif
-static float3 g_shadeN = float3(0.0, 0.0, 0.0);  // (54n D1) this pixel's shading normal (0 = none / not read)
 
 float3 PositionAt(int2 p, float depth)
 {
@@ -749,46 +711,6 @@ float ExitDistance(float3 origin, float3 dir)
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 #include "RayLibTrace.inl"
 
-// (46e) The character ray of a light a character carries (an NPC's torch): that character's instances (their
-// InstanceContributionToHitGroupIndex = its key, Backend) are not tested. Every candidate comes back (forced
-// non-opaque); the opaque instances (ID 0) block as usual, the alpha-tested ones are tested against their cut-out
-// (RT_ALPHA) or ignored (without it they are culled in Blocked() too).
-// (46q) Carrier Casts Shadows from Its Own Light (always, 47n): the carrier's own instances do block, but only where the ray
-// meets them before ownerTMax (farther than the carrier clearance from the light): the hand and arm holding the torch do not.
-// (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_BLOCKED_EXCEPT (its rule logic in RayLibFilters.inl).
-#define RL_ROW kChar
-#define RL_FILTER RL_F_BLOCKED_EXCEPT
-#define RL_SIGNATURE bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin, float footprint, uint owner, float ownerTMax, out float tHit)
-#define RL_ORIGIN origin
-#define RL_DIR dir
-#define RL_TMIN tMin
-#define RL_TMAX tMax
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK mask
-#include "RayLibTrace.inl"
-
-// (53r) No Patches on Bodies: the character ray of a body pixel. As BlockedExcept (owner: a carried light's carrier, 0 = none, its rule
-// first), and the receiving character's own instances (key receiver) never block: o_selfT = their nearest blocking hit (-1 = none), which
-// the caller weighs by the sample's facing. Other actors block as usual.
-// (53t) a_rules: kBody2Side (0 = 53s exactly). receiverCode: the key (low 24 bits) and the outer side's front-face value (kBodyFrontKnown /
-// kBodyOuterFront). (53v) The 53t plane rule (item 2) is gone: this is 53t with item 2 off. a_smoothOwn: the receiver's opaque triangles are
-// judged by the smooth-start ray (OwnBodySmooth) and skipped here (its alpha-tested parts keep the 53r rule here).
-// (53ac) a_hairMode (kBody2HairCaster, opaque body receivers only): the receiver's own alpha-tested parts -- 0: the 53r rule (53aa); 1: ordinary
-// casters of this ray from t = 0 (no smooth start: alpha test, committed); 2: left to the smooth-start ray (it tests them: kVisHairCaster).
-// (53af) a_hairRules (with a_hairMode != 0): kVisHairOnly (B: non-hair own cut-outs take the 53aa path below), kVisHairStoch (C: stochastic alpha); 0 = 53ae.
-// (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_BLOCKED_BODY (its rule logic in RayLibFilters.inl).
-#define RL_ROW kChar
-#define RL_FILTER RL_F_BLOCKED_BODY
-#define RL_SIGNATURE bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, float footprint, uint owner, float ownerTMax, uint receiverCode, \
-	uint a_rules, bool a_smoothOwn, uint a_hairMode, uint a_hairRules, out float tHit, out float o_selfT)
-#define RL_ORIGIN origin
-#define RL_DIR dir
-#define RL_TMIN (side || a_hairMode != 0u) ? 0.0 : tMin
-#define RL_TMAX tMax
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK mask
-#include "RayLibTrace.inl"
-
 // (46y, kFlagRtSurface) Is the visible surface at P part of the ray-traced scene, as the point-light rays see it? A short segment
 // through P along the view ray, any hit (TraceShadowsCS SurfaceProbe; tight, so grass on traced ground is not the ground). Without
 // RT_ALPHA the alpha-tested instances are culled, as in Blocked(): they block no point light, so they are not traced casters.
@@ -846,23 +768,20 @@ bool FitNormal(int2 p, int s, float depth, float3 P, float3 V, int2 maxP, out fl
 	return made;
 }
 
-// (49m) What a slot's rays share (split out of the slot loop: the main ray and the edge rays use it; the values are the 49j ones unless
-// Grazing-Angle Offset is on).
+// (49m) What a slot's rays share (the main ray and the edge rays use it).
 struct SlotGeom
 {
 	float3 rayTarget;
 	float3 T;
 	float3 B;
 	float emitter;
-	float offset;    // the ray start's distance from the surface along the depth normal
-	float charTMin;  // the character ray's TMin
 	bool isBeam;
 	bool beamLike;
 	bool softBeam;
 	float encScale;  // (53am) a soft beam sample's blocker-distance scale (its tan / kOpenTanMax with kFlagBeamOpening, else 1)
 };
 
-SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, float3 NRank, float bias, uint flags)
+SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, uint flags)
 {
 	SlotGeom g;
 	g.isBeam = (src.Info.x & kSourceBeam) != 0u;
@@ -876,15 +795,8 @@ SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, float3 NRank,
 	g.softBeam = g.beamLike && (C.Bounds.w > 0.0 || opening);
 	g.encScale = (flags & kFlagBeamOpening) ? beamTan * (1.0 / kOpenTanMax) : 1.0;
 	g.rayTarget = isAim ? src.Spot.xyz : src.PosRadius.xyz;
-	const float3 toTarget = g.rayTarget - P;
-	const float ndl = dot(NRank, toTarget) * rsqrt(max(dot(toTarget, toTarget), 1e-6));
-	g.offset = bias;
-	[branch] if ((flags & kFlagGrazeOffset) && !g.beamLike && (g_visAy & kRulesRayStart) == 0u)  // (R1) bias is the error bound there
-	{
-		g.offset = bias * (1.0 + saturate(1.0 - ndl / kGrazeStart));  // (49m) Grazing-Angle Offset
-	}
 	// A point on the emitter's disc facing the surface.
-	const float3 L0 = g.rayTarget - ((g_visAy & kRulesRayStart) != 0u ? RayOriginScene(P, N, g_roDepthErr) : RayOriginAlong(P, N, g.offset));
+	const float3 L0 = g.rayTarget - RayOriginScene(P, N, g_roDepthErr);
 	const float len0 = length(L0);
 	const float3 Ln = L0 / max(len0, 1e-3);
 	const float3 helper = abs(Ln.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
@@ -892,224 +804,10 @@ SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, float3 NRank,
 	g.B = cross(Ln, g.T);
 	// (46x) A direct fill without a window spot: its own (larger) emitter.
 	g.emitter = SourceEmitter(src, isAim, g.softBeam, len0, beamTan);  // (50a) + the Soft fill's per-pixel disc clamp
-	// (47x) Close-Contact Shadows on Characters: TMin 2 units, back to Bias.z (6) where the light grazes the surface. (49m) Grazing-Angle
-	// Offset: 2 / N.L, within [2, Bias.z].
-	g.charTMin = (g_visAy & kRulesRayStart) != 0u ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z);
-	[branch] if ((flags & kFlagCloseContact) && (g_visAy & kRulesRayStart) == 0u)
-	{
-		[branch] if (flags & kFlagGrazeOffset)
-			g.charTMin = clamp(kRoOldCloseContactTMin / max(ndl, 1e-3), min(kRoOldCloseContactTMin, RayOriginOldCharTMin(C.Bias.z)), RayOriginOldCharTMin(C.Bias.z));
-		else
-			g.charTMin = lerp(RayOriginOldCharTMin(C.Bias.z), min(kRoOldCloseContactTMin, RayOriginOldCharTMin(C.Bias.z)), saturate(ndl / kRoOldCloseContactGraze));
-	}
 	return g;
 }
 
-// (R1 / R2, specs\spec-r1-r2.md) SlotRay under the new rules: one start (ReceiverStart), the horizon of a smooth receiver, the scene ray and one character
-// query from that start. World surfaces need no dark-side rule: the surface blocks a ray that goes into it when it is in the scene. Beam rays cull
-// front faces, so they keep the plane test (48a).
-static bool g_viewModel = false;  // (R2) set in main: the pixel is the first-person view model, which the hidden third-person body never shadows
-bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float dist, uint flags, bool characters, bool beamSmooth, uint bodyRules, BodyRecv recv,
-	inout uint rays, out float o_tHit, out float o_len, out bool o_skip, out float o_shadow)
-{
-	float sn, cs;
-	sincos(6.2831853 * u.y, sn, cs);
-	const float3 target = g.rayTarget + (g.T * cs + g.B * sn) * (sqrt(u.x) * g.emitter);
-	const float3 origin = SceneStart(P, N, g_roDepthErr);
-	// The character ray: its own start, toward the same sample.
-	const float3 charOrigin = ReceiverStart(recv, P, N, g_roDepthErr, g_roTracedErr, target - P);
-	const float3 L = target - origin;
-	const float len = length(L);
-	const float3 dir = L / max(len, 1e-3);
-	o_len = len;
-	o_tHit = 0.0;
-	o_skip = false;
-	o_shadow = 1.0;
-	float tMax = len - asfloat(src.Info.y);
-	if (g.beamLike)
-		tMax = min(tMax, ExitDistance(origin, dir));
-	// (53ax) Direct Fills: Own-Body Shadow Toward the Lamp: the self cell aims where the shading does.
-	const bool aimLamp = RecvIsCharacter(recv) && g_aimOwnLamp && (src.Info.x & kSourceAim) != 0u;
-	const float3 LC = target - charOrigin;
-	const float lenC = length(LC);
-	const float3 dirC = LC / max(lenC, 1e-3);
-	float tMaxC = lenC - asfloat(src.Info.y);
-	if (g.beamLike)
-		tMaxC = min(tMaxC, ExitDistance(charOrigin, dirC));
-	float3 dirO = dirC;
-	float tMaxO = tMaxC, lenO = lenC;
-	[branch] if (aimLamp)
-	{
-		const float3 Lc = src.PosRadius.xyz - charOrigin;
-		const float lc = length(Lc);
-		const float3 nc = Lc / max(lc, 1e-3);
-		const float3 helperC = abs(nc.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
-		const float3 Tc = normalize(cross(helperC, nc));
-		const float3 Bc = cross(nc, Tc);
-		const float3 LO = src.PosRadius.xyz + (Tc * cs + Bc * sn) * (sqrt(u.x) * min(C.Bias.w, kFillDiscFraction * lc)) - charOrigin;
-		lenO = length(LO);
-		dirO = LO / max(lenO, 1e-3);
-		tMaxO = lenO - asfloat(src.Info.y);
-	}
-	const bool below = VIS_HORIZON_BLOCKS(recv, dirO) ||  // (R1; 54p item 5) the one horizon test (Visibility.hlsli)
-	                    (beamSmooth && g.beamLike && !RecvIsCharacter(recv) && dot(N, dir) <= 0.0);
-#if defined(PL_DEBUG)
-	DbgLightStore3(2u, origin);
-	DbgLightStore3(5u, origin - P);
-	DbgLightStore(8u, asuint(length(origin - P)));
-	DbgLightStore(9u, asuint(tMax));
-	DbgLightStore(10u, asuint(0.0));
-	DbgLightStore(11u, asuint(len));
-	DbgLightStore3(12u, target);
-	DbgLightStore3(15u, dir);
-	DbgLightStore(40u, asuint(u.x));
-	DbgLightStore(41u, asuint(u.y));
-	DbgLightStore(42u, asuint(g.emitter));
-	DbgLightOr(kPLStatusTraced | (g.beamLike ? kPLStatusBeam : 0u) | (RecvIsCharacter(recv) ? kPLStatusOwn : 0u) | (below ? kPLStatusInto : 0u) |
-			   ((tMax <= 0.0 && !below) ? kPLStatusSkip : 0u));
-#endif
-	if (tMax <= 0.0 && !below) {
-		o_skip = true;  // the surface is inside the fixture clearance: lit
-		return false;
-	}
-	g_visTrans = 1.0;
-	g_visTransmit = g_visTransmitOn;
-	float tHit = 0.0;
-	const float footprint = dist * 2.0 * C.RenderSize.w;
-	bool blocked = below;
-	[branch] if (!below)
-	{
-		DBG_RAY(kRayScene);
-		blocked = Blocked(origin, dir, tMax, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
-		rays += 1u;
-		// (R1) A world pixel blocked close to its start: again from the traced surface (RayOrigin.hlsli).
-		g_ownP = P;
-		g_ownN = N;
-		float3 again;
-		float2 roSkip;
-		[branch] if (blocked && !RecvIsCharacter(recv) && WorldRestart(dir, tHit, kSceneMask, again, roSkip))
-		{
-			const float tRest = tMax - dot(again - origin, dir);
-			// (fix54m F4) A smooth start (roSkip.y > 0) leaves its own plane's crossing out: [0, roSkip.x] then [roSkip.y, tRest) (RoSmoothStart).
-			const bool split = roSkip.y > 0.0;
-			const float tEnd = split ? min(max(roSkip.x, 0.0), tRest) : tRest;
-			blocked = false;
-			[branch] if (tEnd > 0.0)
-			{
-				blocked = Blocked(again, dir, tEnd, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
-				rays += 1u;
-			}
-			[branch] if (split && !blocked && roSkip.y < tRest)
-			{
-				blocked = Blocked(RayOriginAlong(again, dir, roSkip.y), dir, tRest - roSkip.y, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
-				tHit += roSkip.y;
-				rays += 1u;
-			}
-		}
-#if defined(PL_DEBUG)
-		DbgListRay(origin, dir, 0.0, tMax, kSceneMask, kRayListScene);
-#endif
-	}
-	[branch] if (!blocked && characters)
-	{
-		// kSourceNoPlayer: the player's own light in first person while the hand can't be told by identity (no carrier key).
-		const bool noPlayer = g_viewModel || (src.Info.x & kSourceNoPlayer) != 0u;
-		uint mask = 0u;
-		if ((flags & kFlagCharCull) != 0u && !aimLamp) {
-			mask = ((!noPlayer && SphereOnSegment(origin, dir, tMax, C.Spheres[0])) ? kPlayerMask : 0u) | (SphereOnSegment(origin, dir, tMax, C.Spheres[1]) ? kOthersMask : 0u);
-		} else {
-			mask = noPlayer ? kOthersMask : kCharacterMasks;
-		}
-		[branch] if (mask != 0u)
-		{
-			const uint owner = src.Info.w & kOwnerMask;
-			const float clearance = RayOriginOwnerClearance(C.Extra.w);
-			const uint rules = ((bodyRules & kBody2HairStoch) != 0u ? kVisHairStoch : 0u) | ((bodyRules & kBody2NearRelease) != 0u ? kVisNearRelease : 0u);
-			g_visConePerT = g.emitter / max(len, 1.0);
-			DBG_RAY(kRayBody);
-			blocked = CharacterTable(recv, charOrigin, dirO, tMaxO, mask, aimLamp ? 1u : 0u, owner, RayOriginOwnerTMaxFrom(lenO, clearance), rules, footprint, 0.0, tHit);
-			rays += 1u;
-#if defined(PL_DEBUG)
-			DbgLightOr(kPLStatusCharTest);
-			DbgListRay(charOrigin, dirO, 0.0, tMaxO, mask, kRayListChar);
-#endif
-			[branch] if (aimLamp && !blocked)
-			{
-				DBG_RAY(kRayCharacter);
-				blocked = CharacterTable(recv, charOrigin, dirC, tMaxC, mask, 2u, owner, RayOriginOwnerTMaxFrom(lenC, clearance), rules, footprint, 0.0, tHit);
-				rays += 1u;
-			}
-		}
-	}
-	g_cntBudgetRays += (g_visRayBudget || g_rlR7Limit) ? 1u : 0u;  // (R7) + rays at the 64-test limit of the new cut-out rule
-	g_rlR7Limit = false;
-	g_visRayBudget = false;
-	// (53ax) A lit sample behind coverage candidates: a partial shadow without one blocker.
-	g_visTransmit = false;
-	[branch] if (g_visTrans < 1.0 && !blocked)
-	{
-		blocked = true;
-		tHit = 0.0;
-		o_shadow = 1.0 - g_visTrans;
-#if defined(PL_DEBUG)
-		if (g_dbgPix) {
-			g_dbgHit = true;
-			g_dbgHitClass = kPartTransmit;
-			g_dbgHitT = 0.0;
-		}
-#endif
-	}
-	g_visTrans = 1.0;
-	// (54n D1) Soft Terminator on Characters (Chiang, Li & Burley 2019; Visibility.hlsli VisSoftTerminator): above the horizon, the sample's lit share
-	// times G(smooth normal, shading normal, the sample's direction) -- the term the paper multiplies into the light's contribution, the ray deciding
-	// the lit part. A full shadow stays full; a lit or partly lit sample becomes a partial shadow (tHit 0 when it was lit: a property of the receiving
-	// point, not of a blocker). Below the horizon the sample stays dark without a ray (G = 0 there as well: continuous).
-#if defined(RT_NEW_RULES) || defined(PL_DEBUG)  // (the old variants' DXIL stays as 54m: the R6 remainder reaches SlotRayNew there too)
-	// (54p item 5) Not on a receiver the Skin Facing rule runs at (Visibility.hlsli SkinMapBegin: the normal map is its surface there).
-	[branch] if ((g_roFix & kRoFixSoftTerm) != 0u && !below && RecvHasHorizon(recv) && any(g_shadeN != 0.0) && !(blocked && o_shadow >= 1.0) && !SkinMapActive())
-	{
-		const float soft = VisSoftTerminator(recv.ns, g_shadeN, dirO);
-		[branch] if (soft < 1.0)
-		{
-			const float lit = blocked ? 1.0 - o_shadow : 1.0;
-#if defined(PL_DEBUG)
-			if (!blocked && g_dbgPix) {
-				g_dbgHit = true;
-				g_dbgHitClass = kPartShadeOffset;  // the Shadow Blockers view: a rule without a ray, at partial strength
-				g_dbgHitT = 0.0;
-			}
-#endif
-			if (!blocked)
-				tHit = 0.0;
-			blocked = true;
-			o_shadow = 1.0 - lit * soft;
-		}
-#if defined(PL_DEBUG)
-		DbgLightOr(soft < 1.0 ? kPLStatusSoftTerm : 0u);
-		DbgLightStore(51u, asuint(soft));
-#endif
-	}
-#endif
-#if defined(PL_DEBUG)
-	DbgLightStore(52u, asuint(dot(recv.ns, dirO)));  // (54n D2) the smooth normal's N.L toward this sample (the horizon's test)
-	DbgLightStore(53u, asuint(any(g_shadeN != 0.0) ? dot(g_shadeN, dirO) : -2.0));  // the shading normal's N.L (-2: none read)
-	DbgLightStore(54u, ((g_roFix & kRoFixSkinMap) != 0u ? 1u : 0u) | (SkinMapActive() ? 2u : 0u) | ((g_roFix & kRoFixSkinFade) != 0u ? 4u : 0u));  // (54p item 5) bit 0 the Skin Facing switch reached the kernel, bit 1 it runs at this pixel; (V1 F2) bit 2 Fade Near Own Bumps reached the kernel
-	DbgLightStore(55u, asuint(g_skinMapT));  // (54p item 5) its release distance (dot(Ns, Nsh): word 56)
-	DbgLightStore(56u, asuint(g_skinMapCos));
-	if (below && g_dbgPix) {
-		g_dbgHit = true;
-		g_dbgHitClass = kPartNoRay;
-		g_dbgHitT = 0.0;
-	}
-	DbgLightStore(18u, asuint(tHit));
-	DbgLightStore(19u, asuint(o_shadow));
-	DbgLightOr(blocked ? kPLStatusBlocked : 0u);
-#endif
-	o_tHit = tHit;
-	return blocked;
-}
-
-// (U2) The pixel's receiving surface for the ray segment (set in main in the segment's arm, from the receiver: SurfaceHit.hlsli RaySurfaceOf).
+// (U2) The pixel's receiving surface for the ray segment (set in main from the receiver: SurfaceHit.hlsli RaySurfaceOf).
 static RaySurface g_plSurf;
 /// (U2) The segment toward a lamp's point (RayOriginTable.hlsli RaySegmentOf): the fixture clearance PLSource.Info.y, the carrier's yield
 /// C.Extra.w, a beam / aimed fill ending at the interior box's exit (C.Rect / C.Bounds), as the point pass had them (contract E3).
@@ -1119,10 +817,12 @@ RaySegment PointSeg(RaySurface a_s, PLSource src, float3 a_point, bool a_box)
 		float3(C.Rect.x, C.Rect.y, C.Bounds.x), float3(C.Rect.z, C.Rect.w, C.Bounds.y), C.Bounds.z));
 }
 
-// (U2) SlotRay of the segment's arm: one segment per sample from the pixel's receiving surface (g_plSurf) to the sampled lamp point -- the scene
+// (49m / U2) One ray of a slot toward the sampled point rayTarget + (T cos + B sin) sqrt(u.x) emitter (the main ray and the edge rays): one segment per sample from the pixel's receiving surface (g_plSurf) to the sampled lamp point -- the scene
 // ray, the world restart's segment and the character query all from it (one start, its direction and interval: RayOriginTable.hlsli
-// RaySegmentOf); Direct Fills: Own-Body Shadow Toward the Lamp's self cell its own segment to its own point. The rules around the rays (the beam's
-// plane test, the character table, the partial shadows, the soft terminator) as SlotRayNew has them.
+// RaySegmentOf); Direct Fills: Own-Body Shadow Toward the Lamp's self cell its own segment to its own point. World surfaces need no dark-side rule: the surface
+// blocks a ray that goes into it when it is in the scene. Beam rays cull front faces, so they keep the plane test (48a). Returns true = blocked (o_tHit;
+// 0 = into the surface without a ray), false = lit; o_skip: the surface lies inside the fixture clearance (lit, no ray). o_shadow: the blocked
+// verdict's shadow amount (1 = full; less for a sample behind coverage candidates alone).
 bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float dist, uint flags, bool characters, bool beamSmooth, uint bodyRules, BodyRecv recv,
 	inout uint rays, out float o_tHit, out float o_len, out bool o_skip, out float o_shadow)
 {
@@ -1219,7 +919,7 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 	[branch] if (!blocked && characters)
 	{
 		// kSourceNoPlayer: the player's own light in first person while the hand can't be told by identity (no carrier key).
-		const bool noPlayer = g_viewModel || (src.Info.x & kSourceNoPlayer) != 0u;
+		const bool noPlayer = (src.Info.x & kSourceNoPlayer) != 0u;
 		uint mask = 0u;
 		if ((flags & kFlagCharCull) != 0u && !aimLamp) {
 			mask = ((!noPlayer && SphereOnSegment(seg.origin, seg.dir, seg.tMax, C.Spheres[0])) ? kPlayerMask : 0u) | (SphereOnSegment(seg.origin, seg.dir, seg.tMax, C.Spheres[1]) ? kOthersMask : 0u);
@@ -1270,16 +970,15 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 #endif
 	}
 	g_visTrans = 1.0;
-	// (U3-3) No trace-side terminator term here: in the segment's arm it is Lighting's alone (RayTracing/ShadingTerminator.hlsli, with this pixel's
+	// (U3-3) No trace-side terminator term here: it is Lighting's alone (RayTracing/ShadingTerminator.hlsli, with this pixel's
 	// reference normal, Visibility.hlsli ReferenceNormalStore); the visibility is the geometry's and the materials' transmission only.
 #if defined(PL_DEBUG)
 	DbgLightStore(52u, asuint(dot(recv.ns, segO.dir)));  // (U3-2) the reference normal's N.L toward this sample
-	// (U3) Words 53 - 56 in the segment's arm (RayProbe.cpp): the reference normal's source (1 smooth, 2 flat with Ng, 3 flat without a record) | 8 (this
-	// arm), the start's raise (|start surface position - record point|: Skin: Shallow Relief Tolerance), the reference normal written for Lighting (1 / 0), and 0xFFFFFFFF.
+	// (U3) Words 53 - 56 (RayProbe.cpp): the reference normal's source (1 smooth, 2 flat with Ng, 3 flat without a record) | 8, the start's raise (|start surface position - record point|: Skin: Shallow Relief Tolerance), the reference normal written for Lighting (1 / 0), and 0xFFFFFFFF.
 	DbgLightStore(53u, (recv.smooth == 1u ? 1u : (recv.smooth == 2u ? (any(recv.ns != 0.0) ? 2u : 3u) : 0u)) | 8u);
 	DbgLightStore(54u, asuint(g_surfHit.valid ? length(recv.origin - g_surfHit.position) : 0.0));
 	DbgLightStore(55u, ((g_roFix & kRoFixSoftTerm) != 0u && RecvHasHorizon(recv) && any(recv.ns != 0.0)) ? 1u : 0u);
-	DbgLightStore(56u, 0xFFFFFFFFu);  // the segment's arm (never a float the switch-off arm writes here)
+	DbgLightStore(56u, 0xFFFFFFFFu);
 	if (below && g_dbgPix) {
 		g_dbgHit = true;
 		g_dbgHitClass = kPartNoRay;
@@ -1297,499 +996,19 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 	return blocked;
 }
 
-// (49m) One ray of a slot from origin toward the point rayTarget + (T cos + B sin) sqrt(u.x) emitter (split out of the slot loop, unchanged:
-// the main ray and the edge rays). Returns true = blocked (o_tHit; 0 = into the surface without a ray), false = lit; o_skip: the surface lies
-// inside the fixture clearance (lit, no ray). darkN / darkLimit: Consistent Dark Side's normal and N.L limit (48k: NRank, 0).
-// (53r) bodyBeam / bodyLamp: this is a body pixel and No Patches on Bodies is on for beam-like / other sources (bodyN, bodyMargin). o_shadow:
-// the blocked verdict's shadow amount (1 = full; less only with those rules: a back face's fade-in or a facing-weighted own-body hit). (53t)
-// bodyRules: the second flag word's kBody2* bits (0 = 53s); clothCand: a pixel item 4 may take (not skin, inside a traced character's bounds).
-// (53v) recv: the receiving character (BodyRecv; probed on first need, or before the ranking with item 6) and its smooth start (made on first
-// need with kBody2Smooth).
-bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3 V, float3 N, float dist, uint flags, bool characters,
-	bool beamSmooth, bool darkSide, float3 darkN, float darkLimit, bool rtSurface, inout bool darkProbed, inout bool darkTraced,
-	bool bodyBeam, bool bodyLamp, float3 bodyN, float bodyMargin, uint bodyRules, bool clothCand, inout BodyRecv recv, inout uint rays,
-	out float o_tHit, out float o_len, out bool o_skip, out float o_shadow)
-{
-	[branch] if (g_roSegArm)  // (U2) the segment's arm (New Rules: Ray Start and Character Table)
-	{
-		return SlotRaySeg(src, g, u, P, N, dist, flags, characters, beamSmooth, bodyRules, recv, rays, o_tHit, o_len, o_skip, o_shadow);
-	}
-	[branch] if ((g_visAy & kRulesRayStart) != 0u)  // (R1 / R2)
-	{
-		return SlotRayNew(src, g, u, P, N, dist, flags, characters, beamSmooth, bodyRules, recv, rays, o_tHit, o_len, o_skip, o_shadow);
-	}
-	// (53ay) kVisAyHorizon on an opaque character receiver with a smooth (or flat) start: every ray of the sample starts from the Hanika-lifted
-	// surface and every surface test uses its interpolated normal Ns, not the 1-pixel depth normal -- that normal is one facet's, so with a
-	// grazing light whole triangles went lit / dark together and flipped as the cone sample moved (cells in Raw Rays under the soft top light).
-	// The scene ray keeps its offset (g.offset) along Ns; the into-surface test, the facing / back-face rules use Ns.
-	[branch] if ((g_visAy & kVisAyHorizon) != 0u && BodyRecvOpaque(recv) && recv.smooth != 0u)
-	{
-		origin = RayOriginAlong(recv.origin, recv.ns, g.offset);  // (A2) RayOriginTable.hlsli (the old rules' offset)
-		N = recv.ns;
-		bodyN = recv.ns;
-	}
-	float sn, cs;
-	sincos(6.2831853 * u.y, sn, cs);
-	const float3 target = g.rayTarget + (g.T * cs + g.B * sn) * (sqrt(u.x) * g.emitter);
-	const float3 L = target - origin;
-	const float len = length(L);
-	const float3 dir = L / max(len, 1e-3);
-	o_len = len;
-	o_tHit = 0.0;
-	o_skip = false;
-	o_shadow = 1.0;
-	float tMax = len - asfloat(src.Info.y);
-	// (46c) A window beam's light is far outside: the ray ends where it leaves the captured interior. (46x) So does an aimed fill's.
-	if (g.beamLike)
-		tMax = min(tMax, ExitDistance(origin, dir));
-#if defined(PL_DEBUG)
-	DbgLightStore3(2u, origin);
-	DbgLightStore3(5u, origin - P);
-	DbgLightStore(8u, asuint(length(origin - P)));
-	DbgLightStore(9u, asuint(tMax));
-	DbgLightStore(10u, asuint(g.charTMin));
-	DbgLightStore(11u, asuint(len));
-	DbgLightStore3(12u, target);
-	DbgLightStore3(15u, dir);
-	DbgLightStore(40u, asuint(u.x));
-	DbgLightStore(41u, asuint(u.y));
-	DbgLightStore(42u, asuint(g.emitter));
-	DbgLightOr(kPLStatusTraced | (g.beamLike ? kPLStatusBeam : 0u));
-#endif
-	// (48a) Window Beams: Smooth Edges: a beam ray into the surface it starts from (depth normal facing away from it) is blocked there,
-	// with no ray (47z traced it: front faces culled for beams, the character ray's first units skipped, so it often came out lit).
-	bool intoSurface = beamSmooth && g.beamLike && dot(N, dir) <= 0.0;
-	// (53r) No Patches on Bodies: the body rules for this sample (beam-like: Window Light, with Smooth Edges; else Lamp Light).
-	const bool bodyRule = g.beamLike ? (bodyBeam && beamSmooth) : bodyLamp;
-	// (53t item 4) Hair and Clothing: Same as Skin: a pixel the skin mark misses takes the body rules where the receiver probe finds a character,
-	// under the same 53r switch as skin for this kind of sample. (53v) recv is probed once per pixel before the slots (main).
-	bool clothRule = false;
-	[branch] if (!bodyRule && clothCand && (g.beamLike ? ((flags & kFlagBodyBeam) != 0u && beamSmooth) : (flags & kFlagBodyLamp) != 0u))
-	{
-		clothRule = recv.code != 0u;
-	}
-	const bool ownRule = bodyRule || clothRule;
-	// (53ax) Direct Fills: Own-Body Shadow Toward the Lamp (diagnostic hypothesis, default off): an aimed direct fill (kSourceAim) sends its rays
-	// to its window spot while Lighting shades it from the lamp's own position, so on a character's vertical limbs the shadow rays graze the
-	// skin (comb teeth along the triangle columns) where the shading is bright. With the switch the own-body tests of a character receiver (the
-	// facing / back-face rule, the character ray and the smooth-start ray) aim at the lamp instead (the shading direction: shadow and shading
-	// directions agree); the scene ray and the other actors' near range keep aiming at the window spot.
-	const bool aimLamp = ownRule && g_aimOwnLamp && (src.Info.x & kSourceAim) != 0u;
-	float3 targetO = target;
-	float3 dirO = dir;
-	float tMaxO = tMax;
-	float lenO = len;
-	[branch] if (aimLamp)
-	{
-		const float3 Lc = src.PosRadius.xyz - origin;
-		const float lc = length(Lc);
-		const float3 nc = Lc / max(lc, 1e-3);
-		const float3 helperC = abs(nc.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
-		const float3 Tc = normalize(cross(helperC, nc));
-		const float3 Bc = cross(nc, Tc);
-		targetO = src.PosRadius.xyz + (Tc * cs + Bc * sn) * (sqrt(u.x) * min(C.Bias.w, kFillDiscFraction * lc));
-		const float3 LO = targetO - origin;
-		lenO = length(LO);
-		dirO = LO / max(lenO, 1e-3);
-		tMaxO = lenO - asfloat(src.Info.y);
-	}
-	float bodyFacing = 1.0;
-	float bodyBack = 0.0;  // Window Light: 1 = a true back face (blocked without a ray), the fade-in below N.L = -bodyMargin
-	[branch] if (ownRule)
-	{
-		bodyFacing = dot(bodyN, dirO);
-		[branch] if (g.beamLike)
-		{
-			// (53t item 3) Window Light on Skin: No Ray-less Dark Side: no back-face fade (and no 48a block); the rays decide.
-			[branch] if ((bodyRules & kBody2NoBack) == 0u)
-			{
-				const float b = saturate((-bodyMargin - bodyFacing) / kBodyBackFade);
-				bodyBack = b * b * (3.0 - 2.0 * b);
-				intoSurface = bodyBack >= 1.0;
-			}
-			else
-				intoSurface = false;
-		}
-	}
-	// (48k) Consistent Dark Side: the smoothed surface faces away from this sample of the light -> blocked, on traced casters only (not
-	// inside the fixture clearance: lit there as before). (49m) Tolerant: darkN / darkLimit as set by the pixel. (53r) Not under Lamp Light's
-	// body rule (the own body does not shadow the dark side there). (53t item 4) Nor under the hair / clothing rule.
-	[branch] if (darkSide && !g.beamLike && !ownRule && tMax > 1.0 && dot(darkN, dir) <= darkLimit)
-	{
-		if (!darkProbed) {
-			darkProbed = true;
-			[branch] if (flags & kFlagRtSurface)
-			{
-				darkTraced = rtSurface;
-			}
-			else
-			{
-				darkTraced = SurfaceProbe(P, V, N, dist);
-				rays += 1u;
-			}
-		}
-		intoSurface = darkTraced;
-	}
-#if defined(PL_DEBUG)
-	DbgLightOr((ownRule ? kPLStatusOwn : 0u) | (clothRule ? kPLStatusCloth : 0u) | (bodyRule ? kPLStatusBody : 0u) | (intoSurface ? kPLStatusInto : 0u) |
-			   ((tMax <= 1.0 && !intoSurface) ? kPLStatusSkip : 0u));
-	DbgLightStore(20u, asuint(bodyFacing));
-	DbgLightStore(22u, asuint(bodyBack));
-#endif
-	if (tMax <= 1.0 && !intoSurface) {
-		o_skip = true;  // the surface is inside the clearance: lit
-		return false;
-	}
-	// (53ax) This sample's transmittance through the coverage candidates of all its rays (scene, character, smooth start, near range).
-	g_visTrans = 1.0;
-	g_visTransmit = g_visTransmitOn;
-	float tHit = 0.0;
-	const float footprint = dist * 2.0 * C.RenderSize.w;  // about a pixel's size there (alpha mip choice)
-	bool blocked = true;
-	[branch] if (!intoSurface)
-	{
-		DBG_RAY(kRayScene);
-		blocked = Blocked(origin, dir, tMax, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
-		rays += 1u;
-#if defined(PL_DEBUG)
-		DbgListRay(origin, dir, 0.0, tMax, kSceneMask, kRayListScene);
-#endif
-	}
-	float selfT = -1.0;  // (53r) the receiver's own nearest hit (body rule only)
-	if (!blocked && characters) {
-		// (46d) The player's own light: the player's body (torch, arm, torso) is not tested, only the other actors.
-		const bool ownLight = (src.Info.x & kSourceNoPlayer) != 0u;
-		bool test = true;
-		if (flags & kFlagCharCull)
-			test = (!ownLight && SphereOnSegment(origin, dir, tMax, C.Spheres[0])) || SphereOnSegment(origin, dir, tMax, C.Spheres[1]);
-#if defined(PL_DEBUG)
-		DbgLightOr((test ? kPLStatusCharTest : kPLStatusCharCulled) | (ownLight ? kPLStatusOwnLight : 0u));
-#endif
-		if (test) {
-			// (46e) A light carried by a traced character (Info.w = its key): that character's body is not tested.
-			const uint owner = src.Info.w & 0xFFFFFFu;
-			// (46q) Carrier Casts Shadows (Extra.w >= 0): its body blocks except within the carrier clearance of the light.
-			const float ownerTMax = RayOriginOwnerTMax(len, C.Extra.w);
-			// (53t) Item 1 inside (bodyRules). (53v) Smooth-Surface Ray Start: the receiver's opaque triangles from the smooth start instead.
-			[branch] if (ownRule && recv.code != 0u)
-			{
-				const uint charMask = ownLight ? kNpcMask : kCharacterMasks;
-				const float ownerTMaxO = aimLamp ? RayOriginOwnerTMax(lenO, C.Extra.w) : ownerTMax;  // (53ax)
-				const bool smoothOwn = (bodyRules & kBody2Smooth) != 0u && recv.smooth != 0u;  // (53ay) 2 = the flat start of kVisAySelfId
-				// The same sample point seen from the smooth start. 53v: above the smooth surface only (below it the smooth body was taken as entered
-				// at once and left to the lighting's soft term). (53ac) kBody2NoGate: every sample (Hanika 2021 / Cycles trace every shadow ray of a
-				// smooth-normal receiver from the lifted point; a sample below the smooth surface meets the own body there and is blocked by it).
-				const float3 LS = targetO - recv.origin;  // (53ax) the lamp with Own-Body Shadow Toward the Lamp
-				const float lenS = length(LS);
-				const float3 dirS = LS / max(lenS, 1e-3);
-				float tMaxS = lenS - asfloat(src.Info.y);
-				[branch] if (smoothOwn && g.beamLike && !aimLamp)
-				{
-					tMaxS = min(tMaxS, ExitDistance(recv.origin, dirS));
-				}
-				const bool smoothRuns = smoothOwn && ((bodyRules & kBody2NoGate) != 0u || (g_visAy & kVisAyHorizon) != 0u || dot(recv.ns, dirS) >= 0.0) && tMaxS > 0.0;  // (53ay) horizon: every sample (below: blocked by OwnBodySmooth without a ray)
-				// (53ac) kBody2HairCaster on an opaque body receiver: own hair / cut-outs as ordinary casters (smooth-start ray, else this ray from 0).
-				// Skin pixels only (bodyRule: the skin mark): a hair / clothing candidate whose probe found the scalp beneath keeps the 53aa rule (its own
-				// card would otherwise block its rays from t = 0).
-				// (53af) A.: not where the probe's skin lies kVisRecvOnCard behind the pixel (the pixel shows a card over the skin: a hair pixel the mark
-				// took for skin, e.g. reprojected from last frame).
-				const bool onCard = (bodyRules & kBody2HairOnCard) != 0u && recv.behind > kVisRecvOnCard;
-				const uint hairMode0 = (bodyRule && (bodyRules & kBody2HairCaster) != 0u && (recv.code & kBodyFrontKnown) != 0u) ? (smoothRuns ? 2u : 1u) : 0u;
-				const uint hairMode = onCard ? 0u : hairMode0;
-				const uint hairRules = hairMode == 0u ? 0u :
-				                       (((bodyRules & kBody2HairOnly) != 0u ? kVisHairOnly : 0u) |
-				                        ((bodyRules & kBody2HairStoch) != 0u ? kVisHairStoch : 0u));
-				const uint visRules = ((bodyRules & kBody2OwnTriSide) != 0u ? kVisOwnTriSide : 0u) | (hairMode == 2u ? (kVisHairCaster | hairRules) : 0u) |
-				                      ((bodyRule && (bodyRules & kBody2NearRelease) != 0u) ? kVisNearRelease : 0u);  // (53ai) skin receivers only
-				g_visConePerT = g.emitter / max(len, 1.0);  // (53al) VisClothBlocks: the light cone's footprint growth per unit of t (emitter radius / distance)
-				g_clothOnSmooth = g_visClothCov && smoothRuns;
-				DBG_RAY(kRayBody);
-				blocked = BlockedBody(origin, dirO, tMaxO, charMask, g.charTMin, footprint, owner, ownerTMaxO, recv.code, bodyRules, smoothOwn, hairMode, hairRules, tHit, selfT);
-#if defined(PL_DEBUG)
-				DbgLightOr(smoothOwn ? kPLStatusSmoothOwn : 0u);
-				DbgLightStore(23u, smoothOwn ? 1u : 0u);
-#endif
-				[branch] if (!blocked && smoothOwn)
-				{
-#if defined(PL_DEBUG)
-					DbgLightStore3(24u, recv.origin);
-					DbgLightStore3(28u, dirS);
-					DbgLightStore(31u, asuint(tMaxS));
-					DbgLightOr(smoothRuns ? kPLStatusSmoothRay : kPLStatusBelowSmooth);
-					if (smoothRuns && dot(recv.ns, dirS) < 0.0)
-						DbgLightOr(kPLStatusBelowTested);  // (53ac) below the smooth surface, tested anyway (kBody2NoGate)
-					if (!smoothRuns && g_dbgRelRule == kRuleSmooth)
-						g_dbgRelRule = kRuleBelowSmooth;  // the own-body hits the raw ray left to the smooth start: below the smooth surface, never tested
-#endif
-					[branch] if (smoothRuns)
-					{
-						float tOwn, selfOwn;
-						DBG_RAY(kRayOwnSmooth);
-						blocked = OwnBodySmooth(recv, dirS, tMaxS, charMask, (bodyRules & kBody2Side) != 0u, owner, RayOriginOwnerTMax(lenS, C.Extra.w), visRules,
-							footprint, 0.0, tOwn, selfOwn);
-						rays += 1u;
-						if (blocked)
-							tHit = tOwn;
-						else if (selfOwn >= 0.0)
-							selfT = selfT < 0.0 ? selfOwn : min(selfT, selfOwn);
-					}
-				}
-#if defined(PL_DEBUG)
-				DbgListRay(origin, dirO, 0.0, tMaxO, charMask, kRayListChar);
-				if (!blocked)
-					DbgNearSkip(origin, dirO, min(g.charTMin, tMaxO), charMask, owner, ownerTMaxO, recv.code & 0xFFFFFFu);
-#endif
-			}
-			else if (owner != 0u) {
-				DBG_RAY(kRayCharacter);
-				blocked = BlockedExcept(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, g.charTMin, footprint, owner, ownerTMax, tHit);
-			} else {
-				DBG_RAY(kRayCharacter);
-				blocked = Blocked(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, g.charTMin, footprint, RAY_FLAG_NONE, tHit);
-			}
-#if defined(PL_DEBUG)
-			if (!(ownRule && recv.code != 0u)) {
-				DbgListRay(origin, dir, 0.0, tMax, ownLight ? kNpcMask : kCharacterMasks, kRayListChar);
-				if (!blocked)
-					DbgNearSkip(origin, dir, min(g.charTMin, tMax), ownLight ? kNpcMask : kCharacterMasks, owner, ownerTMax, 0u);
-			}
-#endif
-			rays += 1u;
-#if defined(PL_NEARSKIP)
-			const float nearTMin = min(kRoOldCloseContactTMin, RayOriginOldCharTMin(C.Bias.z));
-			[branch] if (!blocked && g.charTMin > nearTMin)
-			{
-				g_visTransmit = false;  // (53ax) a diagnostic ray: its candidates do not belong to the sample's transmittance
-				float tNear;
-				if (owner != 0u)
-					g_nearSkip = BlockedExcept(origin, dir, min(g.charTMin, tMax), ownLight ? kNpcMask : kCharacterMasks, nearTMin, footprint, owner, ownerTMax, tNear);
-				else
-					g_nearSkip = Blocked(origin, dir, min(g.charTMin, tMax), ownLight ? kNpcMask : kCharacterMasks, nearTMin, footprint, RAY_FLAG_NONE, tNear);
-				g_visTransmit = g_visTransmitOn;
-			}
-#endif
-		}
-		// (53ao) Other Actors: No Character TMin (g_tminKey: the receiver's key, 0 = a world surface; kTMinAll = not this pixel): the range the
-		// character ray skipped (its offset origin + TMin) against the other characters, from the receiving surface (Visibility.hlsli
-		// VisNearOthers). Its sphere test: the bounds that can hold another actor -- a pixel outside the others' bounds with a key is the player's
-		// own (the others' sphere holds every other actor), so the player's sphere is skipped there.
-		[branch] if (!blocked && g_tminKey != kTMinAll)
-		{
-			const float3 originN = RayOriginAlong(P, N, kVisNearEps);  // (A2) RayOriginTable.hlsli (as the sun's near origin)
-			const float3 LN = target - originN;
-			const float lenN = length(LN);
-			const float3 dirN = LN / max(lenN, 1e-3);
-			// as far as the character ray's TMin reaches (its start lies length(origin - P) off the surface), within the light's clearance / the
-			// beam's interior as the main ray
-			float tMaxN = min(lenN - asfloat(src.Info.y), length(origin - P) + g.charTMin);
-			if (g.beamLike)
-				tMaxN = min(tMaxN, ExitDistance(originN, dirN));
-			const bool playerOwn = g_tminKey != 0u && !PointInSphere(P, C.Spheres[1], kClothBoundsMargin);
-			const bool nearTest = tMaxN > 0.0 && ((!ownLight && !playerOwn && SphereOnSegment(originN, dirN, tMaxN, C.Spheres[0])) ||
-			                                      SphereOnSegment(originN, dirN, tMaxN, C.Spheres[1]));
-			[branch] if (nearTest)
-			{
-				const uint owner = src.Info.w & 0xFFFFFFu;
-				const float ownerTMaxN = RayOriginOwnerTMax(lenN, C.Extra.w);
-				float tNearHit;
-				DBG_RAY(kRayNear);
-				blocked = VisNearOthers(originN, dirN, tMaxN, ownLight ? kNpcMask : kCharacterMasks, g_tminKey, owner, ownerTMaxN, footprint, 0.0, false, tNearHit);
-				rays += 1u;
-				if (blocked)
-					tHit = tNearHit;
-			}
-		}
-	}
-	// (53r) A lit verdict under a body rule: the back face's fade-in and the facing-weighted own-body hit as a partial shadow. (53t) Or the
-	// hair / clothing rule.
-	[branch] if (ownRule && !blocked)
-	{
-		const float s = saturate((bodyFacing - kBodySelfStart) / (kBodySelfFull - kBodySelfStart));
-		const float self = selfT >= 0.0 ? s * s * (3.0 - 2.0 * s) : 0.0;
-		const float shadow = max(bodyBack, self);
-		[branch] if (shadow > 0.0)
-		{
-			blocked = true;
-			tHit = self >= bodyBack ? selfT : 0.0;
-			o_shadow = shadow;
-		}
-#if defined(PL_DEBUG)
-		// (53z) The facing rule's outcome: the own-body hit (noted by BlockedBody / OwnBodySmooth) is released by the facing weight (fully when
-		// self = 0, partly below 1); a true back face blocks with no ray.
-		if (selfT >= 0.0 && self < 0.999)
-		{
-			g_dbgCandCut = g_dbgSelfCut;  // (54e)
-			DbgRelease(g_dbgSelfRule == kRuleInside ? kRuleInside : kRuleFacing, g_dbgSelfClass, selfT);
-			g_dbgCandCut = false;
-		}
-		if (shadow > 0.0) {
-			g_dbgHit = g_dbgPix;
-			g_dbgHitClass = self >= bodyBack ? g_dbgSelfClass : kPartNoRay;
-			g_dbgHitT = tHit;
-		}
-#endif
-	}
-	// (53az) This sample's rays went past the cut-out budget (status line: RayCounter word 13).
-	g_cntBudgetRays += (g_visRayBudget || g_rlR7Limit) ? 1u : 0u;  // (R7) + rays at the 64-test limit of the new cut-out rule
-	g_rlR7Limit = false;
-	g_visRayBudget = false;
-	// (53ax) The coverage candidates' transmittance (g_visTransmit): a lit or partly lit sample keeps that share of its light -- a partial
-	// shadow as the body rules' (the fractional encoding of kFlagSoftCut); tHit 0 when it was lit (no single blocker: the layers lie on or
-	// near the receiver, so the denoisers keep the pattern sharp). A full shadow stays full.
-	g_visTransmit = false;
-	[branch] if (g_visTrans < 1.0 && !(blocked && o_shadow >= 1.0))
-	{
-		const float lit = (blocked ? 1.0 - o_shadow : 1.0) * g_visTrans;
-		const bool wasLit = !blocked;
-		if (wasLit)
-			tHit = 0.0;
-		blocked = true;
-		o_shadow = 1.0 - lit;
-#if defined(PL_DEBUG)
-		if (g_dbgPix && wasLit) {
-			g_dbgHit = true;
-			g_dbgHitClass = kPartTransmit;  // the Shadow Blockers view: a partial shadow without one blocking hit ((54e) was kPartNoRay)
-			g_dbgHitT = 0.0;
-		}
-#endif
-	}
-	g_visTrans = 1.0;
-	// (53ai) Own Body: Shading Offset: a skin receiver with a smooth start (characters traced, the receiver probed): the sample's lit share
-	// times VisShadingOffset(Ns . dir) -- Cycles' eval *= shift_cos_in(cosNO) folded into the visibility Lighting multiplies in. A full
-	// shadow stays full; a lit or partly lit sample becomes a partial shadow (tHit 0 when it was lit: the factor is a property of the
-	// receiving point, not of a blocker).
-	[branch] if ((bodyRules & kBody2ShadeOffset) != 0u && bodyRule && (bodyRules & kBody2Smooth) != 0u && recv.smooth == 1u && BodyRecvOpaque(recv) &&
-				 !(blocked && o_shadow >= 1.0))
-	{
-		const float factor = VisShadingOffset(dot(recv.ns, normalize(targetO - recv.origin)));  // (53ax) targetO: the lamp with Own-Body Shadow Toward the Lamp
-		[branch] if (factor < 1.0)
-		{
-			const float lit = blocked ? 1.0 - o_shadow : 1.0;
-#	if defined(PL_DEBUG)
-			if (!blocked && g_dbgPix) {
-				g_dbgHit = true;
-				g_dbgHitClass = kPartShadeOffset;  // the Shadow Blockers view: a rule without a ray, at partial strength ((54e) was kPartNoRay)
-				g_dbgHitT = 0.0;
-			}
-#	endif
-			if (!blocked)
-				tHit = 0.0;
-			blocked = true;
-			o_shadow = 1.0 - lit * factor;
-		}
-#	if defined(PL_DEBUG)
-		DbgLightOr(factor < 1.0 ? kPLStatusShadeOffset : 0u);
-		DbgLightStore(50u, asuint(factor));
-#	endif
-	}
-#if defined(PL_DEBUG)
-	if (intoSurface && g_dbgPix) {
-		g_dbgHit = true;
-		g_dbgHitClass = kPartNoRay;
-		g_dbgHitT = 0.0;
-	}
-	DbgLightStore(18u, asuint(tHit));
-	DbgLightStore(19u, asuint(o_shadow));
-	DbgLightStore(21u, asuint(selfT));
-	DbgLightOr(blocked ? kPLStatusBlocked : 0u);
-#endif
-	o_tHit = tHit;
-	return blocked;
-}
-
 // (47i) Point Light Shadows on Water: the pixel's traced sources (idx, same slots and jitter as its own rays) traced again from
 // the water surface at waterDist along this frame's view ray (normal up). 1 = lit, 0 = blocked (no denoiser: one ray each).
-// (53ac) a_charTMin: the character ray's TMin (Bias.z = 53aa; 0 with kBody2WaterTMin0: a water point is never a character, the TMin hack only
-// exists for a receiver's own mesh -- legs within 6 units of the water surface shadow it again).
-float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, float n1, float a_charTMin, inout uint rays)
-{
-	float4 vis = 1.0;
-	const float3 W = normalize(PositionAt(p, 0.5)) * waterDist;
-	const float3 N = float3(0.0, 0.0, 1.0);
-	const bool newRules = (g_visAy & kRulesRayStart) != 0u;  // (R1) the error bound of the water surface's own depth
-	const float3 origin = newRules ? RayOriginScene(W, N, RayOriginDepthError(waterDist, length(PositionAt(p, 0.0)))) : RayOriginScene(W, N, RayOriginOldBias(C.Bias.x, C.Bias.y, waterDist));  // (A2) RayOriginTable.hlsli (One Start off: the old rules' row)
-	const bool characters = (flags & kFlagCharacters) && ((g_visAy & kRulesCharTable) != 0u || !((flags & kFlagFirstPerson) && waterDist < kRoFirstPersonNear));  // (R2) water is a world surface
-	const float footprint = waterDist * 2.0 * C.RenderSize.w;
-	[unroll] for (uint k = 0u; k < 4u; ++k)
-	{
-		const uint id = idx[k] & 0x7Fu;
-		if (id == 0u)
-			continue;
-		const PLSource src = Sources[id - 1u];
-		const bool isAim = (src.Info.x & kSourceAim) != 0u;
-		const bool beamLike = (src.Info.x & kSourceBeam) != 0u || isAim;
-		bool opening = false;  // (53am) Softness From the Opening at the water point
-		const float beamTan = beamLike ? BeamTan(src, id - 1u, W, flags, opening) : C.Bounds.w;
-		const bool softBeam = beamLike && (C.Bounds.w > 0.0 || opening);
-		const float3 rayTarget = isAim ? src.Spot.xyz : src.PosRadius.xyz;
-		if (dot(N, rayTarget - W) <= 0.0)
-			continue;  // the light is below the water surface: no shadow from here (lit)
-		const float3 L0 = rayTarget - origin;
-		const float len0 = length(L0);
-		const float3 Ln = L0 / max(len0, 1e-3);
-		const float3 helper = abs(Ln.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
-		const float3 T = normalize(cross(helper, Ln));
-		const float3 B = cross(Ln, T);
-		const float u1 = frac(n0 + float(k) * 0.7548776662);
-		const float u2 = frac(n1 + float(k) * 0.5698402910);
-		float sn, cs;
-		sincos(6.2831853 * u2, sn, cs);
-		const float emitter = SourceEmitter(src, isAim, softBeam, len0, beamTan);  // (50a)
-		const float3 target = rayTarget + (T * cs + B * sn) * (sqrt(u1) * emitter);
-		const float3 L = target - origin;
-		const float len = length(L);
-		const float3 dir = L / max(len, 1e-3);
-		float tMax = len - asfloat(src.Info.y);
-		if (beamLike)
-			tMax = min(tMax, ExitDistance(origin, dir));
-		if (tMax <= (newRules ? 0.0 : 1.0))
-			continue;
-		float tHit;
-		bool blocked = LightVisibilityB(kLvPointWater)(origin, dir, tMax, kSceneMask, 0.0, footprint, beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
-		float waterTrans = 1.0;
-		rays += 1u;
-		if (!blocked && characters) {
-			const bool ownLight = (src.Info.x & kSourceNoPlayer) != 0u;
-			bool test = true;
-			if (flags & kFlagCharCull)
-				test = (!ownLight && SphereOnSegment(origin, dir, tMax, C.Spheres[0])) || SphereOnSegment(origin, dir, tMax, C.Spheres[1]);
-			if (test) {
-				const uint owner = src.Info.w & 0xFFFFFFu;
-				const float ownerTMax = RayOriginOwnerTMax(len, C.Extra.w);
-				[branch] if (newRules)
-				{
-					BodyRecv none = BodyRecvUnknown();
-					g_visTrans = 1.0;  // (R3 / R4) the moded cut-outs' product (nothing else multiplies here: g_visTransmit is off on water rays)
-					blocked = CharacterTable(none, origin, dir, tMax, ownLight ? kOthersMask : kCharacterMasks, 0u, src.Info.w & kOwnerMask, ownerTMax, 0u, footprint, 0.0, tHit);
-					waterTrans = g_visTrans;
-					g_visTrans = 1.0;
-				}
-				else if (owner != 0u)
-					blocked = BlockedExcept(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, a_charTMin, footprint, owner, ownerTMax, tHit);
-				else
-					blocked = Blocked(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, a_charTMin, footprint, RAY_FLAG_NONE, tHit);
-				rays += 1u;
-			}
-		}
-		if (blocked)
-			vis[k] = 1.0 - SourceStrength(src, false, 0.0, 0.0);  // (53q) 0 at full strength (no SSPLS on water: no kept share)
-		else if (waterTrans < 1.0)
-			vis[k] = 1.0 - SourceStrength(src, false, 0.0, 0.0) * (1.0 - waterTrans);  // (R3 / R4) the light through moded cut-outs, scaled as a full block is
-	}
-	return vis;
-}
-
-// (U2) TraceFromWater of the segment's arm: the water point is a world receiving surface (this frame's view ray at waterDist, normal up, the depth
+// (U2) The water point is a world receiving surface (this frame's view ray at waterDist, normal up, the depth
 // error bound of the water's own distance); every lamp's scene ray and character query from one segment to its sampled point (RayOriginTable.hlsli
-// RaySegmentOf). The rules around the rays (a light below the water lit, the character table, the source strength) as TraceFromWater has them.
-float4 TraceFromWaterSeg(int2 p, uint4 idx, float waterDist, uint flags, float n0, float n1, inout uint rays)
+// RaySegmentOf). A light below the water: lit.
+float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, float n1, inout uint rays)
 {
 	float4 vis = 1.0;
 	const float3 W = normalize(PositionAt(p, 0.5)) * waterDist;
 	const float3 N = float3(0.0, 0.0, 1.0);
 	const RaySurface water = RaySurfaceMake(W, N, RayOriginDepthError(waterDist, length(PositionAt(p, 0.0))), kRaySurfOpaque);
 	const float3 start = RaySegmentOf(water, RayTargetToward(N, 1.0)).origin;  // the segments' start (the emitter disc faces it)
-	const bool characters = (flags & kFlagCharacters) != 0u;  // (R2) water is a world surface (the character table is on in this arm)
+	const bool characters = (flags & kFlagCharacters) != 0u;  // (R2) water is a world surface
 	const float footprint = waterDist * 2.0 * C.RenderSize.w;
 	[unroll] for (uint k = 0u; k < 4u; ++k)
 	{
@@ -1903,17 +1122,6 @@ float FilteredSunVisibility(int2 p, float dist, int2 maxP)
 
 // (53aj) TraceHairCS.hlsl includes this file for its helpers (PL_HAIR_PASS) and has a main of its own.
 #if !defined(PL_HAIR_PASS)
-// The production variants (RT_NEW_RULES) see kRulesRayStart always; the diagnostic variants (PL_DEBUG, PL_NEARSKIP, RT_COUNT_UNANSWERED) take the
-// word as it was sent.
-uint PointRulesWord()
-{
-	const uint w = uint(C.Params.y) >> 10u;
-#if defined(RT_NEW_RULES)
-	return w | kRulesRayStart;
-#else
-	return w;
-#endif
-}
 uint PointFamilyBits()
 {
 	return Sources[kFamHeaderRecord].Info.x;
@@ -1987,7 +1195,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint gi : SV_GroupIndex)
 {
 	// (R6) Under the family bit the wall-test area holds the group-only sources (kFamGroupRecord): no wall test.
-	const uint famBits = PointFamilyBits();  // (D9-56) 0 in the old variants
+	const uint famBits = PointFamilyBits();
 	const uint groupScan = (famBits & kFamLightSelection) != 0u ? min(asuint(Sources[kFamHeaderRecord].PosRadius.x), kFamGroupRecords) : 0u;
 	// (53s) Merge Far Lights: Not Through Walls: the first group answers this frame's wall tests (kPairRecordBase), one per thread.
 	if (dtid.x < 8u && dtid.y < 8u && gi < kPairRecords && (famBits & kFamLightSelection) == 0u) {
@@ -2029,17 +1237,10 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const uint bodyRules = scanWord >> 8u;
 	// (53al) Params.w: K (bits 0 - 2) | kParamHairDensity | kParamClothCov | the hair density x 255 << 5 (RayTracing.cpp; all exact in a float).
 	const uint paramWord = uint(C.Params.w);
-	g_visAy = PointRulesWord();  // (53ay) (D9-56) the variant's rules
+	g_visAy = uint(C.Params.y) >> 10u;
 	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
-#if defined(RT_NEW_RULES) || defined(PL_DEBUG)
-	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth | kRoFixSoftTerm | kRoFixSkinMap);  // (fix54m) 0 in the old variants; (54n D1) + bit 15; (54p item 5) + bit 16
-#else
-	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth);  // (fix54m) 0 in the old variants
-#endif
+	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSmooth | kRoFixSoftTerm);  // RayLibFamilies.hlsli kFamRoSmooth, kFamSoftTerm
 	g_skinRelief = SKIN_RELIEF_OF(PointFamilyBits(), kFamSkinReliefShift);  // (contract T) Skin: Shallow Relief Tolerance
-#if defined(VIS_SKIN_MAP)
-	g_roFix |= (PointFamilyBits() & kFamSkinFade) != 0u ? kRoFixSkinFade : 0u;  // (V1 F2) family bit 18 by name (bit 17 above the shift is kFamOneStart)
-#endif
 	[branch] if ((paramWord & kParamHairDensity) != 0u)
 	{
 		g_visHairDensity = float((paramWord >> 5u) & 0xFFu) * (1.0 / 255.0);
@@ -2222,15 +1423,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		}
 		return;
 	}
-#if defined(RT_NEW_RULES) || defined(PL_DEBUG)
-	// (54n D1) Soft Terminator on Characters: the pixel's shading normal (applied only to character receivers with a horizon, SlotRayNew).
-	// (U3-1 / U3-3) Only for the switch-off arm of New Rules: Character Table (contract E2: SlotRayNew's trace-side term and the Skin Facing rule); the
-	// segment's arm (Ray Start and Character Table both on) reads no shading normal.
-	[branch] if ((g_roFix & (kRoFixSoftTerm | kRoFixSkinMap)) != 0u && (g_visAy & (kRulesRayStart | kRulesCharTable)) != (kRulesRayStart | kRulesCharTable))
-	{
-		g_shadeN = VisShadeNormalDecode(asuint(ShadeNormal[p]));
-	}
-#endif
 
 	// Normal from depth: per axis the neighbour with the smaller depth step (as the sun trace).
 	const int2 maxP = int2(C.RenderSize.xy) - 1;
@@ -2268,47 +1460,29 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		probeShared = (sunFlags & kSunOutProbed) != 0u;
 		rtSurface = probeShared ? (sunFlags & kSunOutRtSurfaceRaw) != 0u : SurfaceProbe(P, V, N, dist);
 	}
-	const bool darkSide = (flags & kFlagNoiseDarkSide) != 0u;  // (48k)
 	const bool softCut = (flags & kFlagSoftCut) != 0u;         // (49m)
-	// (53r) No Patches on Bodies: a body pixel (character skin, marked by PrepareCS in DepthMask's lowest mantissa bit; only with a body
-	// switch on is the bit a mark) and its switches.
-	// (F2-D) The new rules' arm (Ray Start and Character Table): a body pixel is the entry's alone (below: its opaque receiver), never last frame's mark.
-	bool bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && (g_visAy & (kRulesRayStart | kRulesCharTable)) != (kRulesRayStart | kRulesCharTable) &&
-	                 (asuint(DepthMask[p]) & 1u) != 0u;
-	const bool newRules = (g_visAy & kRulesRayStart) != 0u;    // (R1)
-	const bool charTable = (g_visAy & kRulesCharTable) != 0u;  // (R2)
+	// (53r) No Patches on Bodies: a body pixel is one whose receiving surface (the entry's, below) is an opaque character's.
+	bool bodyPixel = false;
 	const bool firstPerson = (flags & kFlagFirstPerson) != 0u;
 	g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 	g_roTracedErr = RayOriginTracedError(dist);
 	g_surfHit = SurfaceHitNone();
 	g_surfPixel = SURFACE_PIXEL_AT(p, depth);  // (U1-2) the pixel as the receiving surface's entry sees it, the same in every pass
 	g_sunCodes = (flags & kFlagSunCodes) != 0u;  // (U1-3) the sun output carries its no-answer codes this frame
-	const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kRoFirstPersonNear));
-	RL_UNANSWERED_ADD(7u, ((flags & kFlagCharacters) && !characters) ? 1u : 0u);  // (S3.1a) N12
-	// (53v item 6) No Shadow Ghost Next to Bodies: with characters in the BVH a marked pixel takes the body rules only where the receiver probe
-	// finds a character at the pixel itself (before the ranking, which the rules change); the probe's answer is the receiver for its rays.
-	BodyRecv recv = BodyRecvUnknown();  // (53r) the receiving character (probed on first need)
+	const bool characters = (flags & kFlagCharacters) != 0u;
+	BodyRecv recv = BodyRecvUnknown();  // the receiving character (code unknown: no characters in the scene)
 	uint bodyProbeRays = 0u;
-	// (R1) One receiver probe for every pixel inside a character's bounds (opaque and cut-out); the old rules' probes are skipped. (R2) The hidden
-	// third-person body is never a receiver in first person; an actor pixel of no other actor is the view model.
-	[branch] if (newRules && characters)
+	// (R1) One receiver probe for every pixel inside a character's bounds (opaque and cut-out). (R2) The hidden
+	// third-person body is never a receiver in first person.
+	[branch] if (characters)
 	{
 		recv.code = 0u;
 		[branch] if (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin))
 		{
-			recv = ReceiverAt(P, V, N, dist, firstPerson && charTable ? kOthersMask : kCharacterMasks, dist * 2.0 * C.RenderSize.w,
-				(g_visAy & kRulesMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u, bodyProbeRays);
+			recv = ReceiverAt(V, N, firstPerson ? kOthersMask : kCharacterMasks, bodyProbeRays);
 		}
-#if defined(VIS_SKIN_MAP)
-		// (54p item 5) Skin Facing From the Normal Map: does the rule run at this pixel (skin mark bit 0, the receiver, its shading normal)?
-		// (U3-1) Only in the switch-off arm of New Rules: Character Table (contract E2); the segment's arm reads no normal map.
-		[branch] if ((g_roFix & kRoFixSkinMap) != 0u && !charTable)
-		{
-			SkinMapBegin(recv, (g_visAy & kRulesMarks) != 0u && (asuint(DepthMask[p]) & 1u) != 0u, g_shadeN);
-		}
-#endif
-		// (54r F2) No view model rule (as the sun: TraceShadowsCS): a pixel without an answer traces no lamp (NO ANSWER, below); g_viewModel stays
-		// false. The first-person view's marks are left out where they are made (PrepareCS).
+		// (54r F2) No view model rule (as the sun: TraceShadowsCS): a pixel without an answer traces no lamp (NO ANSWER, below).
+		// The first-person view's marks are left out where they are made (PrepareCS).
 		bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && BodyRecvOpaque(recv);  // the ranking's body rules
 	}
 	// (U1-3) NO ANSWER: the receiving surface's entry could not tell this pixel's surface. No lamp is traced from it (no TMin stands in for the
@@ -2317,16 +1491,13 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// with the remainder, PLRem.z 1 (no sample: z unread). The D3D11 consumers fill it from a valid neighbour on its surface (PointDenoiseV2FastCS /
 	// PointDenoiseV2CS: the slots; PointRemainderCS: the remainder; package/Shaders/Common/NoAnswerFill.hlsli) or leave it to that fall-back. RayCounter
 	// word kNoAnswerWord: such pixels.
-	// (U2-3) The segment's arm (New Rules: Ray Start and Character Table): the pixel's receiving surface for the ray segment (RayOriginTable.hlsli
-	// RaySegmentOf), and NO ANSWER is its valid bit. Table off: never no answer (contract E2).
-	[branch] if (newRules && charTable)
-	{
-		g_plSurf = RecvSurface(recv, P, N, g_roDepthErr);
-		g_roSegArm = true;
-		ReferenceNormalStore(p, recv);  // (U3-3) the reference normal for Lighting's terminator term (Visibility.hlsli; null view unless this pass writes it)
-		SurfaceIdentityStore(p);  // (F2-D) the pixel's surface identity for the D3D11 no-answer fills (Visibility.hlsli; null view unless this pass writes it)
-	}
-	[branch] if (g_roSegArm && !RaySurfaceValid(g_plSurf))
+	// (U2-3) The pixel's receiving surface for the ray segment (RayOriginTable.hlsli
+	// RaySegmentOf), and NO ANSWER is its valid bit.
+	g_plSurf = RecvSurface(recv, P, N, g_roDepthErr);
+	g_roSegArm = true;
+	ReferenceNormalStore(p, recv);  // (U3-3) the reference normal for Lighting's terminator term (Visibility.hlsli; null view unless this pass writes it)
+	SurfaceIdentityStore(p);  // (F2-D) the pixel's surface identity for the D3D11 no-answer fills (Visibility.hlsli; null view unless this pass writes it)
+	[branch] if (!RaySurfaceValid(g_plSurf))
 	{
 #	if defined(PL_DEBUG)
 		if (dbgPixelOut)
@@ -2352,49 +1523,13 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		}
 		return;
 	}
-	[branch] if (!newRules && bodyPixel && characters && (bodyRules & kBody2OnBody) != 0u)
-	{
-#if defined(PL_DEBUG)
-		g_dbgLight = g_dbgProbePx ? kProbeRecvLight : 0xFFFFFFFFu;
-		g_dbgCount = 0u;
-		g_dbgListed = 0u;
-		g_dbgRay = kRayReceiver;
-#endif
-		recv = BodyKeyAt(P, V, N, dist, false, true, (bodyRules & (kBody2Smooth | kBody2DebugNormal)) != 0u, bodyProbeRays);
-#if defined(PL_DEBUG)
-		if (g_dbgProbePx)
-			DbgProbe.Store((kProbeLightBase + kProbeRecvLight * kProbeLightWords + 32u) * 4u, g_dbgCount);
-		g_dbgLight = 0xFFFFFFFFu;
-#endif
-		bodyPixel = recv.code != 0u;
-	}
-	// (53ay) kVisAyThisFrame (Receiver Found This Frame): inside a traced character's bounds, a pixel last frame's reprojected skin mark missed
-	// (movement start, a fast turn, hair edges) is a body receiver when this frame's probe finds an opaque character surface at the pixel itself
-	// (within kVisRecvOnCard behind it) and no drawn cut-out lies at the pixel (a card over the skin keeps the hair / clothing rules).
-	bool ayAdded = false;
-	[branch] if (!newRules && (g_visAy & kVisAyThisFrame) != 0u && !bodyPixel && recv.code == kBodyKeyUnknown && characters && softCut &&
-				 (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u &&
-				 (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin)))
-	{
-		const BodyRecv probed = BodyKeyAt(P, V, N, dist, false, true, (bodyRules & (kBody2Smooth | kBody2DebugNormal)) != 0u, bodyProbeRays);
-		bodyProbeRays += 1u;
-		[branch] if (BodyRecvOpaque(probed) && probed.behind <= kVisRecvOnCard && !VisCardAtPixel(P, V, max(0.25, 0.002 * dist), dist * 2.0 * C.RenderSize.w))
-		{
-			recv = probed;
-			bodyPixel = true;
-			ayAdded = true;
-		}
-	}
 	const bool bodyBeam = bodyPixel && (flags & kFlagBodyBeam) != 0u;
 	const bool bodyLamp = bodyPixel && (flags & kFlagBodyLamp) != 0u;
-	// (48k) The dark side's normal and N.L limit; (49m) Dark Side Test: Tolerant: the mean of the 1- / 2- / 4- / 8-pixel fits and a margin
-	// growing with their spread (kFlagDarkTolerant). (53r) The same fit is a body pixel's bodyN / bodyMargin (made here, before the ranking).
-	float3 darkN = NRank;
-	float darkLimit = 0.0;
+	// (53r) A body pixel's bodyN / bodyMargin: the mean of the 1- / 2- / 4- / 8-pixel depth fits and a margin growing with their spread (made here,
+	// before the ranking).
 	float3 bodyN = NRank;
 	float bodyMargin = kDarkMarginBase;
-	const bool tolerant = darkSide && (flags & kFlagDarkTolerant);
-	[branch] if (tolerant || bodyPixel)
+	[branch] if (bodyPixel || (bodyRules & kBody2DebugNormal) != 0u)
 	{
 		float3 nSum = N;
 		float minCos = 1.0;
@@ -2409,10 +1544,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		const float3 fitN = normalize(nSum);
 		const float spread = sqrt(max(2.0 * (1.0 - minCos), 0.0));  // the chord of the largest angle (about the angle in radians)
 		const float margin = clamp(kDarkMarginBase + kDarkMarginSpread * spread, kDarkMarginBase, kDarkMarginMax);
-		if (tolerant) {
-			darkN = fitN;
-			darkLimit = -margin;
-		}
 		bodyN = fitN;
 		bodyMargin = margin;
 	}
@@ -2518,53 +1649,12 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		}
 	}
 
-	const float bias = newRules ? g_roDepthErr : RayOriginOldBias(C.Bias.x, C.Bias.y, dist);  // (A2) RayOriginTable.hlsli
 	const float n0 = InterleavedGradientNoise(float2(p), PLFrame());
 	const float n1 = InterleavedGradientNoise(float2(p.yx) + float2(29.0, 61.0), PLFrame() * 7u + 3u);
-	// (53t item 4) Hair and Clothing: Same as Skin: a pixel the mark misses, inside a traced character's bounds (the receiver probe decides, in
-	// SlotRay, on first need).
-	// (53w) Without characters in the BVH: the actor mark (kBody2ClothMark, DepthMask bit 1).
-	// (F2-D) In the new rules' arm no mark names a character: without characters in the BVH there is none to find (a world pixel).
-	const bool clothCand = softCut && (bodyRules & kBody2Cloth) != 0u && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && !bodyPixel &&
-	                       (characters ? (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin)) :
-	                                     (!(newRules && charTable) && (bodyRules & kBody2ClothMark) != 0u && (asuint(DepthMask[p]) & 2u) != 0u));
-	// (53r) The receiving character for the body rules' rays (53v: once per pixel, at this one probe site; with item 6 the skin pixels already
-	// have it from before the ranking). Hair / clothing candidates accept an alpha-tested key (item 4); item 6 keeps every probe at the pixel.
-	[branch] if (recv.code == kBodyKeyUnknown && characters && (bodyPixel || clothCand))
-	{
-#if defined(PL_DEBUG)
-		g_dbgLight = g_dbgProbePx ? kProbeRecvLight : 0xFFFFFFFFu;
-		g_dbgCount = 0u;
-		g_dbgListed = 0u;
-		g_dbgRay = kRayReceiver;
-#endif
-		recv = BodyKeyAt(P, V, N, dist, !bodyPixel, !bodyPixel && (bodyRules & kBody2OnBody) != 0u, (bodyRules & (kBody2Smooth | kBody2DebugNormal)) != 0u, bodyProbeRays);
-#if defined(PL_DEBUG)
-		if (g_dbgProbePx)
-			DbgProbe.Store((kProbeLightBase + kProbeRecvLight * kProbeLightWords + 32u) * 4u, g_dbgCount);
-		g_dbgLight = 0xFFFFFFFFu;
-#endif
-	}
-	// (53ao) Other Actors: No Character TMin: which character this pixel belongs to. The receiver probe's answer (made above for skin pixels
-	// and for every pixel inside a traced character's bounds): a character's key = only its own instances keep the TMin; 0 = a world surface
-	// (the floor under her feet, a wall she leans on) = none keeps it, unless the raster marks (skin mark, actor mark) say the pixel is a
-	// character the probe missed (then kTMinAll: the old rule). A pixel inside the bounds the body rules did not probe (their switches off)
-	// gets its own key probe here (alpha-tested keys and the on-body tolerance, as item 4's hair / clothing probe), kept apart from recv so no
-	// other rule changes. Outside the bounds (every traced character lies inside its sphere): a world surface.
-	[branch] if (!newRules && (paramWord & kParamOtherTMin0) != 0u && characters)
-	{
-		uint code = recv.code;
-		[branch] if (code == kBodyKeyUnknown && (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin)))
-		{
-			code = BodyKeyAt(P, V, N, dist, true, true, false, bodyProbeRays).code;
-		}
-		if (code == kBodyKeyUnknown)
-			code = 0u;
-		const uint dmBits = asuint(DepthMask[p]);
-		const bool markedActor = (softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && (dmBits & 1u) != 0u) ||
-		                         ((bodyRules & kBody2ClothMark) != 0u && (dmBits & 2u) != 0u);
-		g_tminKey = code != 0u ? (code & 0xFFFFFFu) : (markedActor ? kTMinAll : 0u);
-	}
+	// (53t item 4) Hair and Clothing: Same as Skin: a pixel the mark misses, inside a traced character's bounds (read by the debug view Character Smooth
+	// Normal and the Ray Probe). (F2-D) No mark names a character: without characters in the BVH there is none to find (a world pixel).
+	const bool clothCand = softCut && (bodyRules & kBody2Cloth) != 0u && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && !bodyPixel && characters &&
+	                       (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin));
 	float threshold = max(total * C.Extra.x, C.Extra.y);
 	float stickyThreshold = max(total * C.Extra.x * 0.5, C.Extra.y);  // (46g) last frame's sources: half the share cut ((50n) the floors as new ones)
 	// The sun gate (outside the traced area the sun trace wrote 1: lit). (50n) Memoryless Per-Pixel Choice: the filtered sun visibility.
@@ -2644,8 +1734,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	uint rays = (((flags & kFlagRtSurface) && !probeShared) ? 1u : 0u) + bodyProbeRays;  // (46y) the surface probe above; (53v) the receiver probe
 	const bool beamSmooth = (flags & kFlagBeamSmooth) != 0u;  // (48a)
 	const bool noiseDecorrelate = (flags & kFlagNoiseDecorrelate) != 0u;  // (48k)
-	bool darkProbed = false;   // (48k) Consistent Dark Side: the traced-caster test made for this pixel (lazily, once)
-	bool darkTraced = false;   // ... its result
 	// (48a) Six slots (4 - 5 only with K > 4: otherwise bestIdx is 0 there and the slot is skipped at once).
 	float visA[6] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
 	uint idxA[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
@@ -2686,7 +1774,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		DbgHeaderStore(54u, count);
 		uint recvFlags;
 		DbgHeaderStore(59u, (recv.code != kBodyKeyUnknown && recv.code != 0u && (recv.code & kBodyFrontKnown) != 0u) ? DbgClassOf(recv.inst, recv.geom, recvFlags) : kPartNone);
-		DbgHeaderStore(63u, asuint(bias));
+		DbgHeaderStore(63u, asuint(g_roDepthErr));
 	}
 	float dbgBestC = -1.0;
 	uint2 dbgRec = uint2(0x80000000u, 0u);
@@ -2750,7 +1838,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		g_dbgPix = dbgPixelOut && (dbgLightSel == kDbgLightStrongest || dbgLightSel - 1u == k);
 #endif
 		const PLSource src = Sources[bestIdx[k] - 1u];
-		const SlotGeom g = MakeSlotGeom(src, bestIdx[k] - 1u, P, N, NRank, bias, flags);
+		const SlotGeom g = MakeSlotGeom(src, bestIdx[k] - 1u, P, N, flags);
 		// A point on the emitter's disc (R2 step per slot: the slots decorrelate).
 		float2 u = float2(frac(n0 + float(k) * 0.7548776662), frac(n1 + float(k) * 0.5698402910));
 		// (48a) Window Beams: Smooth Edges: the beam's disc sample from its own static pattern stepped along R2 per frame.
@@ -2795,8 +1883,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #if defined(PL_NEARSKIP)
 		g_nearSkip = false;
 #endif
-		const bool blocked = LightVisibilityB(kLvPointSlot)(src, g, RayOriginAlong(P, N, g.offset), u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
-			darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
+		const bool blocked = LightVisibilityB(kLvPointSlot)(src, g, u, P, N, dist, flags, characters, beamSmooth, bodyRules, recv, rays, tHit, len, skip, shadowAmount);
 #if defined(PL_NEARSKIP)
 		if (!blocked && !skip && g_nearSkip)
 			nearSkipBits |= 1u << k;
@@ -2968,7 +2055,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				lvRemSampled = true;
 #endif
 				const PLSource src = Sources[pick - 1u];
-				const SlotGeom g = MakeSlotGeom(src, pick - 1u, P, N, NRank, bias, flags);
+				const SlotGeom g = MakeSlotGeom(src, pick - 1u, P, N, flags);
 				float2 u = BeamSample(float2(p), PLFrame(), 6u);
 				[branch] if (flags & kFlagBlueNoise)
 				{
@@ -2987,8 +2074,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #if defined(PL_DEBUG)
 				g_dbgLight = 0xFFFFFFFFu;
 #endif
-				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, RayOriginAlong(P, N, g.offset), u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
-					darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
+				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, u, P, N, dist, flags, characters, beamSmooth, bodyRules, recv, rays, tHit, len, skip, shadowAmount);
 				const bool shadowed = blocked && !skip;
 				rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) * shadowAmount : 1.0;
 				// (54m) Fade at the Floor (kFamFadeFloor): the estimate fades to lit over sum g in [floor, 2 x floor] (the pixels under the floor take
@@ -3096,7 +2182,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				lvRemSampled = true;
 #endif
 				const PLSource src = Sources[pick - 1u];
-				const SlotGeom g = MakeSlotGeom(src, pick - 1u, P, N, NRank, bias, flags);
+				const SlotGeom g = MakeSlotGeom(src, pick - 1u, P, N, flags);
 				// The disc sample: the slots' rules with its own index (k = 6: never a slot's), so it is decorrelated from them.
 				float2 u = BeamSample(float2(p), PLFrame(), 6u);
 				[branch] if (flags & kFlagBlueNoise)
@@ -3127,8 +2213,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				DbgLightStore(49u, 6u);
 				DbgLightStore(36u, asuint(sumR));
 #endif
-				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, RayOriginAlong(P, N, g.offset), u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
-					darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
+				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, u, P, N, dist, flags, characters, beamSmooth, bodyRules, recv, rays, tHit, len, skip, shadowAmount);
 #if defined(PL_DEBUG)
 				DbgLightStore(32u, g_dbgCount);
 				DbgLightStore(33u, g_dbgListed);
@@ -3206,15 +2291,12 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			RayCounter.InterlockedAdd(kAzUnreadWord * 4u, unreadSum, previousAz);
 		}
 	}
-	// (53ay) RayCounter words [10] body receivers this frame, [11] of which found by this frame's probe alone (Receiver Found This Frame).
+	// (53ay) RayCounter word [10]: body receivers this frame.
 	{
 		const uint bodyCount = WaveActiveCountBits(bodyPixel);
-		const uint addedCount = WaveActiveCountBits(ayAdded);
 		if (WaveIsFirstLane() && bodyCount > 0u) {
 			uint previousBody;
 			RayCounter.InterlockedAdd(kAyBodyWord * 4u, bodyCount, previousBody);
-			if (addedCount > 0u)
-				RayCounter.InterlockedAdd(kAyAddedWord * 4u, addedCount, previousBody);
 		}
 	}
 	// (48c) Extra Lights Where Crowded: per wave, the pixels with an extra rank traced / wanting PLWide for one (F7 rt_pl_extra_pct with the
@@ -3323,13 +2405,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #if defined(RL_UNANSWERED_ON)
 		{
 #endif
-			// start and character TMin) takes TraceFromWaterSeg; any of them off: as before (contract E2: One Start off keeps the 6-unit TMin unless kBody2WaterTMin0)
-		{
-			[branch] if (g_roSegArm && (PointFamilyBits() & kFamOneStart) != 0u)
-				PLWaterVis[p] = TraceFromWaterSeg(p, idx, waterDist, flags, n0, n1, waterRays);
-			else
-				PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, ((bodyRules & kBody2WaterTMin0) != 0u || (PointFamilyBits() & kFamOneStart) != 0u) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z), waterRays);
-		}
+			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, waterRays);
 #if defined(RL_UNANSWERED_ON)
 			// (S3.1a) N8: the lights reaching the pixel that the water trace does not trace (slots 4 - 5, no slot).
 			const uint lvWaterSlots = (idxA[0] != 0u ? 1u : 0u) + (idxA[1] != 0u ? 1u : 0u) + (idxA[2] != 0u ? 1u : 0u) + (idxA[3] != 0u ? 1u : 0u);

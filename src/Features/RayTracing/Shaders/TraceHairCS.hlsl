@@ -56,32 +56,25 @@ RWTexture2D<uint4> HairLayer : register(u8);
 
 static const uint kHairPoints = 1u;       // PLIdx holds this frame's slots: trace them
 static const uint kHairSun = 2u;          // trace the sun
-static const uint kHairFirstPerson = 4u;  // the player is in first person: nothing nearer than kRoFirstPersonNear (the third-person body)
+static const uint kHairFirstPerson = 4u;  // the player is in first person: the hidden third-person body is no receiver
 // 8u: (53aj draft) the 3 x 3 group filter -- removed (harness 53aj: it doubled the error of the accumulated result, the upscaler's history
 // already takes the noise of one ray per light per frame).
 static const uint kHairStoch = 16u;       // the wearer's own hair cards by Partial Transmission (53af C, Visibility.hlsli kVisHairStoch)
 static const uint kHairOwn = 32u;         // Hair: Own Shadow Rays: hair receivers (the camera probe's hair cards)
 static const uint kHairTrans = 64u;       // (53aj B5) skin receivers: the transmission visibility (scene + other actors, the own body ignored)
-static const uint kHairSkinMark = 128u;   // DepthMask bit 0 (the skin mark) is valid this frame: only marked pixels are skin receivers
 static const float kTransFrontCos = 0.5;  // a light this far in front of the skin (N . L above it) transmits nothing: no ray (no answer)
 static const uint kTransEntry = 0x80000000u;  // HairLayer.x of a skin (transmission) entry: sign bit + tag (distance -0: never a hair match)
 // (53al2) Hair Shadow Density (RayTracing.cpp kHairFlagDensity): hair cards shadow a hair pixel (and, 53ap, the B5 skin receivers' transmission ray) by density x coverage (Visibility.hlsli
 // VisDensityBlocks; the density x 255 in bits 8 - 15 of Params.x). Own Clothing Cut-outs: Average Coverage does not apply to hair receivers
-// (this pass has no character TMin split to fix: every cut-out is tested from kRoOldHairTMin at its ray-tracing alpha test, as before).
-static const uint kHairDensity = 0x10000u;  // (53ap) bit 16: 32 - 128 are kHairOwn / kHairTrans / kHairSkinMark, 8 - 15 the density
+// (this pass has no character TMin split to fix: every cut-out is tested at its ray-tracing alpha test).
+static const uint kHairDensity = 0x10000u;  // (53ap) bit 16: 32 - 64 are kHairOwn / kHairTrans, 8 - 15 the density
 // (53ax) bit 17: deterministic transmittance for the coverage candidates (Visibility.hlsli g_visTransmit; RayTracing.cpp kHairFlagTransmit):
 // hair under Hair Shadow Density and own hair under Partial Transmission scale the ray's light instead of the per-ray coin flip.
 static const uint kHairTransmit = 0x20000u;
 static uint g_hairBudgetRays = 0u;  // (53az) this pixel's character rays that went past the cut-out budget (RayCounter word 12)
 static const uint kHairRayWord = 8u;      // RayCounter words: [8] rays of this pass (not in [0]: the point trace's count stays its own), [9] hair pixels answered
 static const uint kHairPixelWord = 9u;
-// (A2) The hair pass's new-rules twin (TraceHairRulesCS) and diagnostic twin: the receiver starts and the character TMin are RayOriginTable.hlsli's --
-// a hair receiver is a card receiver (RayOriginCard: the hit, off the card to the ray's side by the traced error bound; its own triangle excluded by
-// id; TMin RayOriginCharTMin(kRoRecvHair) = 0), a skin (B5) receiver a depth surface (RayOriginScene). With "New Rules: Ray Start: One Start in Every
-// Pass" off (kHairOneStart clear) the old rules' row: from the point itself, TMin kRoOldHairTMin.
-static const uint kHairOneStart = 0x40000u;
 static const uint kHairSkinReliefShift = 19u;  // (contract T) bits 19 - 26: Skin: Shallow Relief Tolerance, thousandths of a unit (SurfaceHit.hlsli g_skinRelief)
-static float g_hairCharTMin = kRoOldHairTMin;  // HairCharBlocked's TMin
 static uint g_recvMask = 0x06u;           // (R2) the receiver probes' mask
 static const uint kHairProbeBudget = 32u; // rejected (undrawn) cut-out candidates of the camera probe; past it: no answer
 static const uint kHairNone = 63u;
@@ -101,7 +94,7 @@ static const float kHairSunTan = 1.0e-3;  // a sun cone narrower than this: the 
 #define RL_MASK g_recvMask
 #include "RayLibTrace.inl"
 
-/// The character ray of a hair receiver (step 2): every character hit from kRoOldHairTMin on blocks, except the receiving triangle, the carrier's
+/// The character ray of a hair receiver (step 2): every character hit blocks, except the receiving triangle, the carrier's
 /// own instances past ownerTMax (owner != 0) and undrawn cut-out texels; the wearer's own hair cards by VisOwnCutBlocks (a_stoch: Partial
 /// Transmission), other cut-outs by AlphaBlocks ((53al2) VisCutBlocks: hair cards under Hair Shadow Density); past kAlphaCandidateBudget rejected cut-out candidates the ray counts as blocked.
 // (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_HAIR_CHAR_BLOCKED (its rule logic in RayLibFilters.inl).
@@ -111,7 +104,7 @@ static const float kHairSunTan = 1.0e-3;  // a sun cone narrower than this: the 
 	uint recvPrim, float footprint, bool a_stoch, out float o_tHit)
 #define RL_ORIGIN origin
 #define RL_DIR dir
-#	define RL_TMIN g_hairCharTMin
+#define RL_TMIN kRaySegTMin
 #define RL_TMAX tMax
 #define RL_FLAGS RAY_FLAG_NONE
 #define RL_MASK mask
@@ -132,20 +125,6 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 	return u;
 }
 
-/// (53aj B5) The character whose surface the depth buffer holds at this pixel: the closest drawn character hit within a_tMin .. a_tMax (a short
-/// segment around the depth-buffer distance), its key in o_key. False: the surface is not a character's (or not drawn there).
-// (S1.3 C4) A probe on RayLib's core (decision 2): row kChar, filter RL_F_SURFACE_KEY (its logic in RayLibFilters.inl).
-#define RL_ROW kChar
-#define RL_FILTER RL_F_SURFACE_KEY
-#define RL_SIGNATURE bool SurfaceKey(float3 dir, float tMin, float tMax, out uint o_key)
-#define RL_ORIGIN float3(0.0, 0.0, 0.0)
-#define RL_DIR dir
-#define RL_TMIN tMin
-#define RL_TMAX tMax
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK g_recvMask
-#include "RayLibTrace.inl"
-
 /// (53aj B5) The transmission ray's character part: every other actor blocks (cut-outs at their RT alpha test, budget as the point trace), the
 /// receiving character's body never does (the light passes through the body: its thickness is the transmittance's business) -- its own hair
 /// cards do, by the point trace's own-hair rule (VisOwnCutBlocks, a_stoch: Partial Transmission), as a shadow map would hold them; a carried light's
@@ -163,11 +142,10 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 #define RL_MASK mask
 #include "RayLibTrace.inl"
 
-// (U2) The hair pass's rays of the segment's arm (New Rules: Ray Start, Character Table and One Start): every ray from the ray segment of the
+// (U2) The hair pass's rays: every ray from the ray segment of the
 // pixel's receiving surface (a_s: the hair card the camera probe met, or the skin receiver's record) -- TracePointLightsCS PointSeg toward a lamp's
 // point (the fixture clearance, the carrier's yield, an interior beam's box exit), the scene bound C.Extra.x toward the sun -- the scene ray and the
-// character ray from the same segment, its direction and its distance to the lamp from the moved start (no longer the receiver point's). The
-// rules around the rays (the transmission front, the own body, the hair cards, the source strength) as they were.
+// character ray from the same segment, its direction and its distance to the lamp from the moved start.
 float HairLampSeg(RaySurface a_s, PLSource src, float3 a_target, bool a_beamLike, bool a_skin, uint recvKey, uint recvInst, uint recvGeom, uint recvPrim,
 	float footprint, bool a_stoch, bool a_transmit, inout uint rays)
 {
@@ -299,9 +277,8 @@ groupshared float gsHairDist[64];
 	const float tSurfTol = max(0.5, 0.002 * tSurface);  // (B5) the depth-buffer surface's own character: within this of tSurface
 	const float tEnd = surface ? tSurface + tSurfTol : tMax;
 	// (R2) In first person the hidden third-person body is told by identity: it is never a receiver (the probes' mask), at any distance.
-	const bool charTable = (g_visAy & kRulesCharTable) != 0u;
-	const float tMin = ((hairFlags & kHairFirstPerson) != 0u && !charTable) ? kRoFirstPersonNear : kRoHairNear;
-	g_recvMask = ((hairFlags & kHairFirstPerson) != 0u && charTable) ? kNpcMask : kCharacterMasks;
+	const float tMin = kRoHairNear;
+	g_recvMask = (hairFlags & kHairFirstPerson) != 0u ? kNpcMask : kCharacterMasks;
 	bool write = false;  // inside a character's bounds: this pixel's entry is written (answer or none)
 	bool hair = false;
 	bool skin = false;  // (B5) a skin (transmission) receiver: the depth-buffer surface of character recvKey
@@ -310,7 +287,7 @@ groupshared float gsHairDist[64];
 	float tHair = 0.0;
 	uint recvKey = 0u, recvInst = 0u, recvGeom = 0u, recvPrim = 0u;
 	float2 recvBary = 0.0;  // (U2-1) the hair receiver's hit (its triangle's geometric normal)
-	RaySurface hairSurf = RaySurfaceMake(0.0, 0.0, 0.0, kRaySurfNone);  // (U2) the receiving surface of the segment's arm (hair or skin)
+	RaySurface hairSurf = RaySurfaceMake(0.0, 0.0, 0.0, kRaySurfNone);  // (U2) the receiving surface (hair or skin)
 	[branch] if (inside && tEnd > tMin && (SphereOnSegment(float3(0.0, 0.0, 0.0), dir, tEnd, C.Spheres[0]) || SphereOnSegment(float3(0.0, 0.0, 0.0), dir, tEnd, C.Spheres[1])))
 	{
 		write = true;
@@ -320,15 +297,14 @@ groupshared float gsHairDist[64];
 			const float3 P = dir * tHair;
 			hair = !(P.x < C.Rect.x || P.y < C.Rect.y || P.x > C.Rect.z || P.y > C.Rect.w);  // the TLAS holds the scene inside the traced rect only
 		}
-		// (53aj B5) No hair answer: a skin receiver where the depth-buffer surface is a character's (the skin mark when it is valid), inside the rect.
-		// (U1-2) The skin (transmission) receiver is the depth-buffer surface: with the character table and One Start it is the receiving
+		// (53aj B5) No hair answer: a skin receiver where the depth-buffer surface is a character's inside the rect.
+		// (U1-2) The skin (transmission) receiver is the depth-buffer surface: the receiving
 		// surface's entry's (SurfaceHitAt), as in every other pass; no valid surface there: no skin receiver, so this pixel's entry holds no
 		// transmission answer (the hair layer's existing "none"). The HAIR receiver above (a blended card that writes no depth, found along the
 		// view ray in front of the depth surface: HairProbe) is not this entry's: contract U1-2's one registered exception, left to U4 / U5.
 		// (F2-D) Which pixel is skin is this frame's geometry's: the entry's found triangle (its geometry's skin bit, ShapeClassify IsSkinMaterial;
-		// without an answer, the surface that leaves it without one), never last frame's skin mark (kHairSkinMark: the table-off arm, E2).
-		const bool skinEntry = (g_visAy & kRulesCharTable) != 0u && (g_visAy & kRulesRayStart) != 0u && (hairFlags & kHairOneStart) != 0u;
-		[branch] if (skinEntry && !hair && (hairFlags & kHairTrans) && surface)
+		// without an answer, the surface that leaves it without one).
+		[branch] if (!hair && (hairFlags & kHairTrans) && surface)
 		{
 			const float3 Ps = PositionAt(p, depth);
 			[branch] if (!(Ps.x < C.Rect.x || Ps.y < C.Rect.y || Ps.x > C.Rect.z || Ps.y > C.Rect.w) && (RayOriginInBounds(Ps, C.Spheres[0]) || RayOriginInBounds(Ps, C.Spheres[1])))
@@ -354,12 +330,6 @@ groupshared float gsHairDist[64];
 				}
 			}
 		}
-		[branch] if (!skinEntry && !hair && (hairFlags & kHairTrans) && surface && ((hairFlags & kHairSkinMark) == 0u || (asuint(DepthMask[p]) & 1u) != 0u))
-		{
-			const float3 Ps = PositionAt(p, depth);
-			skin = !(Ps.x < C.Rect.x || Ps.y < C.Rect.y || Ps.x > C.Rect.z || Ps.y > C.Rect.w) && SurfaceKey(dir, max(tSurface - tSurfTol, tMin), tEnd, recvKey);
-			rays += 1u;
-		}
 	}
 	rays += write ? 1u : 0u;
 	float4 vis = -1.0;
@@ -370,25 +340,16 @@ groupshared float gsHairDist[64];
 		const float tRecv = hair ? tHair : tSurface;
 		const float3 P = hair ? dir * tHair : PositionAt(p, depth);
 		const float footprint = tRecv * 2.0 * C.RenderSize.w;
-		const bool oneStart = (hairFlags & kHairOneStart) != 0u && (g_visAy & kRulesRayStart) != 0u;
-		g_hairCharTMin = oneStart ? RayOriginCharTMin(kRoRecvHair) : kRoOldHairTMin;
 		const float startTracedErr = RayOriginTracedError(tRecv);
-		const float startDepthErr = RayOriginDepthError(tRecv, length(PositionAt(p, 0.0)));
-		// (U2) The segment's arm (the skin receiver's entry runs exactly there: New Rules: Ray Start, Character Table, One Start in Every Pass). A hair
-		// receiver's surface: the card the camera probe met (its hit on the view ray, its record's geometric normal -- without a record the view ray's
+		// (U2) A hair receiver's surface: the card the camera probe met (its hit on the view ray, its record's geometric normal -- without a record the view ray's
 		// direction is the only side known --, the traced bound of the probe's path); a two-sided card. The skin receiver's: made with its entry.
-		const bool segArm = (g_visAy & kRulesCharTable) != 0u && oneStart;
-		g_roSegArm = segArm;
-		[branch] if (segArm && hair)
+		g_roSegArm = true;
+		[branch] if (hair)
 		{
 			float3 cardNg, cardNs;
 			CharSurfaceRecord cardSurface;
 			const bool cardRecord = SurfaceNormalsAt(recvInst, recvGeom, recvPrim, recvBary, cardNg, cardNs, cardSurface);
 			hairSurf = RaySurfaceMake(P, cardRecord ? cardNg : -dir, startTracedErr, kRaySurfTwoSided);
-		}
-		[branch] if (segArm)
-		{
-			g_hairCharTMin = kRaySegTMin;  // (U2-2) the segment's TMin
 		}
 		// (B5) The skin's normal from depth (per axis the neighbour with the smaller depth step, as the point trace): lights in front of it
 		// (N . L > kTransFrontCos) transmit nothing through it, so they get no ray (and no answer).
@@ -430,61 +391,9 @@ groupshared float gsHairDist[64];
 				sincos(6.2831853 * u.y, sn, cs);
 				const float emitter = SourceEmitter(src, isAim, softBeam, len0, beamTan);
 				const float3 target = rayTarget + (T * cs + B * sn) * (sqrt(u.x) * emitter);
-				[branch] if (segArm)  // (U2) the segment's arm
-				{
-					if (skin && dot(N, Ln) > kTransFrontCos)
-						continue;  // (B5) lit from the front: no transmission, no answer
-					vis[k] = HairLampSeg(hairSurf, src, target, beamLike, skin, recvKey, recvInst, recvGeom, recvPrim, footprint, stoch, transmit, rays);
-					continue;
-				}
-				const float3 L = target - P;
-				const float len = length(L);
-				const float3 rd = L / max(len, 1e-3);
-				float tMaxL = len - asfloat(src.Info.y);
-				if (beamLike)
-					tMaxL = min(tMaxL, ExitDistance(P, rd));
 				if (skin && dot(N, Ln) > kTransFrontCos)
 					continue;  // (B5) lit from the front: no transmission, no answer
-				vis[k] = 1.0;
-				if (tMaxL <= g_hairCharTMin)
-					continue;  // inside the fixture clearance: lit (as the point trace's skip)
-				float tHit;
-				g_visTrans = 1.0;  // (53ax) this ray's transmittance through the coverage candidates
-				g_visTransmit = transmit;
-				LightSample light = (LightSample)0;
-				light.L = rd;
-				light.dist = tMaxL;
-				const float3 start = !oneStart ? RayOriginOldHairStart(P) : (hair ? RayOriginCard(P, -dir, rd, startTracedErr) : RayOriginScene(P, N, startDepthErr));
-				ReceiverCtx rc = (ReceiverCtx)0;
-				rc.P = start;
-				rc.receiverClass = kRcForward;
-				rc.flags = beamLike ? kBeamCull : RAY_FLAG_NONE;
-				rc.mask = kSceneMask;
-				rc.footprint = footprint;
-				LightVisResult lv = LightVisibility(rc, light, kLvHairPoint);
-				tHit = lv.tHit;
-				bool blocked = lv.V == 0.0;
-				rays += 1u;
-				[branch] if (!blocked)
-				{
-					// (46d) The player's own light: the player is not tested, only the other actors; (46e / 46q) a carried light: the carrier only
-					// farther than the clearance from the light.
-					const bool ownLight = (src.Info.x & kSourceNoPlayer) != 0u;
-					const uint owner = src.Info.w & kOwnerMask;  // (R2) + kCarriedHand
-					const float ownerTMax = RayOriginOwnerTMax(len, C.Extra.w);
-					if (skin)
-						blocked = ExtCharBlocked(start, rd, tMaxL, ownLight ? kNpcMask : kCharacterMasks, recvKey, owner, ownerTMax, footprint, stoch, tHit);
-					else
-						blocked = HairCharBlocked(start, rd, tMaxL, ownLight ? kNpcMask : kCharacterMasks, owner, ownerTMax, recvKey, recvInst, recvGeom, recvPrim,
-							footprint, stoch, tHit);
-					rays += 1u;
-				}
-				if (blocked)
-					vis[k] = 1.0 - SourceStrength(src, true, tHit, len);  // (53q) a weak source's shadow scaled as the point trace's
-				else if (g_visTrans < 1.0)
-					vis[k] = 1.0 - (1.0 - g_visTrans) * SourceStrength(src, true, 0.0, len);  // (53ax) a partial shadow (a contact layer)
-				g_visTransmit = false;
-				g_visTrans = 1.0;
+				vis[k] = HairLampSeg(hairSurf, src, target, beamLike, skin, recvKey, recvInst, recvGeom, recvPrim, footprint, stoch, transmit, rays);
 			}
 		}
 		const float3 Ls = normalize(C.Sun.xyz);
@@ -501,47 +410,10 @@ groupshared float gsHairDist[64];
 				sincos(6.2831853 * u.y, sn, cs);
 				sd = normalize(Ls + (T * cs + B * sn) * (sqrt(u.x) * C.Sun.w));
 			}
-			float tHit;
 			// (B5) The casters left to the game's sun shadow map (not in the TLAS: trees, grass, cut-outs as the per-kind menu leaves them): the engine's
 			// mask, which holds only those (Ray Tracing keeps the traced kinds out of its cascades), at 0 here (DepthMask's sign, PrepareCS) blocks too.
 			const bool engineShadow = skin && (asuint(DepthMask[p]) & 0x80000000u) != 0u;
-			[branch] if (segArm)  // (U2) the segment's arm
-			{
-				sunVis = HairSunSeg(hairSurf, sd, engineShadow, skin, recvKey, recvInst, recvGeom, recvPrim, footprint, stoch, transmit, rays);
-			}
-			else
-			{
-			const float3 sunStart = !oneStart ? RayOriginOldHairStart(P) : (hair ? RayOriginCard(P, -dir, sd, startTracedErr) : RayOriginScene(P, N, startDepthErr));
-			g_visTrans = 1.0;  // (53ax)
-			g_visTransmit = transmit;
-			bool blocked = engineShadow;
-			[branch] if (!blocked)
-			{
-				LightSample sun = (LightSample)0;
-				sun.L = sd;
-				sun.dist = C.Extra.x;
-				ReceiverCtx rc = (ReceiverCtx)0;
-				rc.P = sunStart;
-				rc.receiverClass = kRcForward;
-				rc.mask = kSceneMask;
-				rc.footprint = footprint;
-				const LightVisResult lv = LightVisibility(rc, sun, kLvHairSun);
-				tHit = lv.tHit;
-				blocked = lv.V == 0.0;
-				rays += 1u;
-			}
-			[branch] if (!blocked)
-			{
-				if (skin)
-					blocked = ExtCharBlocked(sunStart, sd, C.Extra.x, kCharacterMasks, recvKey, 0u, 0.0, footprint, stoch, tHit);
-				else
-					blocked = HairCharBlocked(sunStart, sd, C.Extra.x, kCharacterMasks, 0u, 0.0, recvKey, recvInst, recvGeom, recvPrim, footprint, stoch, tHit);
-				rays += 1u;
-			}
-			sunVis = blocked ? 0.0 : g_visTrans;  // (53ax) g_visTrans 1 unless transmit
-			g_visTransmit = false;
-			g_visTrans = 1.0;
-			}
+			sunVis = HairSunSeg(hairSurf, sd, engineShadow, skin, recvKey, recvInst, recvGeom, recvPrim, footprint, stoch, transmit, rays);
 		}
 	}
 

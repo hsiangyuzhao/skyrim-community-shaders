@@ -1,19 +1,11 @@
 #ifndef RAY_ORIGIN_TABLE_HLSLI
 #define RAY_ORIGIN_TABLE_HLSLI
-// (A2) RayOrigin, part 1: the receiver table (constants, error bounds, kinds, starts, character TMin, the smooth lift). No ray queries: Visibility.hlsli
-// includes this part at its top (its constants are the library's), RayOrigin.hlsli (part 2, the restart queries) where it always was, so the
-// kernels' intrinsic order and their old variants' DXIL stay as they were (spec-r1-r2 A13).
-// (R1, specs\spec-r1-r2.md section 2.1) RayOrigin: the one ray start of the new rules. A ray starts on the surface, moved off it by the BOUND of the
+// (A2) RayOrigin, part 1: the receiver table (constants, error bounds, kinds, the ray segment, the smooth lift). No ray queries: Visibility.hlsli includes
+// this part at its top (its constants are the library's), RayOrigin.hlsli is part 2, the restart queries.
+// (R1, specs\spec-r1-r2.md section 2.1) RayOrigin: the one ray start. A ray starts on the surface, moved off it by the BOUND of the
 // position's floating-point error along the geometric normal (Waechter & Binder, "A Fast and Robust Method for Avoiding Self-Intersection", RTG ch. 6;
 // the variant of RTX Remix: along the geometric normal, the error summed over the transforms). No tuned bias, no TMin, no grazing term.
-//
-// The new rules' bits of the rules word (Params.y >> 10 of the sun, point and hair traces; RayTracing.h RulesWord). 0 - 6 are the old rules', 7 - 9 the replay's.
-static const uint kRulesRayStart = 1u << 10u;   // R1
-static const uint kRulesCharTable = 1u << 11u;  // R2 (set only with R1)
-static const uint kRulesCarried = 1u << 12u;    // R2: this frame's scene holds the carried groups (hands, held items); old recordings do not
-static const uint kRulesMarks = 1u << 13u;      // DepthMask's two low bits are this frame's skin and actor marks (else depth bits: never read them)
-// A character pixel (marked) where the receiver probe finds no traced surface: the traced mesh is another pose or level of the drawn one. Ray start bias by
-// the known mismatch of the casting mesh (Call of Duty: Modern Warfare's per-caster tBias): the old character TMin. Only for those pixels.
+// Hair on its own hair: an own hair card nearer than this along the ray is not tested (RayLibFilters.inl CharacterTable; spec-r1-r2 A12).
 static const float kMismatchTMin = 6.0;
 
 // The float spacing of the world coordinates (|x| up to 262144 units): the rasteriser's and the ray tracer's object transforms each round once.
@@ -24,7 +16,7 @@ static const float kRoTraversal = 256.0 / 8388608.0;
 // point at device depth 0). Four steps of 2^-24: the stored depth, the NDC coordinate, two matrix rows.
 static const float kRoDepthSteps = 4.0 / 16777216.0;
 
-// This pixel's bounds, set once in a kernel's main under the new rules.
+// This pixel's bounds, set once in a kernel's main.
 static float g_roDepthErr = 0.0;
 static float g_roTracedErr = 0.0;
 
@@ -41,24 +33,14 @@ float RayOriginDepthError(float a_r, float a_rNear)
 }
 
 // ---- (A2, plan-unification "起点、法线、分类各一份") The receiver's ray starts: ONE table for every pass (sun, points, remainder, AO, hair,
-// reflections, fog). Every kernel takes its start, its character TMin and its receiver tolerance from here; the values that legitimately differ
-// are named rows below, each with its precedent, never a kernel's own copy. (Waechter & Binder, RTG ch. 6: one offset function; Hanika 2021,
-// RTG II ch. 4: one smooth start.) The old rules' per-kernel biases (Bias.x - w, the 2 - 6 u point ramp, the AO graze offset) stay in the old
-// arm only, untouched, until D2 is accepted (spec-r1-r2 section 3).
+// reflections, fog). Every kernel takes its start, its TMin and its tolerance from here. (Waechter & Binder, RTG ch. 6: one offset function;
+// Hanika 2021, RTG II ch. 4: one smooth start.)
 //
 // The raster / ray tracing mismatch of animated geometry (skinning, wind, a one-frame-old pose): a traced surface within this of the pixel is the
-// drawn one (the receiver probe's acceptance, the world restart's own-surface reach). The old rules add a distance term (0.002 / u, at most 1.75 u).
+// drawn one (the world restart's own-surface reach).
 static const float kRoMeshTolerance = 0.75;
-static const float kRoMeshTolPerUnit = 0.002;
-static const float kRoMeshTolMax = 1.75;
-// The receiver probe reaches this far to either side of the pixel (along the view ray, else along the depth normal).
-static const float kRoProbeReach = 4.0;
-
-/// The receiver probe's acceptance window (Visibility.hlsli ReceiverAt / BodyKeyAt, TraceAOCS, TraceReflectCS): the mesh mismatch plus, (R2) with the
-/// character table, nothing that depends on the camera but the depth's own error (g_roDepthErr, set first); the old distance term otherwise.
-/// A macro: as a function call it reordered the point kernel's intrinsic declarations, and its old variants' DXIL must stay byte-identical (A13).
-#define RayOriginReceiverTolerance(a_dist, a_charTable) \
-	((a_charTable) ? kRoMeshTolerance + g_roDepthErr : min(kRoMeshTolerance + kRoMeshTolPerUnit * (a_dist), kRoMeshTolMax))
+/// The world restart's own-surface reach (RayOrigin.hlsli): the mesh mismatch plus the depth's own error (g_roDepthErr, set first).
+#define RayOriginReceiverTolerance() (kRoMeshTolerance + g_roDepthErr)
 
 // ---- (U1-2, refout contract "character RT shadow" U1) The receiving surface's ONE entry (SurfaceHit.hlsli SurfaceHitAt).
 // The acceptance of a traced surface as the drawn one is an ERROR INTERVAL, not a tuned distance (the report's section 3.2): the drawn point and the
@@ -79,7 +61,6 @@ static const uint kRoRecvWorld = 0u;   // a world surface (or no character at th
 static const uint kRoRecvSmooth = 1u;  // an opaque character triangle with a surface record: the Hanika start (direct light only)
 static const uint kRoRecvFlat = 2u;    // an opaque character triangle without a record (or a pass without the records): the probe hit, off its side
 static const uint kRoRecvCard = 3u;    // a drawn character cut-out (a hair card, lace): the probe hit, off the card to the ray's side
-static const uint kRoRecvMissed = 4u;  // a marked character pixel without a traced surface at it (another pose / LOD of the drawn mesh)
 static const uint kRoRecvHair = 5u;    // kRoRecvCard, and hair
 // (U1-3) NO ANSWER: the receiving surface's entry (SurfaceHit.hlsli SurfaceHitAt) could not tell the pixel's surface (a traced character surface met on
 // the view ray in front of the pixel and none accepted, more than one surface, the surface at the pixel of an older version without a bound). The passes trace
@@ -94,77 +75,21 @@ static const float kRoRecvBoundsMargin = 8.0;
 
 /// The scene ray's start: the pixel, moved off its surface by the depth's error bound -- also on a character (its mesh is not in the scene; a foot sunk
 /// into the floor must not start below the floor).
-/// (Macros, here and below: as function calls they reordered the old variants' intrinsic declarations, spec-r1-r2 A13.)
 #define RayOriginScene(a_P, a_N, a_depthErr) ((a_P) + (a_N) * (a_depthErr))
 
-/// The start on a probe hit (a point the ray tracer found): off the hit along a_n (its visible side) by the traced error bound a_err.
-#define RayOriginProbeHit(a_hit, a_n, a_err) ((a_hit) + (a_n) * (a_err))
-
-/// A card receiver (kRoRecvCard / kRoRecvHair: a hair card, lace) has two lit sides: its start is the probe hit, off the card to the ray's side by the
-/// traced error bound (Waechter & Binder: the offset goes to the side the ray leaves from).
-#define RayOriginCard(a_hit, a_n, a_dir, a_err) ((a_hit) + (a_n) * (dot((a_n), (a_dir)) >= 0.0 ? (a_err) : -(a_err)))
-
-/// The OLD rules' offset along the normal (Bias.x + Bias.y x distance: a tuned bias, not an error bound) and their character TMin (Bias.z / Bias.w):
-/// rows of this table only for the new-rules variants' switch-off arms (e.g. One Start in Every Pass off) until those switches are retired.
-#define RayOriginOldBias(a_bx, a_by, a_dist) ((a_bx) + (a_by) * (a_dist))
-/// The old rules' hair-pass character TMin (TraceHairCS: from the hair hit itself, the receiving triangle excluded by id).
-static const float kRoOldHairTMin = 0.02;
-/// The old rules' hair-pass start: the receiver point itself (no offset; kRoOldHairTMin and the receiving triangle's id keep the ray off it).
-#define RayOriginOldHairStart(a_P) (a_P)
-/// A start moved a_off along a_dir (TraceFogCS: a froxel point's rays toward the light / the sun).
+/// A start moved a_off along a_dir (the probes' and lookup rays' starts).
 #define RayOriginAlong(a_P, a_dir, a_off) ((a_P) + (a_dir) * (a_off))
-/// (R1) A point in air (a fog froxel) has no surface and no position error to leave: its rays start at it.
-static const float kRoAirStart = 0.0;
-/// The old rules' fixed start offset of the fog pass (C.Lights.z, a tuned distance along the normal / the ray): the switch-off arm of its
-/// kFlagRayStart until that switch is retired.
-#define RayOriginOldOffset(a_off) (a_off)
-/// The old rules' character TMin (C.Bias.z of the point and reflection passes: a tuned distance), the switch-off arm of One Start in Every Pass.
-#define RayOriginOldCharTMin(a_bz) (a_bz)
-/// The sun pass's old character TMin (its C.Bias.w: the character ray ignores hits closer than this) and its coverage probe length (C.Bias.z:
-/// the probes start this far in front of the pixel, on the view ray). Old rules' rows, until those rules are retired.
-#define RayOriginOldSunCharTMin(a_bw) (a_bw)
+/// The sun pass's coverage probe length (its C.Bias.z: the probes start this far in front of the pixel, on the view ray).
 #define RayOriginSunProbeLength(a_bz) (a_bz)
-/// (47h) The old rules' AO graze offset: up to this much more start offset at a character pixel for a ray along the surface (units).
-static const float kRoOldAoGraze = 1.5;
-/// (R3, spec-r1-r2 A12) A card receiver's near range: a cut-out of the receiving character met nearer than this (AO: its C.Extra.x, the old
-/// character TMin) is the card's own twin or layer, not an occluder (AO_OWN_CARD).
+/// (R3, spec-r1-r2 A12) A card receiver's near range: a cut-out of the receiving character met nearer than this (AO: its C.Extra.x) is the card's own twin or layer, not an occluder (AO_OWN_CARD).
 #define RayOriginCardNearRange(a_range) (a_range)
 
 // (A2 r9) The ray-interval distances that were local constants of the passes, one row each:
-static const float kRoFirstPersonNear = 96.0;  // first person: a pixel nearer than this is the view model (arms, weapon); its own rules
 static const float kRoHairNear = 1.0;          // the hair pass's camera probe starts this far from the camera
-static const float kRoNearReleaseT = 1.0;      // (53ai) Own Body: Facet-Scale Hits Ignored: an own hit on the same sheet nearer than this
-static const float kRoSkinMapCap = 1.0;        // (54p item 5) Skin Facing From the Normal Map: the most a skin receiver's own-shape release reaches (Visibility.hlsli SkinMapBegin)
-// (V1 F2) Skin Facing: Fade Near Own Bumps: an own entry on the same stretch of skin fades (Visibility.hlsli SkinMapFadeWeight) up to this distance,
-// fully to kRoSkinMapCap, nothing from here on. Basis (captures 20261220-153454 / -155637, probes of the dark face pixels): the coarse FaceGen head's
-// bump entries lie at t p50 1.0 / 1.6, p90 1.4 / 3.3 (front / side light); the jaw cast on the neck at t p50 2.6, the nose tip cast at 0.6 (kept by
-// the fade's angle and N.L terms and the sheet test only in part: 8 - 18 % of those pixels lighten, mean +0.25 - 0.34 visibility).
-static const float kRoSkinFadeReach = 3.0;
 static const float kRoMateT = 0.25;            // (R3) a hair receiver's own front / back mate: this near (and its texcoord within kVisMateTexels)
-/// (47x) The old rules' Close-Contact Shadows on Characters (point pass): the character TMin from this (units) up to the old character TMin
-/// where the light grazes the surface (N.L below kRoOldCloseContactGraze).
-static const float kRoOldCloseContactTMin = 2.0;
-static const float kRoOldCloseContactGraze = 0.3;
 /// A carried light's carrier is not tested past the light minus the clearance (C.Extra.w of the point pass): the owner's tMax.
 #define RayOriginOwnerClearance(a_clearance) max((a_clearance), 0.0)
 #define RayOriginOwnerTMaxFrom(a_len, a_clear) max((a_len) - (a_clear), 0.0)  // a_clear: RayOriginOwnerClearance, computed once
-#define RayOriginOwnerTMax(a_len, a_clearance) RayOriginOwnerTMaxFrom(a_len, RayOriginOwnerClearance(a_clearance))
-/// The old rules' smooth-start lift along Ns (53v: Visibility.hlsli kBodySmoothEps; the new rules lift by RayOriginTracedError) and the near
-/// ray's start on the receiving surface (53ao: kVisNearEps; Hanika 2021 / Cycles offset the shadow ray only by a hair).
-static const float kRoOldSmoothLift = 0.02;
-static const float kRoNearStart = 0.05;
-
-/// The character ray's start toward a_dir: Visibility.hlsli ReceiverStart (its only definition): kRoRecvSmooth / kRoRecvFlat start where the probe made the
-/// start; a card (kRoRecvCard / kRoRecvHair) has two lit sides and starts off the hit to the ray's side by the traced error bound; any other pixel at
-/// RayOriginScene.
-
-/// The character ray's TMin. 0 for every receiver (the own triangle is excluded by its id, not by distance), except a marked pixel the probe missed:
-/// the traced mesh is known not to be the drawn one, the per-caster bias of Call of Duty: Modern Warfare (kMismatchTMin, the old character TMin).
-#define RayOriginCharTMin(a_kind) ((a_kind) == kRoRecvMissed ? kMismatchTMin : 0.0)
-/// (contract E2) The same row under the name of its only remaining producer in these variants: the switch-off arm of "New Rules: Character Table"
-/// (kRulesCharTable off: the former receiver probe, which still names a missed pixel kRoRecvMissed). With the table on the receiving surface's entry
-/// never makes that kind (a pixel without an answer is kRoRecvNoAnswer and is not traced), so this is 0 there.
-#define RayOriginCharTMinTableOff(a_kind) RayOriginCharTMin(a_kind)
 
 // ---- (U2, refout contract "character RT shadow" U2-1 / U2-2 / U2-3) THE ray segment: the ONE place where a visibility ray of the new rules gets its
 // start, direction, TMin and TMax (the sun, the lamps' slots and remainder, the direct fills, the hair pass, AO, the reflections' rays and their

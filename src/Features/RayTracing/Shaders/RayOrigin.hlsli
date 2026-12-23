@@ -17,22 +17,12 @@ static const uint kOwnCut = 8u;           // on an instance with cut-outs (a lea
 static float g_ownT = 0.0;                // (D9-56) the point's t on the lookup ray (OwnPoint), not the point: fewer registers live across the rays
 static uint3 g_ownId = 0u;                // instance, geometry, triangle
 
-// (fix54m) The world-receiver fixes of the new rules, each its own A/B switch (Diagnostics > New Rules). Set once in a kernel's main from its own
-// constant (sun: Extra.w bits 8 - 10; points: the family header's bits; AO: its flag word); 0 = the 54l rules exactly.
+// The kernel's switches (its main sets them once from its own constants word).
 static uint g_roFix = 0u;
-static const uint kRoFixSheet = 1u;   // "Ray Start: Own Reversed Sheet": a restarted ray passes its own shape's flipped twin sheet within the shape's gap
-static const uint kRoFixTrust = 2u;   // "Ray Start: Trust the Traced Triangle": when the own triangle is found, its facing alone decides the dark side
-static const uint kRoFixSmooth = 4u;  // (F4) "Ray Start: Smooth Start on World Surfaces": a curved triangle facing away starts on its smooth surface (RoSmoothStart)
-// (54n D1) "Soft Terminator on Characters (Chiang 2019)": a character receiver with a horizon (smooth 1 / 2) takes the bump-terminator
-// shadowing term of its shading normal against its smooth normal (Visibility.hlsli VisSoftTerminator). Sun: Extra.w bit 11; points: family bit 15.
+static const uint kRoFixSmooth = 4u;  // (F4) "Smooth Start on World Surfaces": a curved triangle facing away starts on its smooth surface (RoSmoothStart)
+// (54n D1) "Soft Terminator on Characters (Chiang 2019)": the reference normal is written for Lighting's term (Visibility.hlsli ReferenceNormalStore).
+// Sun: Extra.w bit 11; points: family bit 15.
 static const uint kRoFixSoftTerm = 8u;
-// (54p item 5) "Ray Start: Skin Facing From the Normal Map": character skin with a normal map takes its facing from the normal map and releases its own
-// skin shape's hits within a distance set by the coarse / normal-map disagreement (Visibility.hlsli SkinMapBegin). Sun: Extra.w bit 12; points: family bit 16.
-static const uint kRoFixSkinMap = 16u;
-// (V1 F2) "Ray Start: Skin Facing: Fade Near Own Bumps" (under kRoFixSkinMap): an own entry on the same stretch of skin within kRoSkinFadeReach fades by
-// the normal-map disagreement (Visibility.hlsli SkinMapFadeWeight). Sun: Extra.w bit 13 (not on the SIGMA route); points: family bit 18 (kFamSkinFade:
-// bit 17 above the family shift is kFamOneStart, so the point kernel maps it by name).
-static const uint kRoFixSkinFade = 32u;
 static const float kRoSmoothReach = 64.0;  // (F4) the smooth start looks up blocks up to this x the own tolerance (rays down to ~1 degree off the facet)
 // (fix54m F2) The own reversed sheet. A double-sided cut-out made of a duplicated, flipped copy (a market canopy, a banner: same texcoords, opposite
 // winding; R3's sheet identity, SheetPairing.h, decision D-1) is one cloth: the raster culls the inner sheet, the rays do not, and where the two
@@ -45,15 +35,14 @@ static const float kRoSheetGapMax = 1.0;     // SheetPairing.h kWorldSheetGapCap
 static float3 g_roSheetOrigin = 1.0e30;      // the restarted ray's origin (no other ray starts there)
 static bool g_roSheetFront = false;          // the own triangle's CandidateTriangleFrontFace for the restarted ray's direction
 static float g_roSheetCos = 1.0;             // |dot(dir, own normal)|, at least 0.05
-static bool g_roSheetWanted = false;         // (U2) WorldRestart asked for the sheet skip (the segment's arm names its start: RoRestartSegment)
+static bool g_roSheetWanted = false;         // (U2) WorldRestart asked for the sheet skip (RoRestartSegment names its start)
 float RoSheetGap(uint a_byte)
 {
 	return float(a_byte - kRoSheetGapBase) * (kRoSheetGapMax / float(255u - kRoSheetGapBase));
 }
 // The candidate hook of the scene rows (RL_ON_CANDIDATE of TraceShadowsCS AnyHit / ClosestHit, TraceAOCS Visibility / ClosestBlocker,
-// TracePointLightsCS Blocked). Compiled only into the new rules' variants with cut-outs (and the sun's debug variants, where it never fires under the old
-// rules: g_roSheetOrigin is set only by WorldRestart). Needs AlphaInfos / AlphaUVs (it expands inside the row, after their declarations).
-#if defined(RT_ALPHA) && (defined(RT_NEW_RULES) || defined(SUN_DEBUG))
+// TracePointLightsCS Blocked). Compiled into the variants with cut-outs. Needs AlphaInfos / AlphaUVs (it expands inside the row, after their declarations).
+#if defined(RT_ALPHA)
 #	define RO_SHEET_SKIP(q)                                                                                                                       \
 		[branch] if (all(q.WorldRayOrigin() == g_roSheetOrigin) && q.CandidateInstanceIndex() == g_ownId.x && q.CandidateGeometryIndex() == g_ownId.y && \
 					 q.CandidateTriangleFrontFace() != g_roSheetFront && q.CandidateInstanceID() != 0u)                                                \
@@ -113,17 +102,10 @@ uint RoSmoothStart(uint3 a_id, float2 a_bary, float3x4 a_o2w, float3 a_p, float3
 	const float2 e0 = f16tof32(uint2(ew.x, ew.x >> 16u)), e1 = f16tof32(uint2(ew.y, ew.y >> 16u)), e2 = f16tof32(uint2(ew.z, ew.z >> 16u));
 	RAY_ORIGIN_SMOOTH_HEIGHTS(h0, h1, h2, b.x, b.y, b.z, e0, e1, e2);  // (A2) the one smooth start (RayOriginTable.hlsli)
 	const float3 lifted = RAY_ORIGIN_SMOOTH_LIFT(a_p, b.x, b.y, b.z, n0, n1, n2, s * h0, s * h1, s * h2);
-	// (U2-1) The ray segment's arm: the restart's surface is the lifted point with its triangle's normal and the traced bound; its start is the
-	// segment's (RayOriginTable.hlsli RaySegmentOf). The switched-off arm: the former start (contract E2).
-	[branch] if (g_roSegArm)
-	{
-		g_roRestart = RaySurfaceMake(lifted, nf, g_roTracedErr, kRaySurfOpaque);
-		o_origin = RaySegmentOf(g_roRestart, RayTargetToward(a_dir, 1.0)).origin;
-	}
-	else
-	{
-		o_origin = lifted + nf * g_roTracedErr;
-	}
+	// (U2-1) The restart's surface is the lifted point with its triangle's normal and the traced bound; its start is the
+	// segment's (RayOriginTable.hlsli RaySegmentOf).
+	g_roRestart = RaySurfaceMake(lifted, nf, g_roTracedErr, kRaySurfOpaque);
+	o_origin = RaySegmentOf(g_roRestart, RayTargetToward(a_dir, 1.0)).origin;
 	const float dn = dot(a_dir, nf);
 	[branch] if (dn < 0.0)
 	{
@@ -148,7 +130,7 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 {
 	o_origin = g_ownP;
 	o_skip = 0.0;
-	const float tol = RayOriginReceiverTolerance(0.0, true);  // (A2) the receiver tolerance row (character table: mesh mismatch + depth error)
+	const float tol = RayOriginReceiverTolerance();  // (A2) the receiver tolerance row (mesh mismatch + depth error)
 	const bool nearStart = a_t < 8.0 * tol;  // the own plane is tol away: farther only for rays within 7 degrees of it
 	// (fix54m F4) The smooth start's cases are grazing by nature (a facet turned slightly away from the light: the start's own plane is met at
 	// tol / |cos|): with the switch on, blocks up to kRoSmoothReach x tol (about 1 degree) are looked up too, for RoSmoothStart only.
@@ -218,8 +200,8 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 	}
 	// (fix54m F3, "Trust the Traced Triangle") When the own triangle was found, its facing alone decides the dark side: the depth normal is a
 	// one-pixel finite difference that tilts across seams and bevels (floor planks), and an opaque triangle with the light behind it would else
-	// restart BEHIND itself (offSide below) and leak the light through the seam. The depth normal decides only without the triangle. With the
-	// switch on, an opaque surface therefore always restarts on its visible side (Waechter & Binder, RTG ch. 6: the offset goes to the side the
+	// restart BEHIND itself and leak the light through the seam. The depth normal decides only without the triangle. An
+	// opaque surface therefore always restarts on its visible side (Waechter & Binder, RTG ch. 6: the offset goes to the side the
 	// ray leaves from); only a cut-out (no dark side) restarts behind its card when the light is behind it.
 #if defined(RO_WORLD_SURF)
 	// (fix54m F4) An opaque own triangle facing away with a smooth record: the smooth surface decides (RoSmoothStart); without a record the
@@ -241,32 +223,20 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 #endif
 	if (!nearStart)
 		return false;  // (fix54m F4) past the 8 tol reach: only the smooth start restarts it
-	const bool trust = (g_roFix & kRoFixTrust) != 0u && found;
-	if ((trust || side <= 0.0) && (g_ownState & kOwnCut) == 0u && !facing)
+	if ((found || side <= 0.0) && (g_ownState & kOwnCut) == 0u && !facing)
 		return false;
-	// Off the surface by the traced point's error bound, to the light's side of the traced triangle (the camera is on its visible side; without the
-	// triangle's answer, the depth normal's side), and along the ray past a twin whose normal is the other way round.
-	const float3 offSide = found ? -normalize(g_ownP) * (facing ? 1.0 : -1.0) : g_ownN * (side > 0.0 ? 1.0 : -1.0);
-	// (U2-1) The ray segment's arm: the restart's surface is the traced point with the pixel's geometric normal (the depth normal, g_ownN) turned to
+	// (U2-1) The restart's surface is the traced point with the pixel's geometric normal (the depth normal, g_ownN) turned to
 	// the side the restarted ray leaves from -- the traced triangle's facing tells it (the light on the viewer's side: the visible side; a cut-out
 	// with the light behind it: its back), without the triangle the depth normal's side -- and the traced bound; its start, direction and interval
-	// are the segment's (the caller builds it: RayOriginTable.hlsli RaySegmentOf). No offset along the ray (the former dir x err: a TMin in disguise).
-	// The switched-off arm: the former start (contract E2).
-	[branch] if (g_roSegArm)
-	{
-		g_roRestart = RaySurfaceMake(ownPoint, g_ownN, g_roTracedErr, kRaySurfOpaque);
-		o_origin = RaySegmentOf(g_roRestart, RayTargetToward(dir, 1.0)).origin;
-	}
-	else
-	{
-		o_origin = ownPoint + (offSide + dir) * g_roTracedErr;
-	}
+	// are the segment's (the caller builds it: RayOriginTable.hlsli RaySegmentOf).
+	g_roRestart = RaySurfaceMake(ownPoint, g_ownN, g_roTracedErr, kRaySurfOpaque);
+	o_origin = RaySegmentOf(g_roRestart, RayTargetToward(dir, 1.0)).origin;
 	// (fix54m F2) The restarted ray passes the own shape's reversed sheet (RO_SHEET_SKIP). Only with the own triangle found on a cut-out and the
 	// light on its visible side (looking from the cloth's other face, the sheet in the way is the cloth itself: that side keeps its shadow); the
 	// own triangle's facing for this direction tells which candidates are the other sheet.
-	[branch] if ((g_roFix & kRoFixSheet) != 0u && found && facing && (g_ownState & kOwnCut) != 0u)
+	[branch] if (found && facing && (g_ownState & kOwnCut) != 0u)
 	{
-		g_roSheetWanted = true;  // (U2) the segment's arm: RoRestartSegment names the restarted segment's start
+		g_roSheetWanted = true;  // (U2) RoRestartSegment names the restarted segment's start
 		g_roSheetOrigin = o_origin;
 		g_roSheetFront = facing != ((g_ownState & kOwnFront) != 0u);
 		g_roSheetCos = max(abs(dot(dir, g_ownN)), 0.05);

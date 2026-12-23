@@ -2,132 +2,30 @@
 // slots, remainder ray, window beams and aimed fills; TraceShadowsCS: the sun). First step of the architecture review's Visibility service
 // (reviews/architecture-rt-2026-12.md). Audit: reviews/audit-rt-visibility-rules-2026-12.md; spec: specs/spec-batch53ac.md.
 //
-// What lives here (moved unchanged from TracePointLightsCS 53aa unless marked 53ac):
-//   - the receiving character (BodyRecv), found by a short receiver probe (BodyProbe / BodyKeyAt, 53r / 53t / 53v);
-//   - its smooth start (SmoothStartAt: Hanika 2021 "Hacking the Shadow Terminator", RTG II ch. 4; Cycles shadow_ray_smooth_surface_offset);
-//   - the own-body verdict from the smooth start (OwnBodySmooth), with the 53ac rules as flags (each off = 53aa):
-//       kVisOwnTriSide  the receiving triangle blocks when met from its outer side (the light below its plane, Cycles: the own triangle is
-//                       skipped only when Ng . L > 0), skipped when met from inside; off: always skipped (53v);
-//       kVisHairCaster  the receiver's own alpha-tested parts (hair, cut-outs) are ordinary casters of this ray: TMin 0 from the smooth start,
-//                       alpha-tested at the footprint mip, committed (UE5 / Frostbite: hair casts on its wearer); off: not candidates (53v);
-//       kVisClosest     closest-hit traversal (the sun's SIGMA blocker distance); off: the first outer hit ends the ray (53v).
+// What lives here:
+//   - the receiving character (BodyRecv), made from the receiving surface's entry (SurfaceHit.hlsli SurfaceHitAt; ReceiverAt);
+//   - the character query (CharacterTable): every candidate decided by its cell of the character table;
+//   - the cut-out and layer rules (hair density, own clothing coverage, the alpha material rule).
 //
 // The includer declares before including: RaytracingAccelerationStructure Scene; ByteAddressBuffer CharSurface / CharSurfaceTable (the
 // scene's character surface records and table, Backend kDynPointCharSurf / kDynPointCharTable); with RT_ALPHA: bool RL_AlphaBlocks(id, primitive,
 // bary, footprint) and kAlphaCandidateBudget, (53af / 53al) bool RL_AlphaCoverage(id, primitive, bary, footprint, noFloor, out alpha, out flags);
-// the DBG_CAND hook (an empty macro outside the debug variants); optionally VIS_DBG_SMOOTH(...)
-// (the probe's record of the smooth start).
+// the DBG_CAND hook (an empty macro outside the debug variants).
 
-#ifndef VIS_DBG_SMOOTH
-#	define VIS_DBG_SMOOTH(lift, hitP, n0, n1, n2, bary, ns)
-#endif
-#ifndef VIS_RULE_OWNTRI_INSIDE
-#	define VIS_RULE_OWNTRI_INSIDE 2u  // the debug variants name it (DebugTools kRuleOwnTriInside); the normal variants never read it
-#endif
-
-// (A2) The one ray start's table (RayOriginTable.hlsli): its constants (the mesh tolerance, the probe reach, the receiver kinds) are this library's too.
+// (A2) The one ray start's table (RayOriginTable.hlsli): its constants (the receiver kinds) are this library's too.
 #include "RayOriginTable.hlsli"
-#	include "../../../../package/Shaders/Common/OctNormal.hlsli"  // (A2) OctDecodeHalf2 (VisShadeNormalDecode)
 
-static const uint kVisCharacterMasks = 0x06u;      // the player | the other actors (Backend kCharacterMask | kNpcMask)
-static const float kBodyProbe = kRoProbeReach;     // the receiver probe reaches this far to either side of the pixel (RayOrigin.hlsli; TraceAOCS kSelfProbe)
 static const uint kBodyKeyUnknown = 0xFFFFFFFFu;
 static const uint kBodyFrontKnown = 0x40000000u;   // receiver code bits above the 24-bit key: the outer side's front-face value is known
 static const uint kBodyOuterFront = 0x80000000u;   //   ... and is true
-static const float kBodySmoothEps = kRoOldSmoothLift;          // (53v) the smooth start's lift along Ns (units; old rules: the new ones offset by RayOriginTracedError)
-static const float kBodyOnTolBase = kRoMeshTolerance;     // (53v) item 6: the receiver probe's hit within this + kBodyOnTolPerUnit x distance of the pixel,
-static const float kBodyOnTolPerUnit = kRoMeshTolPerUnit; //   at most kBodyOnTolMax (a body 2 units from a wall never qualifies its wall pixels)
-static const float kBodyOnTolMax = kRoMeshTolMax;         //   (A2) RayOrigin.hlsli's mesh tolerance: one definition
 
-// (53ac) OwnBodySmooth rule flags.
-static const uint kVisOwnTriSide = 1u;
-static const uint kVisHairCaster = 2u;
-static const uint kVisClosest = 4u;
-// (53af) Sub-rules of kVisHairCaster (each off = 53ae exactly; all three off = 53ae):
-//   (A. Not on the pixel's own card is applied by the callers: a receiver whose probe hit lies more than kVisRecvOnCard behind the pixel
-//                     takes no hair-caster rule -- the pixel shows a card over the skin. The brief's clearance (own cut-out hits nearer than
-//                     charTMin not counted) is not implemented: the user's bangs lie within it -- specs/spec-batch53af.md.)
-//   kVisHairOnly   B. Hair only: the caster rule applies to own cut-outs of hair class (AlphaInfo.Flags kAlphaFlagHair, set by the capture from
-//                     the 53z part class); other own cut-outs keep the pre-53ac rule (point: selfT / facing; smooth ray: not own; sun: the
-//                     character ray from its TMin).
+// The character query's rule flags (CharacterTable a_rules).
+static const uint kVisClosest = 4u;  // closest-hit traversal (the sun's SIGMA blocker distance); off: the first blocking hit ends the ray
 //   kVisHairStoch  C. Partial transmission: an own hair hit blocks when its coverage alpha x scale x vertex alpha exceeds a uniform random
 //                     number xi (per pixel, ray, layer and frame) -- stochastic transparency (Enderton et al. 2010), the expected visibility
 //                     Prod(1 - alpha_i) that the denoisers average -- instead of the binary threshold. Coverage below the shape's raster alpha
 //                     test (what the picture never draws) still passes.
-static const uint kVisHairOnly = 16u;
 static const uint kVisHairStoch = 32u;
-// (53ai) kVisNearRelease  Own Body: Facet-Scale Hits Ignored: on a skin receiver whose smooth normal faces the sample (Ns . dir > 0), an own opaque
-//                     hit nearer than kRoNearReleaseT whose smooth normal lies within acos(kVisNearReleaseCos) of the receiver's (the same
-//                     sheet of skin) is not a candidate. The coarse character mesh's neighbouring facets rise above the smooth surface where
-//                     Hanika's lift does not reach (concave regions: no lift by construction) and block grazing rays a fraction of a unit
-//                     from the start (the notched terminator); in the smooth limit the same sheet cannot shadow a sample above its tangent
-//                     plane that close. Folds (the blocker facing back toward the receiver) and casters from kRoNearReleaseT on still block.
-//                     No published precedent for this exact test (Cycles / Hanika handle the convex case only); thresholds measured.
-static const uint kVisNearRelease = 64u;
-// Values: tools/bodyrender "ai" on the user's head and body, 4 views x 9 lights (specs/spec-batch53ai.md). kRoNearReleaseT: the largest
-// distance that leaves the own shadows from 1.5 u on (nose, chin, breasts) unchanged in every case (1.5 already lets some through: 16 of 36 cases, up to +0.007);
-// the facet re-hits (2-ring blockers) lie at t p50 0.3 - 1.0, p90 0.6 - 2.0 (t / the pixel triangle's longest edge p90 1.6).
-// kVisNearReleaseCos: the folds (under the breasts, the armpit, the jaw over the neck) meet skin whose smooth normal is turned away
-// (Ns . Ns_blocker p50 -0.4 .. 0.0, p90 0.3 - 0.55), the facet re-hits face the same way (p50 0.6 - 0.99); without this test the near
-// rule let the jaw-over-neck contact through (mean visibility 0.02 -> 0.81 under a side light).
-static const float kVisNearReleaseCos = 0.5;
-// (53ai) Own Body: Shading Offset (callers; kBody2ShadeOffset / kFlagSunShadeOffset): Cycles' second shadow-terminator control
-// (kernel/closure/bsdf.h shift_cos_in, "taken from Appleseed", applied in bsdf_eval to every closure while cos = N . wo >= 0; object
-// property shadow_terminator_shading_offset s -> frequency multiplier f = 1 / (1 - s / 2), scene/object.cpp). The BSDF is scaled by
-// max(cos(f acos(cos)), 0) / cos, which ends the lit side at acos = 90 deg / f instead of 90 deg, ahead of the coarse mesh's facet shadows.
-// Folded into the RT visibility of the sample (which Lighting multiplies into the light's whole contribution): V' = V x factor, cos = the
-// receiver's smooth normal Ns . the sample direction (the coarse mesh's terminator follows Ns).
-// Value f = 1.05 (Cycles s = 2 (1 - 1 / f) = 0.095): the lit side then ends at Ns . L = cos(90 deg / f) = 0.075, the median Ns . L of the
-// facet re-hits measured offline (0.04 - 0.31 by light, most near 0.08). Cost: 4 - 15 % less light on unshadowed lit skin (bodyrender).
-static const float kVisShadeOffsetFreq = 1.05;
-float VisShadingOffset(float a_cos)
-{
-	if (a_cos < 0.0)
-		return 1.0;  // Cycles: cosNO < 0 is left alone (the transmission side)
-	const float c = min(a_cos, 1.0);
-	const float a = acos(c) * kVisShadeOffsetFreq;
-	return a >= 1.5707963 ? 0.0 : min(cos(a) / c, 1.0);
-}
-// (54n D1) "Soft Terminator on Characters (Chiang 2019)" (RayOrigin.hlsli kRoFixSoftTerm). The bump-terminator shadowing term of
-// Chiang, Li & Burley 2019 ("Taming the Shadow Terminator", SIGGRAPH Talks; Cycles bump_shadowing_term): G = min(1, (Ng . L) / ((Ns . L)(Ng . Ns))),
-// smoothed G' = -G^3 + G^2 + G. Here the role of Chiang's geometric normal Ng is the receiver's smooth (skinned vertex) normal -- the surface the R1
-// horizon decides with (a sample below it is dark without a ray) -- and the role of the shading normal is the G-buffer's normal-mapped normal Lighting
-// shades with. G -> 0 continuously as the smooth N.L -> 0, so the lit side meets the horizon's dark side without a step; G = 1 wherever the normal map
-// does not lean further toward the light than the smooth surface (no dimming there, unlike the Cycles shading offset, which dims all slanted skin).
-// Composition (the paper's): the term multiplies the light's contribution; the shadow ray still decides the lit part (V' = G x V_ray); the horizon
-// (smooth N.L <= 0) still decides before any ray (G = 0 there too). Alternatives with the same contract: Estevez, Lecocq & Stein 2019 (RTG ch. 12,
-// microfacet G1 from the bump angle) and Deshmukh & Green 2020 (targeted softening, a tuned width); Chiang's is parameter-free.
-// Deviations, by the fold into the visibility Lighting multiplies in: the shading's dark side (shading N.L <= 0) keeps 1 (as VisShadingOffset: the
-// wrap / transmission terms there are left alone); a shading normal more than 87 degrees off the smooth one is taken as a failed reprojection (1).
-float VisSoftTerminator(float3 a_ns, float3 a_nsh, float3 a_l)
-{
-	const float cosS = dot(a_nsh, a_l);
-	if (!(cosS > 0.0))
-		return 1.0;
-	const float cosG = dot(a_ns, a_l);
-	if (cosG <= 0.0)
-		return 0.0;
-	const float cosNs = dot(a_ns, a_nsh);
-	if (cosNs < 0.05)
-		return 1.0;
-	const float g = cosG / (cosS * cosNs);
-	if (g >= 1.0)
-		return 1.0;
-	return g * (1.0 + g - g * g);
-}
-// (54n D1) The shading normal at a pixel: RTAO's normal prep (AONormalPrepCS: last frame's G-buffer normal reprojected to this frame, two f16 of the
-// octahedral world normal mapped to 0.25 .. 0.75; 0 = none). Returns 0 for none.
-float3 VisShadeNormalDecode(uint a_packed)
-{
-	return OctDecodeHalf2(a_packed);  // (A2) Common/OctNormal.hlsli
-}
-#ifndef VIS_RULE_NEAR
-#	define VIS_RULE_NEAR 2u  // the debug variants name it (DebugTools kRuleNear); the normal variants never read it
-#endif
-// (53af) A. (callers): the receiver probe found its opaque hit this far behind the pixel: the pixel lies on a card (hair) over the skin, not on the skin.
-// Value: tools/bodyrender "af" measurement (specs/spec-batch53af.md): skin pixels sit at 0 (in game: the raster / BLAS agreement), the
-// hair-over-skin pixels of the user's hair from the measured card-to-skin offsets.
-static const float kVisRecvOnCard = 0.5;
 // (53af) AlphaInfo.Flags (Backend kAlphaFlag*): bit 0 hair class, bit 1 the raster test is "greater" (else greater-or-equal), bits 8 - 15 the
 // raster alpha test threshold (0 - 255, NiAlphaProperty).
 static const uint kAlphaFlagHair = 1u;
@@ -220,7 +118,6 @@ static const uint kVisAySelfId = 4u;
 static const uint kVisAyProbeWindow = 8u;
 static const uint kVisAyThisFrame = 16u;
 static uint g_visAy = 0u;
-static float3 g_visFlatN = float3(0.0, 0.0, 1.0);  // (53ay) kVisAySelfId: the depth normal BodyKeyAt was given (the flat start's normal)
 
 #if defined(RT_ALPHA)
 /// (53af) B.: the alpha record is hair class.
@@ -555,7 +452,6 @@ struct BodyRecv
 	uint smooth;
 	float3 origin;  // P' + Ns x kBodySmoothEps
 	float3 ns;
-	float behind;   // (53af) the opaque probe hit's distance behind the pixel along the probe (0: none / alpha key)
 };
 
 BodyRecv BodyRecvUnknown()
@@ -568,7 +464,6 @@ BodyRecv BodyRecvUnknown()
 	r.smooth = 0u;
 	r.origin = 0.0;
 	r.ns = 0.0;
-	r.behind = 0.0;
 	return r;
 }
 
@@ -586,146 +481,13 @@ bool BodyRecvOpaque(BodyRecv r)
 // read through CharacterNormals.hlsli, S1.2)
 // -> the shading point lifted onto the smooth surface (Hanika 2021: P' = P_hit - sum_i b_i min(0, dot(P_hit - p_i, n_i)) n_i, with
 // dot(P_hit - p_i, n_i) = sum_j b_j e_ij) and the interpolated normal Ns. False: no record, or a normal facing away from the side the probe met.
-/// The former start (contract E2: the Character Table switch-off arm's probe, RayLibFilters.inl RL_F_RECEIVER / RL_F_BODY_PROBE): the lifted point
-/// moved kBodySmoothEps along Ns.
-bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_origin, out float3 o_ns)
-{
-	float3 lifted;
-	o_origin = 0.0;
-	if (!SmoothLiftAt(a_inst, a_geom, a_prim, a_bary, a_hitP, a_probeDir, lifted, o_ns))
-		return false;
-	o_origin = RayOriginProbeHit(lifted, o_ns, kBodySmoothEps);  // (A2) RayOriginTable.hlsli
-	return true;
-}
-
-// (53ai) The interpolated vertex normal of a character triangle at a hit (the same surface record as SmoothStartAt). False: no record.
-bool VisSmoothNormalAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out float3 o_ns)
-{
-	o_ns = 0.0;
-	CHAR_SURFACE_WALK_OR_RETURN(a_inst, a_geom, a_prim, rec);  // (S1.2) CharacterNormals.hlsli
-	const uint3 np = CHAR_SURFACE_NORMAL_WORDS(CHAR_SURFACE_RECORD_BYTE(rec, a_prim));
-	const float3 ns = (1.0 - a_bary.x - a_bary.y) * OctDecodeSnorm16(np.x) + a_bary.x * OctDecodeSnorm16(np.y) + a_bary.y * OctDecodeSnorm16(np.z);
-	const float len = length(ns);
-	if (!(len > 1e-4))
-		return false;
-	o_ns = ns / len;
-	return true;
-}
-
-// (53r) The character a body pixel shows (its instances' key; 0 = none traced there): the nearest opaque character hit of a short probe
-// through P along the view ray, else along the normal (silhouettes), as TraceAOCS CharacterAt.
-// (53t) The code: the key with kBodyFrontKnown and, if the hit triangle's front face was the one met (the outer side, seen from outside),
-// kBodyOuterFront. a_alphaKey (item 4 only): with no opaque hit, an alpha-tested character candidate's key (no alpha test; front unknown).
-// (53v) io_r takes the hit (instance, geometry, primitive; with a_smooth its smooth start) and is left as it was when nothing qualifies.
-// a_tol > 0 (item 6): the hit must lie within a_tol of the pixel (the probe starts kBodyProbe before it).
 #include "RayLib.hlsli"
-// (S1.3 C4) A probe on RayLib's core (decision 2): row kChar, filter RL_F_BODY_PROBE (its logic in RayLibFilters.inl).
-#define RL_ROW kChar
-#define RL_FILTER RL_F_BODY_PROBE
-#define RL_SIGNATURE bool BodyProbe(float3 origin, float3 dir, bool a_alphaKey, float a_tol, bool a_smooth, inout BodyRecv io_r)
-#define RL_ORIGIN origin
-#define RL_DIR dir
-#define RL_TMIN window ? max(kBodyProbe - a_tol, 0.0) : 0.0
-#define RL_TMAX window ? kBodyProbe + a_tol : 2.0 * kBodyProbe
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK kVisCharacterMasks
-#include "RayLibTrace.inl"
-
-// (53ay) kVisAyThisFrame: does the pixel show a drawn character cut-out (a hair card, lace) this frame -- a candidate within a_tol of the pixel along
-// the view ray that passes its raster alpha test (the picture draws it there)? Such a pixel is a card over the skin, never a body receiver (its
-// probe would find the scalp beneath it and hand it the scalp's start). Without RT_ALPHA no cut-out is in the scene: false.
-// (S1.3 C4) A probe on RayLib's core (decision 2): row kChar, filter RL_F_VIS_CARD_AT_PIXEL (its logic in RayLibFilters.inl).
-#if defined(RT_ALPHA)
-#define RL_ROW kChar
-#define RL_FILTER RL_F_VIS_CARD_AT_PIXEL
-#define RL_SIGNATURE bool VisCardAtPixel(float3 P, float3 V, float a_tol, float a_footprint)
-#define RL_ORIGIN RayOriginAlong(P, V, a_tol)  // (A2) RayOriginTable.hlsli
-#define RL_DIR -V
-#define RL_TMIN 0.0
-#define RL_TMAX 2.0 * a_tol
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK kVisCharacterMasks
-#include "RayLibTrace.inl"
-#else
-bool VisCardAtPixel(float3 P, float3 V, float a_tol, float a_footprint)
-{
-	return false;
-}
-#endif
-
-// (53r) The receiver (code 0 = none); (53t) as a receiver code (BodyProbe). a_alphaKey: (53t item 4) a third probe along the view ray accepts an
-// alpha-tested character (hair cards) for the key alone. (53v) a_onBody (item 6): every probe's hit within the pixel's tolerance; a_smooth:
-// the hit's smooth start (kBody2Smooth).
-BodyRecv BodyKeyAt(float3 P, float3 V, float3 N, float dist, bool a_alphaKey, bool a_onBody, bool a_smooth, inout uint rays)
-{
-	g_visFlatN = N;  // (53ay) kVisAySelfId
-	BodyRecv r = BodyRecvUnknown();
-	r.code = 0u;
-	const float tol = a_onBody ? RayOriginReceiverTolerance(dist, false) : 0.0;  // (A2) RayOriginTable.hlsli (the old rules' row)
-	rays += 1u;
-	if (BodyProbe(RayOriginAlong(P, V, kBodyProbe), -V, false, tol, a_smooth, r))
-		return r;
-	rays += 1u;
-	if (BodyProbe(RayOriginAlong(P, N, kBodyProbe), -N, false, tol, a_smooth, r) || !a_alphaKey)
-		return r;
-	rays += 1u;
-	BodyProbe(RayOriginAlong(P, V, kBodyProbe), -V, true, tol, a_smooth, r);
-	return r;
-}
-
-// (53v) Own Body: Smooth-Surface Ray Start: the receiver's own triangles from the smooth start r.origin toward the same sample (dir, tMax).
-// a_side (53t item 1): an outer side blocks (true, o_tHit), inner sides with no outer side on the ray go to o_selfT (the caller's rule for them);
-// item 1 off: every hit goes to o_selfT. owner / ownerTMax: a light the receiver carries (its hand and arm within the carrier clearance do not
-// block). (53ac) a_rules: kVisOwnTriSide / kVisHairCaster / kVisClosest (0 = 53aa exactly); a_footprint + t x a_footprintPerT: the alpha mip
-// of the own cut-out parts (kVisHairCaster).
-// (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_OWN_BODY_SMOOTH (its rule logic in RayLibFilters.inl).
-#define RL_ROW kChar
-#define RL_FILTER RL_F_OWN_BODY_SMOOTH
-#define RL_SIGNATURE bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, uint owner, float ownerTMax, uint a_rules, float a_footprint, \
-	float a_footprintPerT, out float o_tHit, out float o_selfT)
-#define RL_ORIGIN r.origin
-#define RL_DIR dir
-#define RL_TMIN 0.0
-#define RL_TMAX tMax
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK mask
-#include "RayLibTrace.inl"
-
-// (53ao) Other Actors: No Character TMin (audit #4): the near segment of a shadow ray against the OTHER characters, from the receiving surface
-// itself. The character ray starts at the normal-offset origin (P + N x 2 - 4 units) and skips every character for its first Bias.z / Bias.w
-// units (45i: the acne guard for the receiver's own coarse mesh), so another actor nearer than that -- a hand on the shoulder, an arm over it,
-// a body against a wall or a floor, feet on the ground -- cast no shadow. This ray covers that range for the others only: from P + N x
-// kVisNearEps (the receiving surface, as the reference's start: Hanika 2021 / Cycles offset the shadow ray only by a hair), up to where the
-// character ray's TMin ends; the receiver's own instances (a_ownKey; 0 = a world surface: none) are not candidates, so its own mesh can't
-// shadow it here. Testing the others from the offset origin instead (measured, tools/bodyrender ao): the origin jumps over thin contact geometry
-// (fingers 0.5 units over the shoulder) and lands inside the other actor -- 20 - 40x the false shadows. An opaque hit blocks only where the ray
-// enters that actor (its interpolated vertex normal, the scene's character surface record, faces the ray): a start inside the other actor (the
-// two clip into each other, or P is off by the depth precision) exits through its surface and is not a shadow; no record: no block (the old
-// rule). Cut-outs: their alpha test, as the includer's character ray (a_cutoutsBlock: the variant without RT_ALPHA). Carrier rule as
-// BlockedExcept (owner != 0: its body within the clearance of the light, past ownerTMax, does not block).
-static const float kVisNearEps = kRoNearStart;  // (A2) RayOriginTable.hlsli
-// (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_VIS_NEAR_OTHERS (its rule logic in RayLibFilters.inl).
-#define RL_ROW kChar
-#define RL_FILTER RL_F_VIS_NEAR_OTHERS
-#define RL_SIGNATURE bool VisNearOthers(float3 a_origin, float3 a_dir, float a_tMax, uint a_mask, uint a_ownKey, uint a_owner, float a_ownerTMax, float a_footprint, float a_perT, \
-	bool a_cutoutsBlock, out float o_tHit)
-#define RL_ORIGIN a_origin
-#define RL_DIR a_dir
-#define RL_TMIN 0.0
-#define RL_TMAX a_tMax
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK a_mask
-#include "RayLibTrace.inl"
-
-// ---- (R1 / R2, specs\spec-r1-r2.md) The new rules' receiver and character query. The functions above stay the old rules'. ----
+// ---- (R1 / R2, specs\spec-r1-r2.md) The receiver and the character query. ----
 #include "RayOrigin.hlsli"  // the restart queries (part 2), where they always were; the table (part 1) is included at the top
 // (A2) The receiver kinds, the starts and the character TMin are RayOrigin.hlsli's (included at the top): BodyRecv.smooth holds a kRoRecv* kind.
 // BodyRecv.smooth: 1 the Hanika start, 2 a flat start (no surface record), kRecvCard a drawn cut-out (hair card, lace): origin = the hit, ns = the probe's side.
 static const uint kRecvCard = kRoRecvCard;
 static const uint kRecvHair = kRoRecvHair;      // kRecvCard, and hair
-static const uint kRecvMissed = kRoRecvMissed;  // a marked character pixel without a traced surface at it: no key, no start of its own (RayOriginCharTMin)
-// Remix calcShadowTerminatorOffset maxLength (2 cm): the lift of a large triangle would leak light.
-static const float kTerminatorMaxLift = kRoSmoothMaxLift;  // (A2) RayOrigin.hlsli
 // The carried group's key (R2): the hand parts and held items of character k carry k ^ kCarriedKey (a key may use every one of its 24 bits).
 static const uint kCarriedKey = 0x800000u;
 static const uint kPlayerMask = 0x02u, kOthersMask = 0x04u;
@@ -733,7 +495,7 @@ static const uint kPlayerMask = 0x02u, kOthersMask = 0x04u;
 /// Do two instance keys name the same character (its carried group belongs to it)?
 bool SameCharacter(uint a_key, uint a_other)
 {
-	return ((a_key ^ a_other) & ((g_visAy & kRulesCarried) != 0u ? 0x7FFFFFu : 0xFFFFFFu)) == 0u;
+	return ((a_key ^ a_other) & 0x7FFFFFu) == 0u;
 }
 
 /// A carried light (a_owner: its carrier's key, 0 none): the hand and the held item (the carried group) do not block it. Only where the carrier has a hand
@@ -748,7 +510,7 @@ bool VisCarrierSkip(uint a_key, uint a_owner, float a_t, float a_ownerTMax)
 
 bool RecvIsCharacter(BodyRecv r)
 {
-	return r.smooth != 0u && r.smooth != kRecvMissed && r.smooth != kRoRecvNoAnswer;  // (U1-3) a pixel without an answer has no receiver
+	return r.smooth != 0u && r.smooth != kRoRecvNoAnswer;  // (U1-3) a pixel without an answer has no receiver
 }
 
 bool RecvHasHorizon(BodyRecv r)
@@ -756,213 +518,9 @@ bool RecvHasHorizon(BodyRecv r)
 	return r.smooth == 1u || r.smooth == 2u;
 }
 
-// ---- (54p item 5, specs\contracts\face-normalmap-facing.zh.md; diagnosis reviews\face-selfshadow-54o-2026-12-20.md section 4.1) ----
-// "New Rules: Ray Start: Skin Facing From the Normal Map": the ONE rule of the sun and the lamps for character skin with a normal map. On such skin the
-// normal map (baked from the high-poly sculpt) is the accurate surface and the traced mesh -- its vertex normals Ns and the Phong surface built from
-// them -- the approximation, so Ns no longer decides the facing and the mesh's own near hits within the disagreement's reach do not shadow it.
-// Compiled only where the includer defines VIS_SKIN_MAP (the sun's and the point trace's new-rules and debug variants): the old variants never see it.
-// A receiver qualifies (SkinMapBegin, once per pixel in each kernel's main) when: the switch reached the kernel (g_roFix kRoFixSkinMap); the new ray
-// start runs; the pixel carries this frame's skin mark (DepthMask bit 0 under kRulesMarks: drawn with the skin shader, Lighting's SKIN mask
-// reprojected); the receiver probe found an opaque character triangle with a surface record there (smooth 1: its shape -- TLAS instance and geometry --
-// and its smooth normal Ns are known); and the shading normal Nsh (the G-buffer's normal-mapped normal: RTAO's normal prep, the one 54n reads) exists
-// and lies within 87 degrees of Ns (else a failed reprojection: the old rules stay, as in VisSoftTerminator). For such a receiver:
-//   1. Facing (VIS_HORIZON_BLOCKS): a sample is dark without a ray only when Nsh AND Ns both face away from it; where the two disagree the ray is
-//      traced. Chiang's term (VisSoftTerminator, which takes Ns for the true surface) is not applied (SunSoftTerm / SlotRayNew).
-//   2. Release (SkinMapReleases, in CharacterTable): an opaque candidate on the receiver's OWN SHAPE -- the same TLAS instance index and geometry index
-//      (one skin shape; hair, brows, lashes, eyes, mouth, helmets, jewellery and garments of the same character are each their own geometry and are
-//      never released) -- nearer than g_skinMapT is released when it is the same stretch of skin: met from inside (leaving the skin it started under),
-//      or met from outside with its smooth normal within acos(kVisNearReleaseCos) of the receiver's (53ai's sheet test: folds -- the brow over the eye,
-//      the lip over the mouth corner, the nostril wing -- face the other way and keep blocking).
-//      g_skinMapT = kRoSkinMapCap x min(angle(Ns, Nsh) / kSkinMapFullAngle, 1): 0 where the mesh and the normal map agree, monotonic, at most kRoSkinMapCap.
-//   53ai's Facet-Scale Hits Ignored (kVisNearRelease) is not applied to such a receiver (CharacterTable): this rule replaces it.
-// Values: kRoSkinMapCap 1 unit = 53ai's facet scale (own shadows from 1.5 u on -- the nose on the cheek, the chin on the neck -- are untouched; the user
-// lowers it first if the eye sockets, nostril wings or the lip shadow flatten in game). kSkinMapFullAngle 30 degrees: the cheek of the 54o probe (24
-// degrees between Ns and Nsh, own-head hit at t 0.14 u) gets 0.8 u. No published method scales a self-hit distance by the normal disagreement
-// (diagnosis section 3); the nearest are Hanika 2021 (an offset scaled by the geometry / vertex-normal discrepancy) and slope-scaled shadow-map bias.
-// (V1, roadmap "V1 面部光追阴影", contract F1 / F2) Two more parts of the same rule, in the same entry (SkinMapReleases, sun and lamps alike):
-//   F1. An exit of the own shape (met from inside) beyond g_skinMapT is no longer capped when no entry of the own shape lies nearer on the ray: the ray
-//      started under the coarse skin (Ns faces away, Nsh toward the light: VIS_HORIZON_BLOCKS traced it) and the first own surface it meets is where it
-//      leaves the head (the capture: such exits at 2.44 u side-lit / 1.30 u front-lit against a 0.82 u release). An exit after an own entry hit (the
-//      ray went through a lump of the head: the nose, a lip) still blocks; an entry this rule releases (the start's own neighbouring facet, met at
-//      t 0.1 - 0.7) is the same stretch of skin, not a hit. The candidates come in no order, so such exits are held (g_skinMapExit*) and decided
-//      after the query (SkinMapHeldExitBlocks): they block when an own entry hit was met nearer than the farthest of them.
-//   F2 (switch g_roFix kRoFixSkinFade, "Skin Facing: Fade Near Own Bumps", default on). An entry of the own shape on the same stretch of skin (the
-//      53ai sheet test: folds facing back toward the receiver keep blocking) beyond g_skinMapT and nearer than
-//      kRoSkinFadeReach no longer blocks outright: it keeps the share 1 - w of its shadow: VisTransmitThrough(1 - w) multiplies the ray's light by w (g_visTrans, the 53ax deterministic
-//      transmittance) and the ray goes on; its exit within kRoSkinFadeReach is released with it (one bump, one fade). SkinMapFadeWeight:
-//      w = A x B x C, A = min(angle(Ns, Nsh) / kSkinMapFullAngle, 1) (the disagreement share, the same ramp as g_skinMapT); B = 1 - smoothstep(s, 2 s,
-//      Nsh . L), s = sin(angle(Ns, Nsh)): the ray rises above the normal map's tangent plane by t (Nsh . L) at distance t, the mesh's tilt alone
-//      can stand t s above it there, so a hit is explained by the disagreement while Nsh . L <= s and is real relief from 2 s on; C = 1 - smoothstep(
-//      kRoSkinMapCap, kRoSkinFadeReach, t) (the facet scale fully, nothing from kRoSkinFadeReach on: RayOriginTable.hlsli gives its basis).
-#if defined(VIS_SKIN_MAP)
-static const float kSkinMapFullAngle = 0.52359878;  // 30 degrees
-static const float kSkinMapMinCos = 0.05;           // VisSoftTerminator's failed-reprojection limit (about 87 degrees)
-static float3 g_skinMapN = float3(0.0, 0.0, 0.0);   // the receiver's shading normal while the rule runs at this pixel (0: it does not)
-static float g_skinMapT = 0.0;                      // the release distance on the receiver's own shape
-static float g_skinMapCos = 0.0;                    // dot(Ns, Nsh) of the qualifying receiver (the Ray Probe)
-static float g_skinMapA = 0.0;                      // (V1 F2) min(angle(Ns, Nsh) / kSkinMapFullAngle, 1): g_skinMapT = kRoSkinMapCap x this
-// (V1 F1) Per ray (SkinMapRayBegin, CharacterTable's prologue): the nearest own entry hit (not released by this rule) and the held own exits beyond g_skinMapT.
-static float g_skinMapEntryT = 1.0e30;
-static float g_skinMapExitNear = 1.0e30;
-static float g_skinMapExitFar = -1.0;
-static uint4 g_skinMapExitNearId = uint4(0u, 0u, 0u, 0u);  // instance, geometry, primitive, hit-group key (the debug variants' record)
-static uint4 g_skinMapExitFarId = uint4(0u, 0u, 0u, 0u);
-// SkinMapReleases' verdicts.
-static const uint kSkinMapKeep = 0u;     // not this rule's: the candidate goes on to the table
-static const uint kSkinMapRelease = 1u;  // released (within g_skinMapT; F2: the exit of a faded bump)
-static const uint kSkinMapFade = 2u;     // (F2) faded: the ray's light was multiplied, the ray goes on
-static const uint kSkinMapHold = 3u;     // (F1) an exit beyond g_skinMapT, decided after the query
-#	ifndef VIS_RULE_SKIN_MAP
-#		define VIS_RULE_SKIN_MAP 2u  // the debug variants name it (DebugTools kRuleSkinMap); the normal variants never read it
-#	endif
-#	ifndef VIS_RULE_SKIN_FADE
-#		define VIS_RULE_SKIN_FADE 2u  // (V1 F2) the debug variants name it (DebugTools kRuleSkinFade)
-#	endif
-
-/// Once per pixel, in each kernel's main after its receiver probe. a_skinMark: this frame's skin mark at the pixel; a_nsh: the shading normal (0: none).
-/// True: the rule runs at this pixel.
-bool SkinMapBegin(BodyRecv r, bool a_skinMark, float3 a_nsh)
-{
-	g_skinMapN = float3(0.0, 0.0, 0.0);
-	g_skinMapT = 0.0;
-	g_skinMapCos = 0.0;
-	g_skinMapA = 0.0;
-	if ((g_roFix & kRoFixSkinMap) == 0u || (g_visAy & kRulesRayStart) == 0u || !a_skinMark || r.smooth != 1u || !BodyRecvOpaque(r))
-		return false;
-	const float c = dot(r.ns, a_nsh);
-	if (!(c >= kSkinMapMinCos))  // no shading normal (0), or a failed reprojection
-		return false;
-	g_skinMapN = a_nsh;
-	g_skinMapCos = c;
-	g_skinMapA = saturate(acos(min(c, 1.0)) / kSkinMapFullAngle);
-	g_skinMapT = kRoSkinMapCap * g_skinMapA;
-	return true;
-}
-
-/// The rule runs at this pixel.
-bool SkinMapActive()
-{
-	return any(g_skinMapN != 0.0);
-}
-
-/// (V1 F1) Once per character query, before its candidates: no own entry met, no exit held.
-void SkinMapRayBegin()
-{
-	g_skinMapEntryT = 1.0e30;
-	g_skinMapExitNear = 1.0e30;
-	g_skinMapExitFar = -1.0;
-}
-
-/// (V1 F2) w: the share of an own entry's shadow that the normal-map disagreement explains at distance a_t toward a_dir, i.e. the share of the ray's
-/// light it lets through (the caller multiplies the light by w; 0: none, it blocks).
-float SkinMapFadeWeight(float a_t, float3 a_dir)
-{
-	const float s = sqrt(saturate(1.0 - g_skinMapCos * g_skinMapCos));  // sin(angle(Ns, Nsh))
-	const float b = s > 0.0 ? 1.0 - smoothstep(s, 2.0 * s, dot(g_skinMapN, a_dir)) : 0.0;
-	return g_skinMapA * b * (1.0 - smoothstep(kRoSkinMapCap, kRoSkinFadeReach, a_t));
-}
-
-/// Rule 2 (with V1 F1 / F2): this opaque own candidate (TLAS instance, geometry, primitive, barycentrics, front face, distance, the ray's direction, its
-/// hit-group key) for the receiver r: kSkinMapKeep / kSkinMapRelease / kSkinMapFade / kSkinMapHold.
-uint SkinMapReleases(BodyRecv r, uint a_inst, uint a_geom, uint a_prim, float2 a_bary, bool a_front, float a_t, float3 a_dir, uint a_key)
-{
-	if (!SkinMapActive() || r.smooth != 1u || a_inst != r.inst || a_geom != r.geom)
-		return kSkinMapKeep;
-	const bool fade = (g_roFix & kRoFixSkinFade) != 0u;
-	if (a_front != ((r.code & kBodyOuterFront) != 0u))
-	{
-		// Met from inside: leaving the skin. Within g_skinMapT: released (54p). (F2) Within the fade's reach: the exit of a bump whose entry was
-		// faded (an entry the fade kept has blocked the ray already). (F1) Beyond: held, decided after the query by the own entries met.
-		if (a_t < g_skinMapT || (fade && a_t < kRoSkinFadeReach))
-			return kSkinMapRelease;
-		const uint4 id = uint4(a_inst, a_geom, a_prim, a_key);
-		if (a_t < g_skinMapExitNear) {
-			g_skinMapExitNear = a_t;
-			g_skinMapExitNearId = id;
-		}
-		if (a_t > g_skinMapExitFar) {
-			g_skinMapExitFar = a_t;
-			g_skinMapExitFarId = id;
-		}
-		return kSkinMapHold;
-	}
-	// (F1) An entry counts as a hit before the held exits unless this rule releases it (a released entry -- the receiver's own neighbouring facet,
-	// crossed at t 0.1 - 0.7 just after the start -- is the same stretch of skin, not a hit: counting it kept every exit of the capture blocked).
-	float3 nh;
-	const bool sheet = (a_t < g_skinMapT || (fade && a_t < kRoSkinFadeReach)) && VisSmoothNormalAt(a_inst, a_geom, a_prim, a_bary, nh) &&
-	                   dot(nh, r.ns) > kVisNearReleaseCos;  // the same stretch of skin (not a fold), within this rule's reach
-	if (sheet && a_t < g_skinMapT)
-		return kSkinMapRelease;
-	g_skinMapEntryT = min(g_skinMapEntryT, a_t);  // a hit: kept (it blocks) or faded below
-	if (!sheet)
-		return kSkinMapKeep;
-	const float w = SkinMapFadeWeight(a_t, a_dir);
-	return (w > 0.0 && !VisTransmitThrough(1.0 - w)) ? kSkinMapFade : kSkinMapKeep;
-}
-
-/// (V1 F1) After the character query: does a held own exit block (an own entry lies nearer than it)? a_committed / a_committedT: the query's own
-/// result (a nearer committed hit stands). o_t: the held exit's distance (the nearest held exit beyond the nearest entry when that is known, else
-/// the farthest); o_id: its instance, geometry, primitive and key.
-bool SkinMapHeldExitBlocks(bool a_committed, float a_committedT, out float o_t, out uint4 o_id)
-{
-	const bool nearOne = g_skinMapExitNear > g_skinMapEntryT;
-	o_t = nearOne ? g_skinMapExitNear : g_skinMapExitFar;
-	o_id = nearOne ? g_skinMapExitNearId : g_skinMapExitFarId;
-	return g_skinMapExitFar > g_skinMapEntryT && (!a_committed || o_t < a_committedT);
-}
-#endif
-
-/// (R1; 54p item 5) The horizon of the new rules, the one test of the sun and the lamps: is the sample toward dir dark without a ray? A receiver with a
-/// horizon (smooth 1 / 2) whose smooth normal faces away -- unless the Skin Facing rule runs at this pixel and the normal map faces the sample (the two
-/// disagree: the ray decides). A macro, not a function (as CharacterNormals.hlsli): a call changes the DXIL of the point trace's Count / NearSkip
-/// variants (both rule sets at run time, no VIS_SKIN_MAP), which must stay 54o's byte for byte; without VIS_SKIN_MAP it expands to 54o's expression.
-#if defined(VIS_SKIN_MAP)
-#	define VIS_SKIN_MAP_FACING(r, dir) && (!SkinMapActive() || dot(g_skinMapN, (dir)) <= 0.0)
-#else
-#	define VIS_SKIN_MAP_FACING(r, dir)
-#endif
-#define VIS_HORIZON_BLOCKS(r, dir) (RecvHasHorizon(r) && dot((r).ns, (dir)) <= 0.0 VIS_SKIN_MAP_FACING(r, dir))
-// (contract S) The segment's arm (New Rules: Ray Start and Character Table; SunRaySeg, SlotRaySeg) has no horizon: its rays decide every sample.
-
 // (U1-2 / U1-3) The receiving surface's entry (SurfaceHitAt): its own file, so that every pass includes the same one (this library for the sun
 // and the lamps; TraceAOCS and TraceReflectCS directly).
 #	include "SurfaceHit.hlsli"
-
-// The receiver: of the character surfaces the picture draws within a_tol of the pixel along the probe, the one nearest the pixel (not the one nearest the
-// camera: blended hair in front of the skin writes no depth). a_err: the start's offset (RayOriginTracedError).
-#define RL_ROW kChar
-#define RL_FILTER RL_F_RECEIVER
-#define RL_SIGNATURE bool ReceiverProbe(float3 origin, float3 dir, uint a_mask, float a_tol, float a_footprint, float a_err, inout BodyRecv io_r)
-#define RL_ORIGIN origin
-#define RL_DIR dir
-#define RL_TMIN max(kBodyProbe - a_tol, 0.0)
-#define RL_TMAX kBodyProbe + a_tol
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK a_mask
-#include "RayLibTrace.inl"
-
-/// The character surface at the pixel (smooth 0: none, a world surface): along the view ray, else along the normal (silhouettes).
-/// (contract E2) In the variants with the receiving surface's entry this is the switch-off arm of "New Rules: Character Table" alone, kept as it was
-/// until the old path's cleanup unit: ReceiverAt (below) takes it only while kRulesCharTable is off.
-BodyRecv ReceiverAtTableOff(float3 P, float3 V, float3 N, float dist, uint a_mask, float a_footprint, bool a_marked, inout uint rays)
-{
-	g_visFlatN = N;
-#if defined(RT_ALPHA)
-	g_visRecvUv = float2(-1.0e6, -1.0e6);  // (R3) set by the probe when the receiver is a card
-#endif
-	BodyRecv r = BodyRecvUnknown();
-	r.code = 0u;
-	// The raster / ray tracing mismatch (kBodyOnTolBase) plus the old distance term, or (R2) nothing that depends on the camera but the depth's own error.
-	const float err = RayOriginTracedError(dist);
-	const float tol = RayOriginReceiverTolerance(dist, (g_visAy & kRulesCharTable) != 0u);  // (A2) RayOriginTable.hlsli
-	rays += 1u;
-	if (ReceiverProbe(RayOriginAlong(P, V, kBodyProbe), -V, a_mask, tol, a_footprint, err, r))
-		return r;
-	rays += 1u;
-	if (!ReceiverProbe(RayOriginAlong(P, N, kBodyProbe), -N, a_mask, tol, a_footprint, err, r) && a_marked)
-		r.smooth = kRecvMissed;
-	return r;
-}
 
 // (U1-2) This pixel's surface record, as the entry answered it (the kernels' diagnostics read it; the rays read the receiver made from it).
 static SurfaceHit g_surfHit;
@@ -977,7 +535,6 @@ static SurfacePixel g_surfPixel;
 /// kernels trace nothing from it (no TMin stands in for the missing surface).
 BodyRecv ReceiverFromSurface(SurfaceHit h, float3 V, float3 N)
 {
-	g_visFlatN = N;
 #if defined(RT_ALPHA)
 	g_visRecvUv = float2(-1.0e6, -1.0e6);  // (R3) set below when the receiver is a card
 #endif
@@ -993,7 +550,6 @@ BodyRecv ReceiverFromSurface(SurfaceHit h, float3 V, float3 N)
 	r.inst = h.inst;
 	r.geom = h.geom;
 	r.prim = h.prim;
-	r.behind = h.offset;
 	r.code = h.surface & 0xFFFFFFu;
 	[branch] if (h.material != 0u)
 	{
@@ -1027,9 +583,8 @@ BodyRecv ReceiverFromSurface(SurfaceHit h, float3 V, float3 N)
 // frame -- the sun trace when it runs, else the point trace (Backend kDynSunRefNormal / kDynPointRefNormal: the other pass's view is null). The
 // includer names the register (the sun's u4, the point trace's u10).
 RWTexture2D<unorm float4> RefNormalOut : register(VIS_REF_NORMAL_REGISTER);
-/// THE write of the reference normal: the receiving surface's (SurfaceHit.hlsli ReceiverSurfaceAt, carried as r.ns of an opaque receiver) at pixel a_p, in the
-/// segment's arm with Soft Terminator on (g_roFix kRoFixSoftTerm: in that arm it asks for Lighting's term; the switch-off arm keeps the former
-/// trace-side term, contract E2). Nothing for any other pixel (the cleared 0: Lighting's term is 1 there). xyz = n / 2 + 1/2, w = 1.
+/// THE write of the reference normal: the receiving surface's (SurfaceHit.hlsli ReceiverSurfaceAt, carried as r.ns of an opaque receiver) at pixel a_p, with
+/// Soft Terminator on (g_roFix kRoFixSoftTerm: it asks for Lighting's term). Nothing for any other pixel (the cleared 0: Lighting's term is 1 there). xyz = n / 2 + 1/2, w = 1.
 void ReferenceNormalStore(int2 a_p, BodyRecv r)
 {
 	[branch] if (g_roSegArm && (g_roFix & kRoFixSoftTerm) != 0u && RecvHasHorizon(r) && any(r.ns != 0.0))
@@ -1042,11 +597,10 @@ void ReferenceNormalStore(int2 a_p, BodyRecv r)
 // (F2-D, refout contract "F2-D 本帧几何身份") The per-pixel surface identity the D3D11 no-answer fills compare (package/Shaders/Common/
 // NoAnswerFill.hlsli; PointNoAnswer.hlsli, RTAOCommon.hlsli, ssrt_raymarch.hlsl): ONE R32_UINT texture (Backend surfId_), cleared to 0 ("not
 // asked") before the trace; its UAV is in the table of the ONE pass that writes it this frame -- the reference normal's writer rule without its
-// switch: the sun trace when it runs in the segment's arm, else the point trace (Backend kDynSunSurfId / kDynPointSurfId: the other pass's view is
+// switch: the sun trace when it runs, else the point trace (Backend kDynSunSurfId / kDynPointSurfId: the other pass's view is
 // null). The includer names the register (the sun's u5, the point trace's u11).
 RWTexture2D<uint> SurfIdOut : register(VIS_SURF_ID_REGISTER);
-/// THE write of the identity: the entry's own (SurfaceHit::identity, made by SurfaceIdentityOf from this frame's geometry) at pixel a_p, in the
-/// segment's arm, for a pixel the entry was asked at. Nothing for any other pixel (the cleared 0).
+/// THE write of the identity: the entry's own (SurfaceHit::identity, made by SurfaceIdentityOf from this frame's geometry) at pixel a_p, for a pixel the entry was asked at. Nothing for any other pixel (the cleared 0).
 void SurfaceIdentityStore(int2 a_p)
 {
 	[branch] if (g_roSegArm && g_surfHit.identity != 0u)
@@ -1056,39 +610,18 @@ void SurfaceIdentityStore(int2 a_p)
 }
 #	endif
 
-/// (U1-2) The receiver of the new rules: the receiving surface's entry (SurfaceHitAt), the ONLY place that tells which traced character surface
-/// the pixel shows. a_footprint / a_marked: the table-off arm's own (the entry reads the pixel itself, g_surfPixel, and first person; F2-D: no mark).
-BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float a_footprint, bool a_marked, inout uint rays)
+/// (U1-2) The receiver: the receiving surface's entry (SurfaceHitAt), the ONLY place that tells which traced character surface the pixel shows (the
+/// entry reads the pixel itself, g_surfPixel, and first person; F2-D: no mark).
+BodyRecv ReceiverAt(float3 V, float3 N, uint a_mask, inout uint rays)
 {
-	[branch] if ((g_visAy & kRulesCharTable) == 0u)
-	{
-		g_surfHit = SurfaceHitNone();
-		return ReceiverAtTableOff(P, V, N, dist, a_mask, a_footprint, a_marked, rays);  // (contract E2)
-	}
 	SurfaceProbeNotes notes;
 	g_surfHit = SurfaceHitAt(g_surfPixel, (a_mask & kPlayerMask) == 0u, 0.0, notes, rays);  // the pixel as the kernel set it (SURFACE_PIXEL_AT); (F2-D) no marks
 	return ReceiverFromSurface(g_surfHit, V, N);
 }
 
-/// Where the scene ray starts: the pixel, also on a character (its mesh is not in the scene; a foot sunk into the floor must not start below the floor).
-float3 SceneStart(float3 P, float3 N, float a_depthErr)
-{
-	return RayOriginScene(P, N, a_depthErr);  // (A2) RayOriginTable.hlsli
-}
-
-/// Where the character ray toward dir starts: the receiver's own start, or the pixel moved off its surface by the depth error.
-float3 ReceiverStart(BodyRecv r, float3 P, float3 N, float a_depthErr, float a_tracedErr, float3 dir)
-{
-	if (RecvHasHorizon(r))
-		return r.origin;  // the receiver probe made it (the Hanika start or RayOriginProbeHit)
-	if (r.smooth == kRecvCard || r.smooth == kRecvHair)
-		return RayOriginCard(r.origin, r.ns, dir, a_tracedErr);
-	return RayOriginScene(P, N, a_depthErr);
-}
-
 // The character query (one per shadow ray): every candidate decided by its cell of the character table (spec-r1-r2 section 2.2).
 // a_which: 0 every character, 1 the receiver's own, 2 the others (Direct Fills: the own body is tested toward the lamp, SC65).
-// a_rules: kVisClosest, kVisNearRelease, kVisHairStoch, kTableCutSolid (the sun's variant without RT_ALPHA takes cut-outs as solid).
+// a_rules: kVisClosest, kVisHairStoch, kTableCutSolid (the sun's variant without RT_ALPHA takes cut-outs as solid).
 static const uint kTableCutSolid = 0x100u;
 #define RL_ROW kChar
 #define RL_FILTER RL_F_CHARACTER_TABLE
@@ -1096,8 +629,7 @@ static const uint kTableCutSolid = 0x100u;
 	float a_perT, out float o_tHit)
 #define RL_ORIGIN origin
 #define RL_DIR dir
-// (U2-2) The segment's arm: the segment's TMin (RayOriginTable.hlsli kRaySegTMin). (contract E2) The table-off arm: its missed pixel's row.
-#	define RL_TMIN (g_roSegArm ? kRaySegTMin : RayOriginCharTMinTableOff(r.smooth))
+#define RL_TMIN kRaySegTMin  // (U2-2) the segment's TMin (RayOriginTable.hlsli)
 #define RL_TMAX tMax
 #define RL_FLAGS RAY_FLAG_NONE
 #define RL_MASK mask
