@@ -29,7 +29,6 @@
 #include "Utils/GpuTimers.h"
 #include "Utils/WorldTiming.h"
 
-#include "Features/CloudShadows.h"  // (54q-cloudfix4) capture-origin diagnostics
 #include "Features/DynamicCubemaps.h"
 #include "Features/GrassOptimizations.h"
 #include "Features/InteriorSun.h"
@@ -1109,7 +1108,6 @@ namespace Hooks
 			const bool fromDome = haveDome && sky->mode.get() == RE::Sky::Mode::kFull;
 			const RE::NiPoint3 dome = haveDome ? sky->root->world.translate : eye;
 			const RE::NiPoint3 position = fromDome ? dome : eye;
-			globals::features::cloudShadows.DiagNoteCaptureOrigin(eye, dome, haveDome, position, fromDome);  // observation only
 			ret->x = position.x;
 			ret->y = position.y;
 			ret->z = position.z;
