@@ -122,7 +122,7 @@ void CloudShadows::SkyShaderHacks()
 		context->PSSetShaderResources(17, 1, &cubemapDepth.depthSRV);
 
 		captureWindow.Record(globals::state->frameCount);  // (#3331)
-		occlusionChanged = true;                            // (#3166)
+		occlusionChanged = true;                           // (#3166)
 	}
 
 	// Release the references OMGetRenderTargets added
@@ -164,7 +164,7 @@ void CloudShadows::ModifySky(RE::BSRenderPass* Pass)
 		return;
 
 	occlusionClearedWithoutClouds = false;  // (#2904) a cloud layer draws again
-	if (reflection)  // the main view does not write the occlusion
+	if (reflection)                         // the main view does not write the occlusion
 		overrideSky = true;
 }
 
