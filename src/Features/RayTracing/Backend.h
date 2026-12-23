@@ -26,7 +26,7 @@
 
 #include "Utils/FrameTrace.h"  // (46p) VramOwner, RtPrepWork
 #include "MaterialAttributes.h"  // (48f) kNoMaterial, attribute layout
-#include "Shaders/RayCounterWords.hlsli"  // the RayCounter words, one text for the trace shaders and here
+#include "Shaders/RayCounterWords.hlsli"  // the counter buffers' words, one text for the trace shaders and here
 #include "RayProbe.h"           // (53z) the debug tools' probe capture
 #include "CharacterVertexNormals.h"  // (54o E2c) SkinShape::faceTopology
 #include "BackendRecord.h"      // (54c) the fidelity pair's recorder seam
@@ -990,8 +990,8 @@ namespace RayTracingRT
 		// (U2-3) The ray segment's counters per frame (RayOriginTable.hlsli RO_SEG_COUNTERS_FLUSH; -1 = not known), per pass: [pass][0] candidates on the
 		// receiving triangle itself from a start on the side the ray goes to (expected 0), [1] from an opaque character's outer side with the ray staying
 		// there, Ng . dir > 0 (expected 0), [2] from its outer side with the ray crossing its own plane, Ng . dir <= 0 (diagnostic), [3] blocking hits at or behind the light's point, [4] segments with an empty interval.
-		// Passes: kSegSun (sun counter words 3 - 7), kSegPoint (RayCounter kPointSegWord), kSegHair (kHairSegWord), kSegAO (kAoSegWord),
-		// kSegReflect (kReflectSegWord), kSegFog (fog words 8 - 12, per read-back: the fog kernels count no frames of their own).
+		// Passes: kSegSun (RayCounterWords kSunSegWord), kSegPoint (kPointSegWord), kSegHair (kHairSegWord), kSegAO (kAoSegWord),
+		// kSegReflect (kReflectSegWord), kSegFog (kFogSegWord, per read-back: the fog kernels count no frames of their own).
 		static constexpr std::size_t kSegSun = 0, kSegPoint = 1, kSegHair = 2, kSegAO = 3, kSegReflect = 4, kSegFog = 5, kSegPasses = 6, kSegCounters = 5;
 		std::array<std::array<std::int64_t, kSegCounters>, kSegPasses> segPerFrame{ { { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 } } };
 		std::int64_t azHairBudgetRaysPerFrame = -1, azPointBudgetPerFrame = -1, azUnreadablePerFrame = -1;  // (53az) kAzHairBudgetWord / kAzBudgetWord / kAzUnreadWord
@@ -3411,17 +3411,18 @@ namespace RayTracingRT
 		ComPtr<ID3D12Resource> pointCounterReadback_;  // per context a copy of it
 		const std::uint32_t* pointCounterMapped_ = nullptr;
 		std::uint32_t pointCounterLast_ = 0;
-		// The words of the three RayCounter buffers: Shaders/RayCounterWords.hlsli. The point trace's is read back whole per context, the other two up to their last row.
+		// The words of the counter buffers: Shaders/RayCounterWords.hlsli. The point trace's is read back whole per context, the others up to their last row.
 		static constexpr std::uint32_t kPointCounterWords = RayCounterWords::kPointCounterWords, kPointBeamSlots = 64;
-		static constexpr std::uint32_t kReflectReadWords = RayCounterWords::kReflectSegWord + RayCounterWords::kReflectSegWordCount;
-		static constexpr std::uint32_t kAOReadWords = RayCounterWords::kAoSegWord + RayCounterWords::kAoSegWordCount;
-		static constexpr std::uint32_t kSunReadWords = 8;  // (U1-3) the sun counter (TraceShadowsCS u3): 0 no-answer pixels, 1 filled, 2 fallen back; (U2-3) 3 - 7 the segment's counters
+		static constexpr std::uint32_t kReflectReadWords = RayCounterWords::kReflectCounterWordsEnd;
+		static constexpr std::uint32_t kAOReadWords = RayCounterWords::kAoCounterWordsEnd;
+		static constexpr std::uint32_t kSunReadWords = RayCounterWords::kSunCounterWordsEnd;
 		// What the readers index by, against the rows' word counts.
 		static_assert(RayCounterWords::kBeamWordBaseCount == kPointBeamSlots * 2 && RayCounterWords::kCoverageWordBaseCount == kPointBeamSlots * 2);
 		static_assert(RayCounterWords::kPairWordBaseCount == kPointPairs && RayCounterWords::kOpeningProbeSlots == kPointOpeningProbes);
 		static_assert(RayCounterWords::kUnansweredWordCount == std::tuple_size_v<decltype(Stats::unansweredPoint)> && RayCounterWords::kReflectUnansweredWordCount >= std::tuple_size_v<decltype(Stats::unansweredReflect)>);
 		static_assert(RayCounterWords::kPointSegWordCount == Stats::kSegCounters && RayCounterWords::kHairSegWordCount == Stats::kSegCounters &&
-					  RayCounterWords::kAoSegWordCount == Stats::kSegCounters && RayCounterWords::kReflectSegWordCount == Stats::kSegCounters);
+					  RayCounterWords::kAoSegWordCount == Stats::kSegCounters && RayCounterWords::kReflectSegWordCount == Stats::kSegCounters &&
+					  RayCounterWords::kSunSegWordCount == Stats::kSegCounters && RayCounterWords::kFogSegWordCount == Stats::kSegCounters);
 		std::array<std::uint32_t, kPointCounterWords> pointCounterWords_{};
 		std::uint64_t pointCounterLastFrame_ = 0;
 		bool pointCounterValid_ = false;
@@ -3559,7 +3560,7 @@ namespace RayTracingRT
 		// one set each (the D3D11 water draws read them in the frame they are traced, behind the fog fence). Their PSOs share the fog root signature.
 		SharedTexture waterSurface_, waterOwn_;
 		// (R8 telemetry) The counters (UAV u4 of the fog table, never cleared) and their read-back (one slot per context, persistently mapped).
-		static constexpr std::uint32_t kFogCountWords = 13;  // (U2-3) + words 8 - 12: the ray segment's counters of the fog lamps / water lamps
+		static constexpr std::uint32_t kFogCountWords = RayCounterWords::kFogCounterWordsEnd;  // read back, and the UAV's size
 		ComPtr<ID3D12Resource> fogCounter_, fogCounterReadback_;
 		const std::uint32_t* fogCounterMapped_ = nullptr;
 		std::array<std::uint32_t, kFogCountWords> fogCounterPrev_{};
@@ -3583,7 +3584,7 @@ namespace RayTracingRT
 		bool RecordFogList(CommandContext& a_context, std::size_t a_index, const FrameInput& a_input, bool a_alphaFrame, D3D12_GPU_DESCRIPTOR_HANDLE a_block);
 		std::uint32_t reflectWidth_ = 0, reflectHeight_ = 0;
 		ComPtr<ID3D12Resource> reflectCounter_;          // default heap, UAV (monotonic words, wrap)
-		ComPtr<ID3D12Resource> reflectCounterReadback_;  // per context one uint32 copy of it
+		ComPtr<ID3D12Resource> reflectCounterReadback_;  // per context kReflectReadWords words of it
 		const std::uint32_t* reflectCounterMapped_ = nullptr;
 		std::uint32_t reflectCounterLast_ = 0;
 		std::array<std::uint32_t, kReflectReadWords> reflectCounterWords_{};  // (S3.1a C5) the last read-back

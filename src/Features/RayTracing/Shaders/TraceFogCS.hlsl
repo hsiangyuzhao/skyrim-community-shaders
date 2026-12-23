@@ -62,10 +62,9 @@ struct PLSource
 	uint4 Info;        // flags, clearance (float bits), spot falloff exponent (float bits), carrier key
 };
 StructuredBuffer<PLSource> Sources : register(t1);
-// (R8 telemetry) Counters, never cleared (the Backend reads the difference between two read-backs; Backend.h kFogCount*): one atomic
-// per wave. 0 fog cells with a light, 1 of them with the rest ratio, 2 fog frames counted (with kFlagRest only), 3 water pixels with a light, 4 water
-// lights left without a ray (past the four), 5 water pixels with such a light, 6 water frames counted (FOG_WATER only), 8 - 12 the ray segment's counters.
+// (R8 telemetry) Counters, never cleared (the Backend reads the difference between two read-backs): one atomic per wave. Their words: RayCounterWords.hlsli.
 RWByteAddressBuffer FogCount : register(u4);
+#include "RayCounterWords.hlsli"
 void CountAdd(uint a_word, uint a_value)
 {
 	const uint sum = WaveActiveSum(a_value);
@@ -343,12 +342,12 @@ float Rank(PLSource src, float3 P)
 		lit = bestIdx.x != 0u ? 1u : 0u;
 	}
 	WaterOwn[dtid.xy] = outv;
-	CountAdd(3u, lit);
-	CountAdd(4u, unanswered);
-	CountAdd(5u, unanswered != 0u ? 1u : 0u);
-	RO_SEG_COUNTERS_FLUSH(FogCount, 8u);  // (U2-3) words 8 - 12: the ray segment's counters (Backend kSegFog)
+	CountAdd(kWaterLitPixelWord, lit);
+	CountAdd(kWaterUnansweredWord, unanswered);
+	CountAdd(kWaterUnansweredPixelWord, unanswered != 0u ? 1u : 0u);
+	RO_SEG_COUNTERS_FLUSH(FogCount, kFogSegWord);  // (U2-3)
 	if (all(dtid.xy == 0u))
-		FogCount.InterlockedAdd(6u * 4u, 1u);
+		FogCount.InterlockedAdd(kWaterFrameWord * 4u, 1u);
 }
 #	else
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
@@ -493,13 +492,13 @@ float Rank(PLSource src, float3 P)
 		cellsLit += ids.x != 0u ? 1u : 0u;
 		cellsRest += ids.w == kRestId ? 1u : 0u;
 	}
-	RO_SEG_COUNTERS_FLUSH(FogCount, 8u);  // (U2-3) words 8 - 12: the ray segment's counters (Backend kSegFog)
+	RO_SEG_COUNTERS_FLUSH(FogCount, kFogSegWord);  // (U2-3)
 	[branch] if (rest)  // (R8 telemetry) uniform: the old arm writes nothing
 	{
-		CountAdd(0u, cellsLit);
-		CountAdd(1u, cellsRest);
+		CountAdd(kFogLitCellWord, cellsLit);
+		CountAdd(kFogRestCellWord, cellsRest);
 		if (all(dtid == 0u))
-			FogCount.InterlockedAdd(2u * 4u, 1u);
+			FogCount.InterlockedAdd(kFogFrameWord * 4u, 1u);
 	}
 }
 #	endif  // FOG_WATER

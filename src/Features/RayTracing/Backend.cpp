@@ -3128,7 +3128,7 @@ namespace RayTracingRT
 	{
 		if (sunCounter_ && sunCounterMapped_)
 			return true;
-		sunCounter_ = CreateBuffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
+		sunCounter_ = CreateBuffer(sizeof(std::uint32_t) * RayCounterWords::kSunCounterWords, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
 		sunCounterReadback_ = CreateBuffer(sizeof(std::uint32_t) * kSunReadWords * kContexts, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
 		void* mapped = nullptr;
 		if (!sunCounter_ || !sunCounterReadback_ || FAILED(sunCounterReadback_->Map(0, nullptr, &mapped)) || !mapped) {
@@ -5150,18 +5150,19 @@ namespace RayTracingRT
 		CollectDebugProbe(a_index);  // (53z) a probe frame's record and pixel copies
 		CollectScopeTimestamps(a_index);  // (S3.3 C3)
 		CollectFogCounts(a_index);  // (R8 telemetry)
-		// (U1-3) The sun trace's no-answer counter (words 0 - 2 per frame since the last read).
+		// (U1-3) The sun trace's no-answer counter (per frame since the last read).
+		namespace Rcw = RayCounterWords;
 		if (context.sunCounterPending) {
 			context.sunCounterPending = false;
 			if (sunCounterMapped_) {
 				const std::uint32_t* words = sunCounterMapped_ + static_cast<std::size_t>(kSunReadWords) * a_index;
 				if (sunCounterValid_ && context.sunFrame > sunCounterLastFrame_) {
 					const auto frames = static_cast<std::uint32_t>(context.sunFrame - sunCounterLastFrame_);
-					stats_.sunNoAnswerPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[0] - sunCounterLast_[0]) / frames);
-					stats_.sunFilledPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[1] - sunCounterLast_[1]) / frames);
-					stats_.sunFallbackPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[2] - sunCounterLast_[2]) / frames);
+					stats_.sunNoAnswerPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[Rcw::kSunNoAnswerWord] - sunCounterLast_[Rcw::kSunNoAnswerWord]) / frames);
+					stats_.sunFilledPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[Rcw::kSunFilledWord] - sunCounterLast_[Rcw::kSunFilledWord]) / frames);
+					stats_.sunFallbackPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[Rcw::kSunFallbackWord] - sunCounterLast_[Rcw::kSunFallbackWord]) / frames);
 					for (std::size_t i = 0; i < Stats::kSegCounters; ++i)  // (U2-3) the ray segment's counters
-						stats_.segPerFrame[Stats::kSegSun][i] = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[3 + i] - sunCounterLast_[3 + i]) / frames);
+						stats_.segPerFrame[Stats::kSegSun][i] = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[Rcw::kSunSegWord + i] - sunCounterLast_[Rcw::kSunSegWord + i]) / frames);
 				}
 				if (!sunCounterValid_ || context.sunFrame > sunCounterLastFrame_) {
 					std::copy_n(words, kSunReadWords, sunCounterLast_.begin());
@@ -5172,7 +5173,6 @@ namespace RayTracingRT
 		}
 		// (46b) The point-light trace of this submission: its ray counter (rays per frame since the last read)
 		// and its two timestamps (read below with the others).
-		namespace Rcw = RayCounterWords;
 		const bool pointPending = context.pointPending;
 		context.pointPending = false;
 		if (pointPending && pointCounterMapped_) {

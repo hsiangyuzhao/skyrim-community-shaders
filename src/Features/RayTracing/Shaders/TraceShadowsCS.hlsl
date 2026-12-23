@@ -606,10 +606,9 @@ groupshared float gsT[64];
 groupshared uint gsNa[64];
 static const uint kNaFilled = 1u, kNaFallback = 2u;
 #endif
-// The counter (Backend sunCounter_, root UAV u3 of every sun dispatch): words 0 pixels without an answer, 1 of them filled, 2 of them fallen back
-// (U1-3, the character variants); (U2-3) 3 - 7 the ray segment's counters (RO_SEG_COUNTERS_FLUSH). Monotonic.
+// The counter (Backend sunCounter_, root UAV u3 of every sun dispatch); its words: RayCounterWords.hlsli.
 RWByteAddressBuffer SunCounter : register(u3);
-static const uint kSunSegWord = 3u;
+#include "RayCounterWords.hlsli"
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint gi : SV_GroupIndex)
 {
@@ -1127,9 +1126,9 @@ static const uint kSunSegWord = 3u;
 		const uint naFilledCount = WaveActiveCountBits(naState == kNaFilled);
 		if (WaveIsFirstLane() && naCount > 0u) {
 			uint previousNa;
-			SunCounter.InterlockedAdd(0u, naCount, previousNa);
-			SunCounter.InterlockedAdd(4u, naFilledCount, previousNa);
-			SunCounter.InterlockedAdd(8u, naCount - naFilledCount, previousNa);
+			SunCounter.InterlockedAdd(kSunNoAnswerWord * 4u, naCount, previousNa);
+			SunCounter.InterlockedAdd(kSunFilledWord * 4u, naFilledCount, previousNa);
+			SunCounter.InterlockedAdd(kSunFallbackWord * 4u, naCount - naFilledCount, previousNa);
 		}
 	}
 #endif

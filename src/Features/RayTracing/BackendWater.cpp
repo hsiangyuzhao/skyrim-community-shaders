@@ -75,7 +75,7 @@ namespace RayTracingRT
 		// (R8 telemetry) Made once with the Backend (outside any list); a failure only leaves the counts at -1.
 		if (fogCounter_ || !device_)
 			return;
-		fogCounter_ = CreateBuffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
+		fogCounter_ = CreateBuffer(sizeof(std::uint32_t) * RayCounterWords::kFogCounterWords, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
 		fogCounterReadback_ = CreateBuffer(sizeof(std::uint32_t) * kFogCountWords * kContexts, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
 		void* mapped = nullptr;
 		if (!fogCounter_ || !fogCounterReadback_ || FAILED(fogCounterReadback_->Map(0, nullptr, &mapped)) || !mapped) {
@@ -103,7 +103,8 @@ namespace RayTracingRT
 	void Backend::CollectFogCounts(std::size_t a_index)
 	{
 		// (R8 telemetry) Once per finished submission, oldest first (CollectCompleted): the counters only grow, so this submission's work is the
-		// difference to the last read-back, divided by the frames the kernels counted themselves (words 2 and 6).
+		// difference to the last read-back, divided by the frames the kernels counted themselves (kFogFrameWord, kWaterFrameWord).
+		namespace Rcw = RayCounterWords;
 		auto& context = contexts_[a_index];
 		if (!context.fogCounted || !fogCounterMapped_) {
 			stats_.fogRatioUsed = -1.0f;
@@ -115,23 +116,23 @@ namespace RayTracingRT
 		std::copy_n(fogCounterMapped_ + static_cast<std::size_t>(kFogCountWords) * a_index, kFogCountWords, words.begin());
 		if (fogCounterValid_) {
 			const auto d = [&](std::size_t w) { return static_cast<std::uint32_t>(words[w] - fogCounterPrev_[w]); };
-			const std::uint32_t fogFrames = d(2), waterFrames = d(6);
+			const std::uint32_t fogFrames = d(Rcw::kFogFrameWord), waterFrames = d(Rcw::kWaterFrameWord);
 			if (fogFrames != 0) {
-				stats_.fogLitCells = d(0) / fogFrames;
-				stats_.fogRatioUsed = d(0) != 0 ? static_cast<float>(static_cast<double>(d(1)) / static_cast<double>(d(0))) : 0.0f;
+				stats_.fogLitCells = d(Rcw::kFogLitCellWord) / fogFrames;
+				stats_.fogRatioUsed = d(Rcw::kFogLitCellWord) != 0 ? static_cast<float>(static_cast<double>(d(Rcw::kFogRestCellWord)) / static_cast<double>(d(Rcw::kFogLitCellWord))) : 0.0f;
 			} else {
 				stats_.fogRatioUsed = -1.0f;
 				stats_.fogLitCells = -1;
 			}
 			if (waterFrames != 0) {
-				stats_.waterLitPixels = d(3) / waterFrames;
-				stats_.waterUnanswered = d(4) / waterFrames;
-				stats_.waterUnansweredPixels = d(5) / waterFrames;
+				stats_.waterLitPixels = d(Rcw::kWaterLitPixelWord) / waterFrames;
+				stats_.waterUnanswered = d(Rcw::kWaterUnansweredWord) / waterFrames;
+				stats_.waterUnansweredPixels = d(Rcw::kWaterUnansweredPixelWord) / waterFrames;
 			} else {
 				stats_.waterLitPixels = stats_.waterUnanswered = stats_.waterUnansweredPixels = -1;
 			}
 			for (std::size_t i = 0; i < Stats::kSegCounters; ++i)  // (U2-3) the fog lamps' / water lamps' ray segment counters, per read-back
-				stats_.segPerFrame[Stats::kSegFog][i] = d(8 + i);
+				stats_.segPerFrame[Stats::kSegFog][i] = d(Rcw::kFogSegWord + i);
 		}
 		fogCounterPrev_ = words;
 		fogCounterValid_ = true;
