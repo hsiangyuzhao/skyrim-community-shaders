@@ -64,8 +64,8 @@ static float g_visClothStrength = 1.0;
 // rays, the character query of TraceShadowsCS SunRaySeg) the coverage candidates -- own clothing (VisClothBlocks), hair under Hair Shadow Density
 // (VisDensityBlocks), unreadable and past-the-budget character cut-outs -- do not block with probability f (VisXi) but multiply the sample's
 // transmittance by 1 - f and let the ray go on: the expected value, without the variance. Not set: the sun on the SIGMA route, and TraceFromWater.
-// Precedent: DXR any-hit translucent shadows (the any-hit shader scales the payload's transmittance and calls IgnoreHit; NO_DUPLICATE_ANYHIT_INVOCATION on the cut-out character geometry,
-// BackendSkin), Cycles' transparent shadows (shadow_transparency accumulated over the transparent intersections). Opaque hits still end the
+// Precedent: DXR any-hit translucent shadows (the any-hit shader scales the payload's transmittance and calls IgnoreHit; NO_DUPLICATE_ANYHIT_INVOCATION
+// on the cut-out character geometry, BackendSkin), Cycles' transparent shadows (shadow_transparency accumulated over the transparent intersections). Opaque hits still end the
 // ray; a transmittance below kVisTransOpaque counts as opaque (the candidate commits). The caller reads g_visTrans after the ray(s).
 static bool g_visTransmit = false;
 static float g_visTrans = 1.0;
@@ -167,7 +167,7 @@ bool VisDensityBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, 
 	return drawn && alpha * g_visHairDensity > xi;
 }
 
-/// (53al) Any alpha-tested candidate but the receiver's own clothing (VisClothBlocks): hair-class records (own and other actors') take
+/// (53al) Any alpha-tested candidate (but the receiver's own clothing in CharacterTable: VisClothBlocks): hair-class records (own and other actors') take
 /// VisDensityBlocks, everything else the includer's AlphaBlocks.
 bool VisCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, float3 a_dir)
 {

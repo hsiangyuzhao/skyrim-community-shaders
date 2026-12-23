@@ -821,7 +821,8 @@ public:
 		//   VisClothStrength "Own Clothing Cut-outs: Shadow Strength" (0 - 1): the receiver's own non-hair cut-outs (fishnet, lace) block this fraction of
 		//     their coverage prefiltered over the ray footprint (VisClothBlocks; RTAO: TraceAOCS AoSheerTransmit). Sent x 255: the sun's World.w bits
 		//     8 - 15, the point trace's Params.w bits 15 - 22, RTAO's flags bits 24 - 31.
-		// Both multiply the ray's transmittance (Visibility.hlsli g_visTransmit); on the SIGMA route the sun decides per ray (SunTransmitWhyNot).
+		// Both multiply the ray's transmittance (Visibility.hlsli g_visTransmit). Per ray instead: the sun on the SIGMA route (SunTransmitWhyNot) and the
+		//   lamps' rays from water (TraceFromWater).
 		float VisHairDensity = 1.0f;
 		float VisClothStrength = 0.5f;
 		// (53af) E. CrashDiagnostics "Crash Diagnostics (DRED)" (Ray Tracing > Diagnostics): DRED auto-breadcrumbs / page faults on the D3D12 device
