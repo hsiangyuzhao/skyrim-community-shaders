@@ -140,12 +140,8 @@ namespace RayProbe
 	inline constexpr std::uint32_t kProbeWords = 16384;
 	inline constexpr std::uint32_t kProbeBytes = kProbeWords * 4;
 	// The point record's per-light status bits (TracePointLightsCS kPLStatus*).
-	inline constexpr std::uint32_t kStatusTraced = 1, kStatusSkip = 2, kStatusInto = 4, kStatusOwn = 8, kStatusCloth = 16, kStatusBody = 32, kStatusSmoothOwn = 64,
-								   kStatusBeam = 128, kStatusCharTest = 256, kStatusCharCulled = 512, kStatusOwnLight = 1024, kStatusBelowSmooth = 2048,
-								   kStatusSmoothRay = 4096, kStatusBlocked = 8192, kStatusCut = 16384, kStatusFirst = 32768,
-								   kStatusBelowTested = 65536,  // (53ac) below the smooth surface, tested from the smooth start anyway
-								   kStatusShadeOffset = 131072,  // (53ai) Own Body: Shading Offset scaled the sample (light word 50: the factor)
-								   kStatusSoftTerm = 262144;  // (54n D1) Soft Terminator on Characters scaled the sample (light word 51: the factor)
+	inline constexpr std::uint32_t kStatusTraced = 1, kStatusSkip = 2, kStatusInto = 4, kStatusOwn = 8, kStatusBeam = 128, kStatusCharTest = 256,
+								   kStatusBlocked = 8192, kStatusCut = 16384, kStatusFirst = 32768;
 
 	/// A TLAS instance as the probe frame wrote it (names copied on that frame only).
 	struct InstanceName
