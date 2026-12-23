@@ -1,12 +1,310 @@
 #pragma once
 
+#include <algorithm>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 
 /**
- * @brief Rules deciding which shadow casters are left out of a shadow map. No engine types: tools/shadow_caster_cull_test.cpp compiles this file.
+ * @brief The one rule deciding which shadow casters are left out of a shadow map. No engine types: tools/shadow_caster_cull_test.cpp
+ * compiles this file. Batch39Engine.cpp (CullCaster) feeds it from the pass being drawn; the bracket around a shadow map picks the rule:
+ *
+ *  - kSmallFar (far sun cascades): the caster's bound radius is below slope x its distance to the eye.
+ *  - kShadowVolume (spot, hemisphere and omni lights): the shadow the caster can throw, out to the light's reach, stays outside the view.
+ *
+ * kShadowVolume. A receiver P within `reach` of the light at A is shadowed by a caster inside the ball (C, R) only if the segment A-P meets
+ * the ball at some Q. Q lies at least d - R from A (d = |C - A|), so P lies in the ball scaled about A by k = |AP| / |AQ| with
+ * 1 <= k <= reach / (d - R). A plane is linear in k, so the whole set is outside a view plane when the balls at both ends of k are, and outside
+ * a plane through A that has the whole view on its other side when the caster's own ball is. What the shadow mask adds on top (Utility.hlsl),
+ * each covered by a larger ball or plane offset:
+ *  - it reads the map up to filterAngle away from P's own direction: R grows by filterAngle x (d + R);
+ *  - omni lights move P itself by up to filterOffset: every plane moves out by it;
+ *  - paraboloid maps draw straight lines between projected vertices. The projection is stereographic, so a cone that does not contain the
+ *    far pole maps to a disc and the drawn triangle stays inside the cone, but its depth is interpolated: a receiver on the cone's rim may be
+ *    shadowed from d - R on, at most sqrt(2) R from C. Casters whose cone contains a pole that is the far one of a drawn map are kept;
+ *  - a spot light's mask has no test for receivers behind the light. They read the map mirrored through A, so unless the view
+ *    stays clear of the light's cone mirrored through A the mirrored set (k from 0 to -reach / (d - R)) has to be outside the view as well.
+ *    Outside the cone the mask is 0 whatever the map holds, so a caster wholly outside it is left out as well.
  */
 namespace ShadowCasterCull
 {
+// The plugin is built with /fp:fast; the comparisons below rely on NaN and on the written order of operations.
+#pragma float_control(precise, on, push)
+
+	struct Vec3
+	{
+		float x = 0.0f, y = 0.0f, z = 0.0f;
+	};
+	[[nodiscard]] inline Vec3 operator+(const Vec3& a, const Vec3& b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
+	[[nodiscard]] inline Vec3 operator-(const Vec3& a, const Vec3& b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
+	[[nodiscard]] inline Vec3 operator*(const Vec3& a, float s) { return { a.x * s, a.y * s, a.z * s }; }
+	[[nodiscard]] inline float Dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+	[[nodiscard]] inline bool Finite(float a) { return (std::bit_cast<std::uint32_t>(a) & 0x7F800000u) != 0x7F800000u; }
+	[[nodiscard]] inline bool Finite(const Vec3& a) { return Finite(a.x) && Finite(a.y) && Finite(a.z); }
+
+	/// A perspective camera: unit axes, and the view edges as tangents (left and bottom negative for a centred view).
+	struct Camera
+	{
+		Vec3 eye, forward, up, right;
+		float tanLeft = 0.0f, tanRight = 0.0f, tanTop = 0.0f, tanBottom = 0.0f;
+	};
+
+	struct Light
+	{
+		Vec3 position;              ///< the shadow camera's position: the point the map is projected from
+		Vec3 axis;                  ///< its unit forward axis
+		float reach = 0.0f;         ///< farthest receiver the light can reach
+		float filterAngle = 0.0f;   ///< radians the mask's filter can look away from a receiver's own direction
+		float filterOffset = 0.0f;  ///< units the mask's filter moves the receiver
+		float coneTangent = 0.0f;   ///< spot: tangent of the half-angle beyond which its mask is 0
+		bool paraboloid = false;    ///< hemisphere / omni light (else a spot light)
+		bool bothHalves = false;    ///< omni: a paraboloid map for each side of the axis
+	};
+
+	// Safety margins on top of the exact set above: camera jitter, first-person near range, bounds slightly off their vertices.
+	inline constexpr float kTanScale = 1.05f, kTanAdd = 0.02f;       ///< the view's half-angles, as tangents
+	inline constexpr float kPlaneOffset = 16.0f;                     ///< units every view plane moves out
+	inline constexpr float kRadiusScale = 1.02f, kRadiusAdd = 2.0f;  ///< the caster's bound
+
+	inline constexpr float kEdgeSlack = 0.0002f;                     ///< radians: rounding of the planes through the light
+
+	enum class Rule : std::uint8_t
+	{
+		kOff,
+		kSmallFar,
+		kShadowVolume
+	};
+
+	/// Everything one shadow map's casters are tested against.
+	struct Context
+	{
+		static constexpr int kPlanes = 5;  ///< left, right, top, bottom, behind the eye (no far plane)
+		Rule rule = Rule::kOff;
+		bool paraboloid = false, bothHalves = false;
+		bool mirrored = false;       ///< spot: the view reaches into the light's cone mirrored through the light
+		float slope = 0.0f;          ///< kSmallFar
+		Vec3 eye;                    ///< kSmallFar
+		Vec3 light, axis;            ///< kShadowVolume
+		float reach = 0.0f, filterAngle = 0.0f;
+		float coneSin = 0.0f, coneCos = 0.0f;  ///< spot: the half-angle beyond which its mask is 0
+		Vec3 normal[kPlanes];        ///< unit, towards the inside of the view
+		float lightSide[kPlanes]{};  ///< the light's signed distance to each plane (negative: outside)
+		static constexpr int kMaxEdges = 8;
+		Vec3 edge[kMaxEdges];  ///< unit normals of the planes through the light that touch the view, towards it (none with the light in the view)
+		int edges = 0;
+	};
+
+	[[nodiscard]] inline Context SmallFar(const Vec3& a_eye, float a_slope)
+	{
+		Context c;
+		c.rule = Rule::kSmallFar;
+		c.eye = a_eye;
+		c.slope = a_slope;
+		return c;
+	}
+
+	/// The planes through the light that touch the view on one side: the view within the light's reach, seen from the light, lies inside them all.
+	/// a_tan: the widened view edges (left, right, bottom, top); a_offset: what every view plane moves out by.
+	inline void FindEdges(Context& a_context, const Vec3& a_fromEye, const Camera& a_camera, const float (&a_tan)[4], float a_offset)
+	{
+		// The corners of the view between the plane behind the eye and the farthest receiver, from the light. Each side at depth z: tan x z,
+		// moved out by the offset measured along the plane's normal.
+		const float depths[2] = { -a_offset, Dot(a_camera.forward, a_fromEye) + a_context.reach };
+		if (!(depths[1] > depths[0]))
+			return;
+		Vec3 corner[8];
+		for (int i = 0; i < 8; ++i) {
+			const float z = depths[i >> 2];
+			const float tx = a_tan[i & 1], ty = a_tan[2 + ((i >> 1) & 1)];
+			const float x = tx * z + (i & 1 ? 1.0f : -1.0f) * a_offset * std::sqrt(1.0f + tx * tx);
+			const float y = ty * z + (i & 2 ? 1.0f : -1.0f) * a_offset * std::sqrt(1.0f + ty * ty);
+			corner[i] = a_camera.forward * z + a_camera.right * x + a_camera.up * y - a_fromEye;
+			const float length = std::sqrt(Dot(corner[i], corner[i]));
+			if (!(length > 1.0f))
+				return;
+			corner[i] = corner[i] * (1.0f / length);
+		}
+		for (int i = 0; i < 8; ++i)
+			for (int j = i + 1; j < 8; ++j) {
+				const Vec3 &a = corner[i], &b = corner[j];
+				Vec3 n{ a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
+				const float length = std::sqrt(Dot(n, n));
+				if (!(length > 0.001f))
+					continue;
+				n = n * (1.0f / length);
+				float low = 0.0f, high = 0.0f;
+				for (const Vec3& c : corner) {
+					low = std::min(low, Dot(n, c));
+					high = std::max(high, Dot(n, c));
+				}
+				// Within kEdgeSlack of all corners on one side, and not all of them on the plane.
+				const bool above = low > -0.5f * kEdgeSlack && high > kEdgeSlack, below = high < 0.5f * kEdgeSlack && low < -kEdgeSlack;
+				if ((above || below) && a_context.edges < Context::kMaxEdges)
+					a_context.edge[a_context.edges++] = above ? n : n * -1.0f;
+			}
+	}
+
+	/// kOff (nothing is culled) when any input is unusable.
+	[[nodiscard]] inline Context ShadowVolume(const Camera& a_camera, const Light& a_light)
+	{
+		const Camera& v = a_camera;
+		const Light& l = a_light;
+		const auto unit = [](const Vec3& a) { return std::abs(Dot(a, a) - 1.0f) < 0.01f; };
+		if (!Finite(v.eye) || !Finite(v.forward) || !Finite(v.up) || !Finite(v.right) || !Finite(v.tanLeft) || !Finite(v.tanRight) ||
+			!Finite(v.tanTop) || !Finite(v.tanBottom) || !Finite(l.position) || !Finite(l.axis) || !Finite(l.reach) || !Finite(l.filterAngle) ||
+			!Finite(l.filterOffset))
+			return {};
+		if (!unit(v.forward) || !unit(v.up) || !unit(v.right) || !unit(l.axis) || !(v.tanRight > v.tanLeft) || !(v.tanTop > v.tanBottom) ||
+			!(l.reach > 0.0f) || !(l.filterAngle >= 0.0f && l.filterAngle < 0.5f) || !(l.filterOffset >= 0.0f) ||
+			(!l.paraboloid && !(Finite(l.coneTangent) && l.coneTangent > 0.0f)))
+			return {};
+
+		Context c;
+		c.rule = Rule::kShadowVolume;
+		c.paraboloid = l.paraboloid;
+		c.bothHalves = l.bothHalves;
+		c.light = l.position;
+		c.axis = l.axis;
+		c.reach = l.reach;
+		c.filterAngle = l.filterAngle;
+		const auto widen = [](float a_tan, float a_sign) { return a_tan + a_sign * (std::abs(a_tan) * (kTanScale - 1.0f) + kTanAdd); };
+		const float left = widen(v.tanLeft, -1.0f), right = widen(v.tanRight, 1.0f), top = widen(v.tanTop, 1.0f), bottom = widen(v.tanBottom, -1.0f);
+		const auto normalised = [](const Vec3& a) { return a * (1.0f / std::sqrt(Dot(a, a))); };
+		c.normal[0] = normalised(v.right - v.forward * left);
+		c.normal[1] = normalised(v.forward * right - v.right);
+		c.normal[2] = normalised(v.forward * top - v.up);
+		c.normal[3] = normalised(v.up - v.forward * bottom);
+		c.normal[4] = v.forward;
+		const Vec3 fromEye = l.position - v.eye;
+		for (int i = 0; i < Context::kPlanes; ++i)
+			c.lightSide[i] = Dot(c.normal[i], fromEye) + kPlaneOffset + l.filterOffset;
+		FindEdges(c, fromEye, v, { left, right, bottom, top }, kPlaneOffset + l.filterOffset);
+
+		if (!l.paraboloid) {
+			// In front of the light's plane everywhere: the eye and the view's four corner rays.
+			c.mirrored = !(-Dot(l.axis, fromEye) > kPlaneOffset + l.filterOffset);
+			for (const float x : { left, right })
+				for (const float y : { bottom, top })
+					c.mirrored = c.mirrored || !(Dot(l.axis, v.forward + v.right * x + v.up * y) >= 0.0f);
+			// Or the mirrored cone, out to the light's reach, on the far side of one view plane.
+			const float half = std::atan(l.coneTangent * 1.02f);
+			c.coneSin = std::sin(half);
+			c.coneCos = std::cos(half);
+			for (int i = 0; i < Context::kPlanes; ++i) {
+				const float angle = std::acos(std::clamp(-Dot(c.normal[i], l.axis), -1.0f, 1.0f));
+				const float farthest = c.lightSide[i] + l.reach * std::cos(std::max(0.0f, angle - half));
+				c.mirrored = c.mirrored && !(c.lightSide[i] < 0.0f && farthest < 0.0f);
+			}
+		}
+		return c;
+	}
+
+	/// kShadowVolume: no receiver in the view can be shadowed by anything inside the ball.
+	[[nodiscard]] inline bool ShadowMissesView(const Context& a_context, const Vec3& a_center, float a_radius)
+	{
+		const Context& c = a_context;
+		if (!(a_radius > 0.0f) || !Finite(a_radius) || !Finite(a_center))
+			return false;
+		const Vec3 v = a_center - c.light;
+		const float dd = Dot(v, v), d = std::sqrt(dd);
+		float r = a_radius * kRadiusScale + kRadiusAdd;
+		r += c.filterAngle * (d + r);
+		const float nearest = d - r;
+		if (c.paraboloid) {
+			r *= 1.4143f;
+			const float along = Dot(v, c.axis);
+			if (dd - along * along <= r * r && (c.bothHalves || along < 0.0f))
+				return false;
+		} else {
+			// Wholly outside the spot light's cone: its shadow falls where the mask is 0.
+			const float along = Dot(v, c.axis);
+			if (std::sqrt(std::max(0.0f, dd - along * along)) * c.coneCos - along * c.coneSin > r)
+				return true;
+		}
+		// The light inside the ball or next to it: the shadow covers everything.
+		if (!(d - r > 1.0f + 0.001f * d))
+			return false;
+		const float scale = std::max(1.0f, c.reach / nearest);  // k at the far end
+		// No branches: which plane decides changes from caster to caster.
+		unsigned outside = 0, mirrorOutside = !c.mirrored;
+		for (int i = 0; i < Context::kPlanes; ++i) {
+			const float side = c.lightSide[i], step = Dot(c.normal[i], v);
+			outside |= static_cast<unsigned>(side + step + r < 0.0f) & static_cast<unsigned>(side + scale * (step + r) < 0.0f);
+			mirrorOutside |= static_cast<unsigned>(side < 0.0f) & static_cast<unsigned>(side + scale * (r - step) < 0.0f);
+		}
+		const float slack = r + kEdgeSlack * d;
+		for (int i = 0; i < c.edges; ++i) {
+			const float step = Dot(c.edge[i], v);
+			outside |= static_cast<unsigned>(step + slack < 0.0f);
+			mirrorOutside |= static_cast<unsigned>(slack - step < 0.0f);
+		}
+		return (outside & mirrorOutside) != 0;
+	}
+
+	/// The geometric half of the decision, both rules.
+	[[nodiscard]] inline bool CastsNothingVisible(const Context& a_context, const Vec3& a_center, float a_radius)
+	{
+		if (a_context.rule == Rule::kShadowVolume)
+			return ShadowMissesView(a_context, a_center, a_radius);
+		if (a_context.rule != Rule::kSmallFar || !(a_radius > 0.0f))
+			return false;
+		const Vec3 d = a_context.eye - a_center;
+		const float distance = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+		return a_radius < a_context.slope * distance;
+	}
+
+	/// Why a caster the geometry would leave out is drawn all the same.
+	enum class Keep : std::uint8_t
+	{
+		kNone,
+		kCharacter,  ///< part of a character, or whose part it is cannot be told
+		kUncertain   ///< its bound or its target cannot be relied on
+	};
+
+	enum class Verdict : std::uint8_t
+	{
+		kDraw,
+		kDrawCharacter,  ///< drawn only because of Keep::kCharacter
+		kCull
+	};
+
+	/// The decision. a_keep (a callable returning Keep) runs only for casters the geometry would leave out.
+	template <class KeepFn>
+	[[nodiscard]] inline Verdict Judge(const Context& a_context, const Vec3& a_center, float a_radius, KeepFn&& a_keep)
+	{
+		if (!CastsNothingVisible(a_context, a_center, a_radius))
+			return Verdict::kDraw;
+		switch (a_keep()) {
+		case Keep::kNone:
+			return Verdict::kCull;
+		case Keep::kCharacter:
+			return Verdict::kDrawCharacter;
+		default:
+			return Verdict::kDraw;
+		}
+	}
+
+	/// True when the two cameras differ by more than a fraction of the margins above: 1 unit, or 0.004 (0.23 degrees) at a view corner.
+	[[nodiscard]] inline bool CamerasDiffer(const Camera& a, const Camera& b)
+	{
+		const Vec3 move = a.eye - b.eye;
+		if (!(Dot(move, move) <= 1.0f))
+			return true;
+		const auto corner = [](const Camera& a_camera, bool a_right, bool a_top) {
+			const Vec3 v = a_camera.forward + a_camera.right * (a_right ? a_camera.tanRight : a_camera.tanLeft) +
+			               a_camera.up * (a_top ? a_camera.tanTop : a_camera.tanBottom);
+			return v * (1.0f / std::sqrt(Dot(v, v)));
+		};
+		for (const bool right : { false, true })
+			for (const bool top : { false, true }) {
+				const Vec3 e = corner(a, right, top) - corner(b, right, top);
+				if (!(Dot(e, e) <= 0.004f * 0.004f))
+					return true;
+			}
+		return false;
+	}
+
 	/// Whose part a scene node is, from the references on its parents.
 	enum class Owner : std::uint8_t
 	{
@@ -32,4 +330,6 @@ namespace ShadowCasterCull
 		}
 		return Owner::kUnknown;
 	}
+
+#pragma float_control(pop)
 }

@@ -310,12 +310,23 @@ namespace Util
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
+		/// A light's shadow maps: the row on both clocks, and the caster rule (Batch39Engine::BeginLightShadow).
+		struct LightShadowScope
+		{
+			LightShadowScope(RE::BSShadowLight* a_light, bool a_paraboloid)
+			{
+				GpuPhaseTimeline::GetSingleton()->NoteLocalShadowMap();
+				Batch39Engine::BeginLightShadow(a_light, a_paraboloid);
+			}
+			~LightShadowScope() { Batch39Engine::EndLightShadow(); }
+			GpuPhaseScope phase{ GpuScope::ShadowLocal };
+		};
+
 		struct BSShadowFrustumLight_RenderShadowmaps
 		{
 			static void thunk(RE::BSShadowLight* a_light, void* a2)
 			{
-				GpuPhaseTimeline::GetSingleton()->NoteLocalShadowMap();
-				GpuPhaseScope scope(GpuScope::ShadowLocal);
+				LightShadowScope scope(a_light, false);
 				func(a_light, a2);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -325,8 +336,7 @@ namespace Util
 		{
 			static void thunk(RE::BSShadowLight* a_light, void* a2)
 			{
-				GpuPhaseTimeline::GetSingleton()->NoteLocalShadowMap();
-				GpuPhaseScope scope(GpuScope::ShadowLocal);
+				LightShadowScope scope(a_light, true);
 				func(a_light, a2);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;

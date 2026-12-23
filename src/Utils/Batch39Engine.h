@@ -8,6 +8,7 @@ namespace RE
 {
 	class BSRenderPass;
 	class BSShader;
+	class BSShadowLight;
 	class NiAVObject;
 }
 
@@ -126,13 +127,37 @@ namespace Batch39Engine
 	/// @brief True inside Main_RenderDepth (the engine's depth prepass).
 	bool InDepthPrepass();
 
-	/// @brief (47p, A) "Sun shadows: small far objects cast none". GpuPhaseTimeline's RenderShadowmap bracket: the sun cascade
-	/// being drawn (its shadowmapIndex, 0 nearest), -1 outside the sun cascades. In cascade 1 and beyond, RenderPassImmediately
-	/// leaves out a pass whose geometry's bound radius < kSmallCasterSlope x its distance to the camera (characters always cast).
+	// Shadow casters left out of a shadow map (ShadowCasterCull.h: the rules). GpuPhaseTimeline's hooks bracket the maps; between the brackets
+	// RenderPassImmediately leaves out what CullCaster says. Characters, and what no reference tells the owner of, always cast.
+	/// @brief (47p, A) RenderShadowmap bracket: the sun cascade being drawn (its shadowmapIndex, 0 nearest), -1 outside the sun cascades. In
+	/// cascade 1 and beyond a caster is left out when its bound radius < kSmallCasterSlope x its distance to the camera.
 	void SetSunCascade(int a_index);
 	inline constexpr float kSmallCasterSlope = 0.03f;
 	/// Passes left out by that rule during the last completed frame.
 	uint32_t SmallCastersCulledLastFrame();
+
+	/// @brief A spot (a_paraboloid false), hemisphere or omni light draws its shadow maps: a caster whose shadow cannot reach the world camera's
+	/// view is left out, with ray tracing on or off.
+	void BeginLightShadow(RE::BSShadowLight* a_light, bool a_paraboloid);
+	void EndLightShadow();
+	/// TEMPORARY A/B switch, not saved: Performance Overlay > Overlay options > Screenshot and frame trace > Diagnostics / A-B switches. Remove it once the user has accepted the culling.
+	inline bool lightCasterCull = true;
+	struct LightCasterCounts
+	{
+		uint32_t lights = 0;           ///< lights that drew shadow maps
+		uint32_t lightsNotTested = 0;  ///< of those, with the switch on: camera or light data not usable, everything drawn
+		uint32_t drawn = 0;            ///< passes drawn into their maps
+		uint32_t culled = 0;           ///< passes left out
+		uint32_t keptCharacter = 0;    ///< of drawn: only because they are a character's part or have no reference
+	};
+	/// The last completed frame.
+	const LightCasterCounts& LightCastersLastFrame();
+	/// Session totals: frames whose depth prepass camera was compared with the camera the rule used, and how many differed (expected 0).
+	struct CullCameraCheck
+	{
+		uint64_t compared = 0, different = 0;
+	};
+	const CullCameraCheck& CullCameraChecks();
 
 	// ---- 1. reflection cubemap -------------------------------------------------------------
 	/// @brief Decides which faces this RenderCubemap call draws. Returns the face mask to pass on.

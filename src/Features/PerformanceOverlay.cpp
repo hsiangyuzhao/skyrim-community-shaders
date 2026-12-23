@@ -350,15 +350,15 @@ namespace
 		case B::RayTracingSync:
 			return "Ray-traced shadows: waiting for the trace";
 		case B::RayTracingPointDenoise:
-			return "Ray-traced lamp shadows: denoiser";
+			return "Ray-traced light shadows: denoiser";
 		case B::RayTracingSyncPoint:
-			return "Ray-traced lamp shadows: waiting for the trace";
+			return "Ray-traced light shadows: waiting for the trace";
 		case B::RayTracingAO:
 			return "Ray-traced AO: filter";
 		case B::RayTracingAOSync:
 			return "Ray-traced AO: waiting for the trace";
 		case B::RayTracingWaterPrep:  // (47j)
-			return "Ray-traced lamp shadows: water prep";
+			return "Ray-traced light shadows: water prep";
 		case B::RayTracingReflectSync:  // (48d)
 			return "Ray-traced reflections: wait for the trace";
 		case B::RayTracingReflectShade:  // (48g)
@@ -366,17 +366,17 @@ namespace
 		case B::RayTracingReflectSmooth:  // (53h)
 			return "Ray-traced reflections: smoothing";
 		case B::RayTracingPointStab:  // (53aa)
-			return "Ray-traced lamp shadows: denoiser stabilise";
+			return "Ray-traced light shadows: denoiser stabilise";
 		case B::RayTracingPointFix:
-			return "Ray-traced lamp shadows: denoiser fill";
+			return "Ray-traced light shadows: denoiser fill";
 		case B::RayTracingPointRemainder:
-			return "Ray-traced lamp shadows: remainder denoiser";
+			return "Ray-traced light shadows: remainder denoiser";
 		case B::RayTracingContractTranslate:  // (S4)
-			return "Ray-traced lamp shadows: visibility records";
+			return "Ray-traced light shadows: visibility records";
 		case B::RayTracingFogSync:  // (R8)
 			return "Ray-traced fog: waiting for the trace";
 		case B::RayTracingWaterSurface:  // (R8)
-			return "Ray-traced lamp shadows: water surface";
+			return "Ray-traced light shadows: water surface";
 		case B::RayTracingAONormalPrep:  // (47l)
 			return "Ray-traced AO: normal prep";
 		case B::SoftSunShadows:  // (53b)
@@ -386,7 +386,7 @@ namespace
 		}
 	}
 
-	/// (46r) The GPU passes buckets that belong to Ray Tracing (sun shadows, lamp shadows, AO).
+	/// (46r) The GPU passes buckets that belong to Ray Tracing (sun shadows, light shadows, AO).
 	constexpr Util::GpuBucket kRayTracingBuckets[] = {
 		Util::GpuBucket::RayTracing,
 		Util::GpuBucket::RayTracingDenoise,
@@ -807,7 +807,8 @@ void PerformanceOverlay::DrawOverlay()
 					"The whole GPU frame split into the game's rendering stages (shadows, scene, water, sky, post-processing...)."))
 				DrawEngineGpuTable();
 			if (Section("Details: Shadow maps##PerfSecShadows", this->settings.SectionShadows,
-					"How the sun shadow is set up this frame: cascade count and distances, character and lamp shadow maps. "
+					"How the sun shadow is set up this frame: cascade count and distances, character and light shadow maps, "
+					"and how many objects the light shadow maps left out. "
 					"Their cost is in the Shadows rows of \"GPU time per engine stage\"."))
 				DrawShadowInfo();
 			if (Section("Details: SSRT denoiser per pass (ms)##PerfSecDenoiser", this->settings.SectionDenoiser,
@@ -1985,7 +1986,7 @@ namespace
 			{ nullptr, nullptr,
 				{ { P::WaterPrep, "Water prep",
 					"Water work done before the main scene: water reflections and ripples." } } },
-			{ "Shadows", "Drawing the shadow maps, and applying them to the screen.",
+			{ "Shadows", "Drawing the shadow maps, and applying them to the screen.\nWhen the GPU time is close to the CPU time of the same maps, the GPU is probably waiting for the CPU to send the draws.",
 				{
 					// (batch 37a) Named by the shadow map each draw goes into, not by arrival order.
 					// The labels of these rows are filled in per frame (EngineRowLabel) from the
@@ -2002,7 +2003,8 @@ namespace
 					{ P::ShadowSun3, "Sun shadow, cascade 3", "Sun/moon shadow map, third cascade." },
 					{ P::ShadowFocus, "Character shadows",
 						"Extra close-up shadow maps the game draws for a few characters near you (iNumFocusShadow)." },
-					{ P::ShadowLocalLights, "Lamps & torches", "Shadow maps of shadow-casting lamps, torches and spells." },
+					{ P::ShadowLocalLights, "Lamps & torches", "The game's own shadow maps of its shadow-casting lights: lamps, torches, fireplaces, window light, spells.\n"
+						"GPU time close to the CPU time: the GPU is probably waiting for the CPU to send the draws." },
 					{ P::ShadowMask, "Shadow mask", "Full-screen passes that work out which pixels are in shadow." },
 					{ P::ShadowOther, "Other shadow work", "Shadow-pass time outside the per-light drawing (setup, clears)." },
 				} },
@@ -4393,7 +4395,7 @@ void PerformanceOverlay::DrawCompactSummary(const PerfView::ViewConfig& a_cfg)
 		}
 
 		// ---- Ray tracing: on / off and what it costs ----
-		row("Ray tracing", "Ray-traced shadows (and lamp shadows / AO when on).\n"
+		row("Ray tracing", "Ray-traced shadows (and light shadows / AO when on; lights: candles, torches, fireplaces, window light, spells).\n"
 						   "Cost: GPU time on the game's own GPU queue, plus the ray tracing itself, which runs on its own GPU queue\n"
 						   "alongside the rest of the frame (so it does not simply add to the frame time).");
 		{
@@ -4818,9 +4820,10 @@ void PerformanceOverlay::DrawViewOptions()
 				settings.DriverWaitTiming = d.DriverWaitTiming;
 				settings.EngineTimingProbes = d.EngineTimingProbes;
 				settings.StallSampler = d.StallSampler;
+				Batch39Engine::lightCasterCull = true;
 			}
 			if (auto _tt = Util::HoverTooltipWrapper())
-				ImGui::TextUnformatted("Driver wait timing on, Engine timing probes on, Stall sampler off.");
+				ImGui::TextUnformatted("Driver wait timing on, Engine timing probes on, Stall sampler off, Light shadows: skip casters out of view on.");
 			ImGui::Checkbox("Driver wait timing", &settings.DriverWaitTiming);
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::TextUnformatted("Times every D3D11 draw, map and copy (two clock reads each) while the overlay is shown,\n"
@@ -4839,6 +4842,12 @@ void PerformanceOverlay::DrawViewOptions()
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::TextUnformatted("While a trace records: when the game's main thread is stuck 8 ms or more in one place, a helper thread pauses it for a few\n"
 									   "microseconds, notes where it is (the stall_stack column) and lets it go at once. Diagnostics only.");
+			// TEMPORARY (54y): removed once the culling is accepted.
+			ImGui::Checkbox("Light shadows: skip casters out of view (temporary)", &Batch39Engine::lightCasterCull);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted("On (default): objects whose shadow cannot reach the picture are not drawn into the game's shadow maps of lamps, torches,\n"
+									   "window light and spells. Characters and what they carry are always drawn. Off: everything is drawn, as in 54x.\n"
+									   "Takes effect at once and is not saved. The picture must look the same either way. For testing; it will be removed.");
 			ImGui::TreePop();
 		}
 		if (const auto f = Util::FrameTrace::LastFile(); !f.empty())
@@ -5226,6 +5235,26 @@ void PerformanceOverlay::ResolveFreezeKeyConflict()
 	view.messageUntil = NowSeconds() + 30.0;
 }
 
+namespace
+{
+	/// The casters of the lights' shadow maps in the last frame (Batch39Engine), and whether the camera they were tested against was right.
+	void DrawLightCasterLine()
+	{
+		const auto& c = Batch39Engine::LightCastersLastFrame();
+		const auto& check = Batch39Engine::CullCameraChecks();
+		ImGui::Text("Light shadows: %u drawn / %u left out / %u kept as characters%s", c.drawn, c.culled, c.keptCharacter,
+			Batch39Engine::lightCasterCull ? "" : " (leaving out: off)");
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted("Objects drawn into the game's shadow maps of its lights, left out because their shadow cannot reach the picture, and drawn\n"
+								   "only because they belong to a character (or nothing tells whose they are).");
+		if (c.lightsNotTested > 0)
+			ImGui::Text("  %u of %u lights could not be tested: everything is drawn", c.lightsNotTested, c.lights);
+		if (check.different > 0)
+			ImGui::Text("  Camera mismatch in %llu of %llu frames (expected 0)", static_cast<unsigned long long>(check.different),
+				static_cast<unsigned long long>(check.compared));
+	}
+}
+
 void PerformanceOverlay::DrawShadowInfo()
 {
 	const auto& report = Util::GpuPhaseTimeline::GetSingleton()->Get();
@@ -5236,11 +5265,13 @@ void PerformanceOverlay::DrawShadowInfo()
 	}
 	if (!s.valid) {
 		ImGui::TextDisabled("No sun shadow this frame.");
-		ImGui::Text("Lamp & torch shadow maps: %u", s.localShadowMaps);
+		ImGui::Text("Lights with shadow maps: %u", s.localShadowMaps);
+		DrawLightCasterLine();
 		return;
 	}
-	ImGui::Text("Sun cascades: %u   Character shadow maps: %u%s   Lamp & torch shadow maps: %u", s.sunCascades, s.focusShadows,
+	ImGui::Text("Sun cascades: %u   Character shadow maps: %u%s   Lights with shadow maps: %u", s.sunCascades, s.focusShadows,
 		s.drawFocusShadows ? "" : " (off)", s.localShadowMaps);
+	DrawLightCasterLine();
 	for (uint32_t i = 0; i < std::min(s.sunCascades, 3u); ++i) {
 		ImGui::Text("  %s: %.0f - %.0f units, %.1f units per shadow texel", CascadeName(s.sunCascades, i), s.startSplit[i], s.endSplit[i],
 			s.unitsPerTexel[i]);

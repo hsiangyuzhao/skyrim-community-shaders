@@ -20,6 +20,10 @@ namespace Util
 		};
 
 		// Indexed by GpuBucket. Labels are the overlay row names (the overlay appends ':').
+// For the tooltips of every light-shadow row and every row that waits for a trace.
+#define CS_TOOLTIP_LIGHTS "\n\"Lights\" are all lights that are not the sun: candles, torches, fireplaces, window light, spells."
+#define CS_TOOLTIP_WAIT "\nThis wait overlaps the trace's own time on the ray tracer's queue: do not add the two."
+
 		constexpr BucketInfo kBucketInfo[] = {  // (48j) unsized: the static_assert below now catches a missing entry
 			{ "SSRT Depth Pyramid",
 				"GPU time for SSRT's depth preparation, shared by its diffuse and specular parts." },
@@ -139,19 +143,19 @@ namespace Util
 				"GPU time of merging the ray-traced shadow into the game's shadow mask, including the history blend of Penumbra." },
 			{ "RT Wait for Trace",
 				"How long the game's GPU queue stood still waiting for the ray-traced shadows (on the GPU; the CPU does not wait). "
-				"Ideally about 0: the other features' work runs while the trace runs. With Split Trace Sync: the wait for the sun alone." },
+				"Ideally about 0: the other features' work runs while the trace runs. With Split Trace Sync: the wait for the sun alone." CS_TOOLTIP_WAIT },
 			{ "RT Point Lights: Denoiser",
 				"GPU time of cleaning up the ray-traced point-light shadows (per light: blur along soft edges, history). The point-light "
-				"trace itself runs on the ray tracer's own queue (Ray Tracing page, F7 column rt_pl_gpu_ms)." },
+				"trace itself runs on the ray tracer's own queue (Ray Tracing page, F7 column rt_pl_gpu_ms)." CS_TOOLTIP_LIGHTS },
 			{ "RT Ambient Occlusion: Filter",
 				"GPU time of cleaning up the ray-traced ambient occlusion (quarter-resolution edge-aware blur, history blend) and mixing it "
 				"with Screen Space GI's AO. The rays themselves run on the ray tracer's own queue (F7 column rtao_gpu_ms)." },
 			{ "RT Ambient Occlusion: Wait",
 				"How long the game's GPU queue stood still waiting for the ray-traced ambient occlusion, right before it is used "
-				"(on the GPU; the CPU does not wait). Ideally about 0." },
+				"(on the GPU; the CPU does not wait). Ideally about 0." CS_TOOLTIP_WAIT },
 			{ "RT Wait for Point Lights",
 				"With Split Trace Sync: how long the game's GPU queue stood still waiting for the ray-traced point-light shadows, after the "
-				"sun's shadow was already merged (RT Wait for Trace is then the wait for the sun alone). Ideally about 0." },
+				"sun's shadow was already merged (RT Wait for Trace is then the wait for the sun alone). Ideally about 0." CS_TOOLTIP_WAIT CS_TOOLTIP_LIGHTS },
 			{ "Volumetric Fog: Depth",
 				"GPU time for finding where the scene is in each fog column (conservative depth), near and far grids together." },
 			{ "Volumetric Fog: Medium",
@@ -162,13 +166,13 @@ namespace Util
 				"GPU time for keeping this frame's fog for the next one (temporal reprojection copies)." },
 			{ "RT Point Lights: Water Prep",
 				"GPU time of the depth copy after the water and the water-distance pass (Point Light Shadows on Water), right after the "
-				"water draws. F7 column water_prep_gpu_ms." },
+				"water draws. F7 column water_prep_gpu_ms." CS_TOOLTIP_LIGHTS },
 			{ "RT Ambient Occlusion: Normal Prep",
 				"GPU time of the smooth normals for the ray-traced AO (RTAO: Smooth Normals: last frame's normals moved to this frame), "
 				"right before the trace. F7 column rtao_normal_prep_gpu_ms." },
 			{ "RT Reflections: Wait for Trace",
 				"With RT Reflections = Gap Fill: how long the game's GPU queue stood still waiting for the reflection rays, right before "
-				"the screen-space reflection pass (on the GPU; the CPU does not wait). Ideally about 0. F7 column rt_refl_sync_gpu_ms." },
+				"the screen-space reflection pass (on the GPU; the CPU does not wait). Ideally about 0. F7 column rt_refl_sync_gpu_ms." CS_TOOLTIP_WAIT },
 			{ "RT Reflections: Shading",
 				"With Off-screen Hit Color = Material: GPU time of the off-screen hits' shaded colours (ReflectShadeCS), right before the screen-space "
 				"reflection pass. F7 column rt_refl_shade_gpu_ms." },  // (48j) missing since 48g: a null label crashed the F10 overlay
@@ -180,21 +184,21 @@ namespace Util
 				"the last frames), right before the screen-space reflection pass." },  // (53h)
 			{ "RT Lamp Shadows: Denoiser Stabilise",
 				"Penumbra v2 with History Clamp From Filtered Neighbourhood: GPU time of the pass that clamps the shadow history to the filtered "
-				"neighbourhood. F7 column rt_pl_dn_stab_gpu_ms." },  // (53aa)
+				"neighbourhood. F7 column rt_pl_dn_stab_gpu_ms." CS_TOOLTIP_LIGHTS },  // (53aa)
 			{ "RT Lamp Shadows: Denoiser Fill",
-				"Penumbra v2 with Short-History Fill: GPU time of the pass that rebuilds lamp shadows with a short history (with the Fast Path off: "
-				"also the two copies before it). F7 column rt_pl_dn_fix_gpu_ms." },  // (53aa)
+				"Penumbra v2 with Short-History Fill: GPU time of the pass that rebuilds light shadows with a short history (with the Fast Path off: "
+				"also the two copies before it). F7 column rt_pl_dn_fix_gpu_ms." CS_TOOLTIP_LIGHTS },  // (53aa)
 			{ "RT Lamp Shadows: Remainder Denoiser",
-				"GPU time of the Remainder Ray denoiser (the lamps beyond the per-pixel slots). F7 column rt_pl_dn_rem_gpu_ms." },  // (53aa)
+				"GPU time of the Remainder Ray denoiser (the lights beyond the per-pixel slots). F7 column rt_pl_dn_rem_gpu_ms." CS_TOOLTIP_LIGHTS },  // (53aa)
 			{ "RT Lamp Shadows: Visibility Records",
 				"GPU time of the pass that copies the hair layer's shadow answers into the visibility contract's records "
-				"(once per frame, before the first lit surface that reads them). F7 column vc_translate_ms." },  // (S4)
+				"(once per frame, before the first lit surface that reads them). F7 column vc_translate_ms." CS_TOOLTIP_LIGHTS },  // (S4)
 			{ "RT Fog: Waiting for the Trace",
 				"New Rules: Fog This Frame: how long the game's GPU queue stands still at the wait for this frame's fog rays, right before the volumetric "
-				"fog reads them (also a water draw's wait when the fog did not wait first). F7 column fog_sync_gpu_ms." },  // (R8)
+				"fog reads them (also a water draw's wait when the fog did not wait first). F7 column fog_sync_gpu_ms." CS_TOOLTIP_WAIT },  // (R8)
 			{ "RT Lamp Shadows: Water Surface",
-				"New Rules: Water This Frame: GPU time of the pass that draws this frame's water surface for the water's own lamp shadows (vertex "
-				"copies + draw). F7 column water_surface_gpu_ms." },  // (R8)
+				"New Rules: Water This Frame: GPU time of the pass that draws this frame's water surface for the water's own light shadows (vertex "
+				"copies + draw). F7 column water_surface_gpu_ms." CS_TOOLTIP_LIGHTS },  // (R8)
 		};
 
 		static_assert(sizeof(kBucketInfo) / sizeof(kBucketInfo[0]) == static_cast<size_t>(GpuBucket::Count),
