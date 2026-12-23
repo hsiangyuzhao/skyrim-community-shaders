@@ -43,7 +43,6 @@ void WaterReflectionCubemapFix::Install()
 	}
 	stl::detour_thunk<Main_RenderWaterEffects>(REL::RelocationID(35561, 36560));
 	stl::write_vfunc<0x35, BSCubeMapCamera_RenderCubemap>(RE::VTABLE_BSCubeMapCamera[0]);
-	installed = true;
 }
 
 void WaterReflectionCubemapFix::RenderExteriorCubemap()
@@ -51,33 +50,22 @@ void WaterReflectionCubemapFix::RenderExteriorCubemap()
 	// Cloud Shadows captures the clouds from the reflection cube, but the engine renders it only for dynamic-cubemap water
 	const auto sky = globals::game::sky;
 	const auto state = globals::state;
-	lastExteriorCheckFrame = state->frameCount;
-	if (lastCubemapFrame == state->frameCount) {
-		lastExteriorResult = ExteriorResult::kWaterRendered;
+	if (lastCubemapFrame == state->frameCount)
+		return;  // a water reflection already rendered a face this frame
+	if (!sky || sky->mode.get() != RE::Sky::Mode::kFull)
+		return;  // sky not kFull (interior, sky-dome-only worldspace, loading)
+	if (globals::game::ui && globals::game::ui->IsMenuOpen(RE::MapMenu::MENU_NAME))
 		return;
-	}
-	if (!sky || sky->mode.get() != RE::Sky::Mode::kFull) {
-		lastExteriorResult = ExteriorResult::kNoFullSky;
-		return;
-	}
-	if (globals::game::ui && globals::game::ui->IsMenuOpen(RE::MapMenu::MENU_NAME)) {
-		lastExteriorResult = ExteriorResult::kMapMenu;
-		return;
-	}
 
 	const auto player = RE::PlayerCharacter::GetSingleton();
 	const auto waterSystem = RE::TESWaterSystem::GetSingleton();
-	if (!player || !player->GetParentCell() || !waterSystem) {
-		lastExteriorResult = ExteriorResult::kNoPlayerOrWater;
+	if (!player || !player->GetParentCell() || !waterSystem)
 		return;
-	}
 
 	if (!exteriorReflections)
 		exteriorReflections = CreateDynamicReflections();
-	if (!exteriorReflections) {
-		lastExteriorResult = ExteriorResult::kCreateFailed;
+	if (!exteriorReflections)
 		return;
-	}
 
 	// Dynamic Cubemaps picks its mode from activeReflections (set by the reflection pass): CS's own update leaves it as the
 	// engine's water reflections left it, so Dynamic Cubemaps and IBL read exactly what they read before.
@@ -85,13 +73,9 @@ void WaterReflectionCubemapFix::RenderExteriorCubemap()
 	{
 		// TESWaterSystem::Update holds this lock while it updates the water's own reflections
 		RE::BSSpinLockGuard guard(waterSystem->lock);
-		renderingExterior = true;
 		UpdateReflectionsActor(exteriorReflections);
-		renderingExterior = false;
 	}
 	state->activeReflections = engineReflections;
-	lastExteriorFrame = state->frameCount;
-	lastExteriorResult = ExteriorResult::kRendered;
 }
 
 void WaterReflectionCubemapFix::Main_RenderWaterEffects::thunk()

@@ -25,41 +25,14 @@ struct WaterReflectionCubemapFix : EngineFix
 
 	void Install() override;
 
-	/** @brief Why the last RenderExteriorCubemap call did or did not render (Cloud Shadows diagnostics). */
-	enum class ExteriorResult : uint32_t
-	{
-		kNotRun = 0,       ///< no call yet this session
-		kRendered,         ///< CS's own reflection was updated
-		kWaterRendered,    ///< a water reflection already rendered a face this frame
-		kNoFullSky,        ///< sky not kFull (interior, sky-dome-only worldspace, loading)
-		kMapMenu,          ///< the map menu is open
-		kNoPlayerOrWater,  ///< no player cell or no water system
-		kCreateFailed,     ///< CS's reflection could not be built
-	};
-
-	/** @brief Frame in which a reflection cubemap face last rendered (any reflection: water's or CS's own). */
-	static uint32_t LastCubemapFrame() { return lastCubemapFrame; }
-	/** @brief Frame in which CS's own reflection was last updated by RenderExteriorCubemap. */
-	static uint32_t LastExteriorFrame() { return lastExteriorFrame; }
-	/** @brief True while CS's own reflection is being updated (its cube faces are drawing). */
-	static bool RenderingExterior() { return renderingExterior; }
-	/** @brief Frame and result of the last RenderExteriorCubemap call. */
-	static uint32_t LastExteriorCheckFrame() { return lastExteriorCheckFrame; }
-	static ExteriorResult LastExteriorResult() { return lastExteriorResult; }
-	static bool Installed() { return installed; }
-
 private:
 	/** @brief Renders the reflection cubemap on sky-lit exterior frames where no water reflection rendered it. */
 	static void RenderExteriorCubemap();
 
 	/** @brief CS's own dynamic reflection, built like an exterior water's; it lives for the session. */
 	static inline RE::TESWaterReflections* exteriorReflections = nullptr;
+	/** @brief Frame in which a reflection cubemap face last rendered (any reflection: water's or CS's own). */
 	static inline uint32_t lastCubemapFrame = UINT32_MAX;
-	static inline uint32_t lastExteriorFrame = UINT32_MAX;
-	static inline uint32_t lastExteriorCheckFrame = UINT32_MAX;
-	static inline ExteriorResult lastExteriorResult = ExteriorResult::kNotRun;
-	static inline bool renderingExterior = false;
-	static inline bool installed = false;
 
 	struct Main_RenderWaterEffects
 	{
