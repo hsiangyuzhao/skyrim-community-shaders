@@ -2,8 +2,8 @@
 #define COMMON_OCT_NORMAL_HLSLI
 // (A2, contract 2026-12-19 "起点、法线、分类各一份") The octahedral normal decoders (Cigolle et al. 2014, "A Survey of Efficient Representations for
 // Independent Unit Vectors"): one unfold (OctUnfold, the folded half shifted by t = saturate(-z)) and one decoder per storage format, each
-// stating its format. No algorithm switch: a former second form (the folded half written as 1 - |n.yx|, RTAO's and the shading-normal prep's)
-// lives only in the old-rule variants that kept it (RTAOResolveCS / RTAOTemporalCS without RT_NEW_PATH, TraceAOCS / Visibility.hlsli without
+// stating its format. No algorithm switch: a former second form (the folded half written as 1 - |n.yx|, the shading-normal prep's)
+// lives only in the old-rule variants that kept it (TraceAOCS / Visibility.hlsli without
 // RO_NEW_PATH), deleted with the old arm. A file of its own: each old-rule kernel that uses it includes it where its former copy stood (dxc
 // declares intrinsics in first-use order; the old variants' DXIL must stay byte-identical, spec-r1-r2 A13).
 

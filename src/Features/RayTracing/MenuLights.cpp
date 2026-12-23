@@ -456,7 +456,7 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  ray that meets the same stretch of skin again within about a unit is now let through. Real folds (under the breasts,");
 			ImGui::Text("  the jaw over the neck, an arm against the body) still shadow: there the skin met faces back toward the pixel.");
 			ImGui::Text("  Also used by the sun. In Characters: Shadow Blockers the let-through hits show as light-green stripes.");
-			ImGui::Text("Off: 53af. Not used while Visibility Rules is New.");
+			ImGui::Text("Off: 53af. Not used while New Rules: Ray Start (R1) is on.");
 		}
 		ImGui::Checkbox("Own Body: Shading Offset", &settings.VisShadingOffset);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

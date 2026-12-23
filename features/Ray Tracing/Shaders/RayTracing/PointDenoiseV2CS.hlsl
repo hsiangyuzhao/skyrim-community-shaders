@@ -65,9 +65,7 @@
 #if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 #endif
-#if defined(RT_NEW_PATH)  // (A2) the new-path twin (RayTracing GetShader: launch-latched with Visibility Rules New)
-#	include "Common/SurfaceNormal.hlsli"
-#endif
+#include "Common/SurfaceNormal.hlsli"
 
 cbuffer PointDenoiseCB : register(b1)
 {
@@ -855,15 +853,7 @@ void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 			const int2 pl = int2(max(p.x - 1, 0), p.y), pr = int2(min(p.x + 1, maxP.x), p.y);
 			const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
 			const float dl = abs(DepthMask[pl]), dr = abs(DepthMask[pr]), du = abs(DepthMask[pu]), dd = abs(DepthMask[pd]);
-#if defined(RT_NEW_PATH)
 			float3 N = RtDepthNormal(P, depth, dl, dr, du, dd, RTPosition(pl, dl), RTPosition(pr, dr), RTPosition(pu, du), RTPosition(pd, dd), (dist > 0.0 ? -P / dist : float3(0, 0, 1)), kRtNormalUnit);  // (A2) Common/SurfaceNormal.hlsli
-#else  // the old-rule variant: the former lines (spec-r1-r2 A13), deleted with the old arm
-			const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - RTPosition(pl, dl) : RTPosition(pr, dr) - P;
-			const float3 dy = abs(du - depth) < abs(dd - depth) ? P - RTPosition(pu, du) : RTPosition(pd, dd) - P;
-			float3 N = cross(dy, dx);
-			const float nl = length(N);
-			N = nl > 1e-12 ? N / nl : (dist > 0.0 ? -P / dist : float3(0, 0, 1));
-#endif
 			px.N = N;
 			px.footprint = max(length(RTPosition(pr, depth) - P), 1e-3);
 		}

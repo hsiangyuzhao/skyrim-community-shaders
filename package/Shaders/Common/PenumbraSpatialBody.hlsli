@@ -120,15 +120,7 @@
 		const int2 pu = int2(f.x, max(f.y - 1, 0)), pd = int2(f.x, min(f.y + 1, maxF.y));
 		const float d0 = PF_DEPTH(f);
 		const float dl = PF_DEPTH(pl), dr = PF_DEPTH(pr), du = PF_DEPTH(pu), dd = PF_DEPTH(pd);
-#if defined(RT_NEW_PATH)
 		N = RtDepthNormal(P, d0, dl, dr, du, dd, PF_POSITION(pl, dl), PF_POSITION(pr, dr), PF_POSITION(pu, du), PF_POSITION(pd, dd), (dist > 0.0 ? -P / dist : float3(0, 0, 1)), kRtNormalUnit);  // (A2) Common/SurfaceNormal.hlsli
-#else  // the old-rule variant: the former lines (spec-r1-r2 A13), deleted with the old arm
-		const float3 dx = abs(dl - d0) < abs(dr - d0) ? P - PF_POSITION(pl, dl) : PF_POSITION(pr, dr) - P;
-		const float3 dy = abs(du - d0) < abs(dd - d0) ? P - PF_POSITION(pu, du) : PF_POSITION(pd, dd) - P;
-		N = cross(dy, dx);
-		const float len = length(N);
-		N = len > 1e-12 ? N / len : (dist > 0.0 ? -P / dist : float3(0, 0, 1));
-#endif
 	}
 #if defined(HR_ONE_RULE)
 	const float planeTolerance = HR_Tolerance(dist, 0.0, HR_RowWith(kHRPlane, kHRPlane.rel, kHRPlane.abs * float(PF_SCALE)));  // (stage C) the plane row at this filter's scale

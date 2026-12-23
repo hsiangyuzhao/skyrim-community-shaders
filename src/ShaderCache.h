@@ -16,7 +16,6 @@
 // Data/Shaders fingerprint, and blob file names carry a hash of their compile inputs (defines, flags,
 // compiler), so a changed source drops only its own shader type and changed defines are never reused.
 // A bump still drops every shader type at once (the content store is kept).
-// (S4) 78: GetLightingShaderDefines maps "Visibility Rules: New" to VISIBILITY_CONTRACT (s4-definitions amendment 9).
 static constexpr REL::Version SHADER_CACHE_VERSION = { 0, 0, 0, 78 };
 
 using namespace std::chrono;

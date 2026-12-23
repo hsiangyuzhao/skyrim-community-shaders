@@ -59,24 +59,6 @@ void RayTracing::DrawSettings()
 	// Ray Tracing category (each shows the switch and the status on top).
 	ImGui::PushID("rtMainPage");  // tree-node open states of its own (other pages also have Advanced / Diagnostics)
 	DrawMasterHeader(true);
-	// (S4) Visibility Rules: read once at launch (a Lighting permutation of its own; never a recompile in play).
-	{
-		const char* rules[] = { "Old", "New" };
-		int rule = static_cast<int>(std::min(settings.VisibilityRules, 1u));
-		if (ImGui::Combo("Visibility Rules", &rule, rules, 2))
-			settings.VisibilityRules = static_cast<std::uint32_t>(rule);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("How lit surfaces read the ray-traced lamp and hair shadows. Old: as before. New: the same answers through the new shared");
-			ImGui::Text("  visibility rules (the base of the coming ray-tracing rebuild). New also runs the new shadow rules, one family at a");
-			ImGui::Text("  time under Diagnostics > New Rules: shadows start at the surface itself, and who shadows whom is told by identity.");
-			ImGui::Text("Switching recompiles the lighting shaders once (about 25 min), then it is cached. Takes effect at the next start: save,");
-			ImGui::Text("  then restart the game. It never recompiles while you play.");
-		}
-		const bool compiled = VisibilityContractCompiled();
-		if ((settings.VisibilityRules == 1u) != compiled)
-			ImGui::TextColored({ 1.0f, 0.8f, 0.3f, 1.0f }, "Visibility Rules: %s now; %s after a restart (save first). The next start recompiles the lighting shaders once (about 25 min).",
-				compiled ? "New" : "Old", compiled ? "Old" : "New");
-	}
 	// (47y) Moving Characters: Keep Shadow History / Smooth When No History: (48o) fixed on (no switches).
 	DrawObjectRows();  // (47n) one per-kind choice for the sun, the point lights and RTAO
 	// (49f) Particles Use RT Shadows moved to the Fog & Particles entry. (50b) The loading-screen master is in Diagnostics (DrawDiagnostics).
@@ -1158,11 +1140,9 @@ void RayTracing::DrawDiagnostics()
 			const std::uint32_t bits = NewRuleBits();
 			const char* why = bits == 3u                         ? "both families run" :
 			                  bits == 1u                         ? "ray start runs; character table is switched off" :
-			                  settings.VisibilityRules != 1u     ? "off: Visibility Rules (top of this page) is Old" :
-			                  !VisibilityContractCompiled()      ? "off until a restart: Visibility Rules was Old at launch" :
 			                                                       "off: New Rules: Ray Start is switched off (the character table needs it)";
 			const char* detail = !bits                  ? "" :
-			                    !ContractInBuild()     ? " Light Limit Fix is not loaded, so Lighting keeps the old arm (the visibility contract needs it); only the ray-side rules apply." :  // (54o, unification audit)
+			                    !ContractInBuild()     ? " Light Limit Fix is not loaded, so lit surfaces read no ray-traced lamp or hair shadows (the visibility contract needs it); only the ray-side rules apply." :  // (54o, unification audit)
 			                    !activeThisFrame       ? " Ray Tracing does not run this frame." :
 			                    skinDraws.empty()      ? " No ray-traced characters this frame: only the ray start applies." :
 			                    settings.ReflectionsMode != 0 && !backend.ReflectRulesAvailable() ? " Reflections keep the old rules (their shader was rejected by the driver)." :
@@ -1826,22 +1806,19 @@ void RayTracing::DrawVisibilityStatus()
 		ImGui::TextDisabled("%.*s: %s. Unanswered today: %.*s.", static_cast<int>(row.name.size()), row.name.data(), source.c_str(), static_cast<int>(row.unanswered.size()),
 			row.unanswered.data());
 	}
-	// (S4, spec-s4 2.9) The visibility contract: which arm Lighting runs, or why the new one has no records.
+	// (S4, spec-s4 2.9) The visibility contract: whether Lighting runs it, and why it has no records.
 	{
 		std::string vc;
-		// (S4 review S3) The same predicate as ShaderCache (ContractInBuild); New saved but not in the build names its reason.
-		if (!VisibilityContractCompiled())
-			vc = settings.VisibilityRules == 1u ? "running, old arm (New is saved: takes effect after a restart)" : "running, old arm (Visibility Rules was Old at launch)";
-		else if (!globals::features::lightLimitFix.loaded)
-			vc = "running, old arm: New is not in the build because Light Limit Fix is not loaded (the contract needs it)";
+		if (!globals::features::lightLimitFix.loaded)  // (S4 review S3) ContractInBuild
+			vc = "not in the build: Light Limit Fix is not loaded (the contract needs it)";
 		else if (ContractFault())
-			vc = std::format("NOT RUNNING, old arm: {} (falls back for this session)", vcFault);
+			vc = std::format("NOT RUNNING: {} (falls back to the screen reader for this session)", vcFault);
 		else if (!activeThisFrame)
-			vc = std::format("running: new arm, no records (Ray Tracing {})", RtWanted() ? "is not running this frame" : "off");
+			vc = std::format("running: no records (Ray Tracing {})", RtWanted() ? "is not running this frame" : "off");
 		else if (globals::state && vcRecordsFrame != UINT32_MAX && globals::state->frameCount - vcRecordsFrame <= 1u)
 			vc = vcStatus;
 		else
-			vc = "running: new arm, no hair layer this frame (nothing to translate; every answer comes from the screen as with Old)";
+			vc = "running: no hair layer this frame (nothing to translate; every answer comes from the screen)";
 		ImGui::TextWrapped("Visibility Contract: %s", vc.c_str());
 	}
 }

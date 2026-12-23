@@ -1,5 +1,5 @@
 // (S4, specs/spec-s4.md 4.3) The D1 translation of the legacy hair layer (53aj, t56) into the visibility contract's forward record
-// (RayTracing/VisibilityContract.hlsli, records A / B at t54 / t58). Runs only in the "Visibility Rules: New" build (VISIBILITY_CONTRACT),
+// (RayTracing/VisibilityContract.hlsli, records A / B at t54 / t58). Runs only with Light Limit Fix (RayTracing::ContractInBuild),
 // once per frame after the hair layer and the point slots' ids (t41) Lighting reads are bound.
 //   bits   0 - 31: the legacy entry word w0 (tag in bits 0 - 7, recorded distance in 8 - 31, bit 31 = transmission entry), copied;
 //   bits  32 - 37: the sun's V6 = legacy bits 24 - 29;

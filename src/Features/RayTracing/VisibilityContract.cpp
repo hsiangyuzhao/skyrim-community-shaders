@@ -1,7 +1,7 @@
-// (S4, specs/spec-s4.md 2.9, tools\screfrender\s4-definitions.md amendment 9) The visibility contract's C++ side: the launch latch of
-// "Visibility Rules", Light Limit Fix's strict-flag bits, the D1 forward records (t54 / t58) and their translation (ContractForwardCS), the
-// Diagnostics view and the status line. Everything here is inert in the Old build (the default): ContractStrictBits returns 0 and nothing
-// is created or bound.
+// (S4, specs/spec-s4.md 2.9, tools\screfrender\s4-definitions.md amendment 9) The visibility contract's C++ side:
+// Light Limit Fix's strict-flag bits, the D1 forward records (t54 / t58) and their translation (ContractForwardCS), the
+// Diagnostics view and the status line. Without Light Limit Fix the contract is not in the build (ContractInBuild): ContractStrictBits returns 0
+// and nothing is created or bound.
 
 #include "Features/RayTracing.h"
 #include "Utils/RuntimeCompile.h"  // (54o) the one compile counter
@@ -63,21 +63,11 @@ namespace
 	}
 }
 
-bool RayTracing::VisibilityContractCompiled() const
-{
-	// Latched at the first LoadSettings: a feature-override file applied after it changes only the saved value, not this session's build (review N4).
-	std::call_once(vcOnce, [this]() {
-		vcCompiled = settings.VisibilityRules == 1u;
-		logger::info("[RayTracing] Visibility Rules for this session: {} ({})", vcCompiled ? "New" : "Old",
-			vcCompiled ? "Lighting is compiled with VISIBILITY_CONTRACT when Light Limit Fix is loaded" : "the legacy Lighting, no contract resources");
-	});
-	return vcCompiled;
-}
-
 bool RayTracing::ContractInBuild() const
 {
-	// (S4 review S3) The one predicate: ShaderCache's define, Light Limit Fix's t57, the strict bits, the prewarm, the status line and F7 vc_arm.
-	return loaded && globals::features::lightLimitFix.loaded && VisibilityContractCompiled();
+	// (S4 review S3) The one predicate, the same as Lighting.hlsl's RT_POINT_SHADOWS && LIGHT_LIMIT_FIX:
+	// Light Limit Fix's t57, the strict bits, the prewarm, the status line and F7 vc_arm.
+	return loaded && globals::features::lightLimitFix.loaded;
 }
 
 bool RayTracing::ContractFault() const
@@ -94,7 +84,7 @@ bool RayTracing::EnsureContractShader()
 		vcForwardCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\ContractForwardCS.hlsl", {}, "cs_5_0")));
 		if (!vcForwardCS) {
 			vcFault = "ContractForwardCS did not compile (see CommunityShaders.log)";
-			logger::warn("[RayTracing] Visibility contract: {}; Lighting keeps the old arm this session", vcFault);
+			logger::warn("[RayTracing] Visibility contract: {}; Lighting falls back to the screen reader this session", vcFault);
 			return false;
 		}
 	}
@@ -106,7 +96,7 @@ bool RayTracing::EnsureContractShader()
 bool RayTracing::EnsureContractResources(std::uint32_t a_width, std::uint32_t a_height)
 {
 	// (S4 review S2 / S4) Made by the prewarm (main menu, every loading screen) at the render size. Outside it (a resize in play, a cleared
-	// shader cache) the same code runs and is counted (F7 prewarm_miss_visible / _menu). A failure latches the legacy arm for the session.
+	// shader cache) the same code runs and is counted (F7 prewarm_miss_visible / _menu). A failure latches the screen reader for the session.
 	if (!EnsureContractShader())
 		return false;
 	const std::uint32_t width = std::max(a_width, 1u), height = std::max(a_height, 1u);
@@ -128,7 +118,7 @@ bool RayTracing::EnsureContractResources(std::uint32_t a_width, std::uint32_t a_
 			vcRecordA = {};
 			vcRecordB = {};
 			vcFault = std::format("the forward records ({}x{} R16G16B16A16_UINT) could not be created", width, height);
-			logger::warn("[RayTracing] Visibility contract: {}; Lighting keeps the old arm this session", vcFault);
+			logger::warn("[RayTracing] Visibility contract: {}; Lighting falls back to the screen reader this session", vcFault);
 			return false;
 		}
 		vcRecordWidth = width;
@@ -180,7 +170,7 @@ std::uint32_t RayTracing::ContractStrictBits()
 	if (hairBound && hairBoundFrame == frame && (vcTranslatedFrame != frame || vcTranslatedGeneration != vcInputGeneration))
 		TranslateContract();
 	if (ContractFault())
-		return 0u;  // (S4 review S4) no translation possible this session: the legacy arm, as the Old build
+		return 0u;  // (S4 review S4) no translation possible this session: the screen reader answers alone
 	std::uint32_t bits = kStrictFlagContract | (std::min(vcDebugView, kViewCount - 1u) << kStrictDebugShift);
 	if (hairBound && hairBoundFrame == frame && vcBound && vcTranslatedFrame == frame && vcTranslatedTag == hairBoundTag)
 		bits |= kStrictFlagRecValid;
@@ -237,7 +227,7 @@ bool RayTracing::TranslateContract()
 	vcTranslatedGeneration = vcInputGeneration;
 	vcTranslatedTag = hairBoundTag;
 	vcRecordsFrame = frame;
-	vcStatus = std::format("running: new arm, records translated from the hair layer ({}x{})", width, height);
+	vcStatus = std::format("running: records translated from the hair layer ({}x{})", width, height);
 	return true;
 }
 
@@ -263,13 +253,14 @@ void RayTracing::DrawVisibilityContractView()
 		vcDebugView = static_cast<std::uint32_t>(view);
 	ImGui::EndDisabled();
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("Not saved; Off by default. Only with Visibility Rules = New (this session). Shows what the new visibility rules decide, in");
+		ImGui::Text("Not saved; Off by default. Needs Light Limit Fix. Shows what the visibility contract decides for each lit pixel, in");
 		ImGui::Text("  place of the picture (set it, then close the menu to walk around):");
 		ImGui::Text("  Estimator: which answer each lit pixel's lamp shadows came from (colour per source). Unanswered Lights: how many lamps got no");
-		ImGui::Text("  answer. Record Coverage: which pixels have a hair record. Mirror: magenta where the new rules and the old ones disagree (none expected;");
-		ImGui::Text("  the rest is darkened). The rest show one lighting term, the albedo or the normal. On surfaces lit after the opaque pass");
+		ImGui::Text("  answer. Record Coverage: which pixels have a hair record. Mirror: magenta where the contract (New) and the screen");
+		ImGui::Text("  reader it falls back to after a fault (Old) disagree (none expected; the rest is darkened). The rest show one lighting");
+		ImGui::Text("  term, the albedo or the normal. On surfaces lit after the opaque pass");
 		ImGui::Text("  (deferred), the screen still adds ambient, image-based light and SSGI on top of the shown term.");
 	}
 	if (!compiled)
-		ImGui::TextWrapped("Status: off (Visibility Rules was Old at launch, or Light Limit Fix is not loaded).");
+		ImGui::TextWrapped("Status: off (Light Limit Fix is not loaded).");
 }

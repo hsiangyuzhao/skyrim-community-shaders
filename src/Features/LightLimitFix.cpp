@@ -335,7 +335,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	// (A2) New Rules: Skin Marks Without Subsurface Scattering (bit 22; A1 reserved 17 - 19 and 21).
 	if (globals::features::rayTracing.loaded)
 		strictLightDataTemp.Flags |= globals::features::rayTracing.SkinMarkStrictBits();
-	// (S4) The visibility contract (New build only; 0 otherwise): arm bit 5, view bits 6 - 9, forward records valid bit 15.
+	// (S4) The visibility contract (0 when it is not in the build): arm bit 5, view bits 6 - 9, forward records valid bit 15.
 	if (globals::features::rayTracing.loaded)
 		strictLightDataTemp.Flags |= globals::features::rayTracing.ContractStrictBits();
 	// (A1) Ray Tracing's sun area (band.y 0 = no RT sun mask this frame); also uploaded once at the deferred pass start (UploadA1SunOwner).
@@ -530,7 +530,7 @@ void LightLimitFix::Prepass()
 	// (49b) The RT fog / particle source id of each light (Effect.hlsl via RTFogVisibility.hlsli).
 	ID3D11ShaderResourceView* fogIdsView = fogLightIds ? fogLightIds->srv.get() : nullptr;
 	context->PSSetShaderResources(53, 1, &fogIdsView);
-	if (contractWords) {  // (S4) the contract's policy words (New build only)
+	if (contractWords) {  // (S4) the contract's policy words (made only when it is in the build)
 		ID3D11ShaderResourceView* wordsView = contractWords->srv.get();
 		context->PSSetShaderResources(57, 1, &wordsView);
 	}

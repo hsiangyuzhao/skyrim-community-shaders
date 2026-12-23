@@ -3,22 +3,16 @@
 
 // (S4) The frozen screen-side visibility contract (specs/spec-s4.md section 2; normative bit tables in tools\screfrender\s4-definitions.md).
 // Lighting holds ONE visibility interpreter with two arms, selected per draw by Light Limit Fix's strict-flag word (cbuffer b3):
-//   - legacy arm (bit 5 clear, "Visibility Rules: Old"): RTPointShadows (PointLightShadows.hlsli), text-unchanged;
-//   - contract arm (bit 5 set, "New"): the decoder below of data the RT producers write: the per-light policy word (t57), the 128-bit
+//   - legacy arm (bit 5 clear: ContractForwardCS or its records failed this session): RTPointShadows (PointLightShadows.hlsli), the screen reader;
+//   - contract arm (bit 5 set): the decoder below of data the RT producers write: the per-light policy word (t57), the 128-bit
 //     forward record (t54 + t58), the remainder buckets (t44, t59). Every policy field's 0 is the legacy behaviour, and the D1 records are
-//     translated from the legacy hair layer (ContractForwardCS), so New = Old in D1 (gates RE / PO; Diagnostics view "Mirror").
-// VISIBILITY_CONTRACT (s4-definitions amendment 9): defined by C++ (GetLightingShaderDefines) only when "Visibility Rules" was New at launch.
-// Lighting includes this file only under it (amendment 11: any extra active declaration changes fxc /O3 register allocation, so the Old
-// build keeps the pre-S4 text). Without it (a standalone includer) every selector is a compile-time legacy constant.
+//     translated from the legacy hair layer (ContractForwardCS), so both arms agree in D1 (gates RE / PO; Diagnostics view "Mirror").
+// Any extra or missing active declaration here, used or not, changes fxc /O3 register allocation in every Lighting permutation (amendment 11).
 // Included by Lighting only, after PointLightShadows.hlsli (its RTPointShadows namespace is used as is).
 
 namespace VisContract
 {
-#if !defined(VISIBILITY_CONTRACT)
-	static const bool kProof = true;  // without VISIBILITY_CONTRACT: the legacy arm
-#else
 	static const bool kProof = false;
-#endif
 #if defined(HAIR)
 	static const bool kHairPermutation = true;
 #else
@@ -444,7 +438,7 @@ namespace VisContract
 		return found;
 	}
 
-	// --- the call sites' entries: one selector each (the legacy call is the old text) ---
+	// --- the call sites' entries: one selector each ---
 	bool HairSun(uint a_strict, float2 a_position, float3 a_viewPosition, out float o_visibility)
 	{
 		bool found;

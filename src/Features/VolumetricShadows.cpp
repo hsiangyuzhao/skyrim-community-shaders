@@ -134,9 +134,7 @@ namespace
 
 namespace
 {
-	// (A2) The soft-sun variants' define lists, one place for the compile and the game start's precompile. The blur carries the depth normal: its
-	// new-path twin (RT_NEW_PATH: Common/SurfaceNormal.hlsli RtDepthNormal) when the game was started with Ray Tracing's Visibility Rules New
-	// (latched at launch: the define never changes on a visible frame); otherwise the former lines.
+	// (A2) The soft-sun variants' define lists, one place for the compile and the game start's precompile.
 	enum SoftSunVariant : std::uint32_t
 	{
 		kSoftTiles, kSoftBlurH, kSoftBlurV, kSoftUpsample, kSoftOverlay, kSoftDilateH, kSoftDilateV, kSoftVariantCount
@@ -154,9 +152,7 @@ namespace
 		default: d = { { "SOFT_SUN_DILATE", "" }, { "SOFT_SUN_VERTICAL", "" } }; break;
 		}
 		if (a_oneRule)
-			d.emplace_back("HR_ONE_RULE", "");  // (stage C) History Reset: One Signal for All Effects on (before A2's RT_NEW_PATH, every caller alike)
-		if ((a_variant == kSoftBlurH || a_variant == kSoftBlurV) && globals::features::rayTracing.loaded && globals::features::rayTracing.VisibilityContractCompiled())
-			d.emplace_back("RT_NEW_PATH", "");
+			d.emplace_back("HR_ONE_RULE", "");  // (stage C) History Reset: One Signal for All Effects on
 		return d;
 	}
 }

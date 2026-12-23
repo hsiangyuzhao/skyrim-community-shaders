@@ -544,7 +544,6 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.NewRuleR6FadeFloor = read("NewRuleR6FadeFloor", defaults.NewRuleR6FadeFloor);
 		settings.NewRuleR6StableShared = read("NewRuleR6StableShared", defaults.NewRuleR6StableShared);
 		settings.NewRuleR6SharedEstimate = read("NewRuleR6SharedEstimate", defaults.NewRuleR6SharedEstimate);
-		settings.VisibilityRules = std::min(read("VisibilityRules", defaults.VisibilityRules), 1u);  // (S4) read by Lighting once at launch
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
 		// (S3.2) PointExtraTileSkip, PointV2FastPath, PointV2FastPlane, PointV2HistScale, PointV2StabSkip, PointV2Stab3x3, PointV2RemShared,
@@ -739,8 +738,6 @@ void RayTracing::LoadSettings(json& o_json)
 		}
 		logger::info("[RayTracing] RTAO quality (47n): {} (from the saved values)", kTierNames[settings.AOQuality + 1]);
 	}
-	// (S4) The first load latches "Visibility Rules" for this session (Lighting's VISIBILITY_CONTRACT; later loads change only the saved value).
-	(void)VisibilityContractCompiled();
 }
 
 void RayTracing::SaveSettings(json& o_json)
@@ -851,7 +848,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["VisAyHorizon"] = settings.VisAyHorizon;
 	o_json["VisOtherNoTMin"] = settings.VisOtherNoTMin;
 	o_json["CrashDiagnostics"] = settings.CrashDiagnostics;  // (53af) E.
-	o_json["VisibilityRules"] = settings.VisibilityRules;  // (S4)
+	o_json["VisibilityRules"] = 1u;  // not read here: 54w reads a missing key as Old, so going back to it stays on New; delete after the next baseline
 	o_json["NewRuleRayStart"] = settings.NewRuleRayStart;  // (R1 / R2)
 	o_json["NewRuleCharacterTable"] = settings.NewRuleCharacterTable;
 	o_json["NewRuleAOOwnSheer"] = settings.NewRuleAOOwnSheer;  // (fix54m)

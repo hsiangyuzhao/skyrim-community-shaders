@@ -2214,41 +2214,12 @@ void RayTracing::SyncHistoryRuleShaders()
 	pointV2Plans.clear();
 }
 
-bool RayTracing::A2NewPathTwin(const wchar_t* a_path) const
-{
-	if (!a_path || !VisibilityContractCompiled())
-		return false;
-	static constexpr const wchar_t* kTwins[] = { L"\\AONormalPrepCS.hlsl", L"\\CombineCS.hlsl", L"\\DenoiseSpatialCS.hlsl", L"\\PointDenoiseV2CS.hlsl",
-		L"\\PointDenoiseV2FastCS.hlsl", L"\\PointDenoiseV2FixCS.hlsl", L"\\PointDenoiseV2StabCS.hlsl", L"\\PointRemainderCS.hlsl", L"\\PrepareCS.hlsl",
-		L"\\RTAOResolveCS.hlsl", L"\\RTAOTemporalCS.hlsl", L"\\SigmaPrepCS.hlsl" };
-	const std::wstring_view path(a_path);
-	for (const wchar_t* twin : kTwins)
-		if (path.ends_with(twin))
-			return true;
-	return false;
-}
-
-void RayTracing::A2NewPathDefines(const wchar_t* a_path, std::vector<std::pair<const char*, const char*>>& io_defines) const
-{
-	if (A2NewPathTwin(a_path))
-		io_defines.emplace_back("RT_NEW_PATH", "");
-}
-
-void RayTracing::A2NewPathDefines(const wchar_t* a_path, std::vector<std::pair<std::string, std::string>>& io_defines) const
-{
-	if (A2NewPathTwin(a_path))
-		io_defines.emplace_back("RT_NEW_PATH", "");
-}
-
 ID3D11ComputeShader* RayTracing::GetShader(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name)
 {
 	if (!a_shader) {
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (RTHistoryRuleBuild(a_path))
 			defines.emplace_back("HR_ONE_RULE", "");  // (stage C)
-		// (A2) A depth-normal twin compiles its new-path variant (RT_NEW_PATH, latched at launch, after HR_ONE_RULE as the precompile appends it); the
-		// compile record keeps the getter's own key.
-		A2NewPathDefines(a_path, defines);
 		if (!Util::ShaderObjectMade(a_path, defines, "cs_5_0")) {  // (54o) a made object (the game start's precompile) is no compile
 			if (DiagnosticShaderNotReady(a_path, nullptr, defines, a_name))
 				return nullptr;                                    // (54r F4) a diagnostic: a task of the compile queue, not ready yet
@@ -2587,7 +2558,6 @@ ID3D11ComputeShader* RayTracing::GetShaderDefined(winrt::com_ptr<ID3D11ComputeSh
 		}
 		if (RTHistoryRuleBuild(a_path))
 			defines.emplace_back("HR_ONE_RULE", "");  // (stage C) appended last, as PrecompileAllVariants makes it
-		A2NewPathDefines(a_path, defines);  // (A2) the depth-normal twin's new-path variant (latched at launch); the record keeps a_define
 		if (!Util::ShaderObjectMade(a_path, defines, "cs_5_0")) {  // (54o) a made object (the game start's precompile) is no compile
 			if (DiagnosticShaderNotReady(a_path, a_define, defines, a_name))
 				return nullptr;                                    // (54r F4) a diagnostic: a task of the compile queue, not ready yet
@@ -6484,11 +6454,9 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 	// (48e) The plain variant only where RTAO's smooth normals read it (synchronous on first use, as before 48d); for the reflection rays
 	// alone it is not needed (48d compiled it anyway).
 	if ((tierSmooth || soft) && !aoNormalCS) {
-		// (A2) The depth-normal twin compiles its new-path variant (RT_NEW_PATH, latched at launch); the record keeps the getter's own key.
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (RTHistoryRuleBuild(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl"))
 			defines.emplace_back("HR_ONE_RULE", "");  // (stage C)
-		A2NewPathDefines(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", defines);
 		if (!Util::ShaderObjectMade(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", defines, "cs_5_0"))  // (54o) made at the game start: no compile
 			NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", nullptr, "AONormalPrepCS");  // (S3.3) prewarmed (G-b)
 		aoNormalCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", defines, "cs_5_0")));
@@ -7401,7 +7369,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	float viewProjF[16];
 	std::memcpy(viewProjF, &viewProj, sizeof(viewProjF));
 	// (R6, specs\spec-r6-r8.md 2) New Rules: Light Selection: the producer (R6Producer.h) makes this frame's table in place of the old Selector, when the
-	// family runs (FamilyWhyNot: switch, Visibility Rules New, Ray Start, Ray Tracing / Point Light Shadows on, the remainder ratio) and this frame's
+	// family runs (FamilyWhyNot: switch, Ray Start, Ray Tracing / Point Light Shadows on, the remainder ratio) and this frame's
 	// remainder is bound (the trace's new arm needs it) and the band texture exists. Switching either way clears both selections: the slots mean
 	// other lights now, every slot's denoiser history is dropped (slot motion 255).
 	pointR6ThisFrame = false;
@@ -9924,10 +9892,7 @@ bool RayTracing::PollAsyncShader(Util::AsyncComputeShader& a_async, winrt::com_p
 {
 	// (48e) Never blocks (Request is a no-op while the job exists).
 	a_failed = false;
-	// (A2) A depth-normal twin (AONormalPrepCS RT_REFLECT): its new-path variant when Visibility Rules New was latched at launch.
-	auto defines = a_defines;
-	globals::features::rayTracing.A2NewPathDefines(a_path, defines);  // (static helper: the one RayTracing instance)
-	a_async.Request(a_path, defines, a_label);
+	a_async.Request(a_path, a_defines, a_label);
 	switch (a_async.GetStatus()) {
 	case Util::AsyncComputeShader::Status::Ready:
 		a_shader.copy_from(a_async.Poll());

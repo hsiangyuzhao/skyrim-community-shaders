@@ -27,9 +27,7 @@ const char* RayTracing::FamilyWhyNot(Family a_family) const
 	if (!on[f])
 		return a_family == Family::kFogThisFrame ? "switched off (off by default until its in-game F7 check: fog_sync_gpu_ms and frame pacing)" : "switched off";
 	if (NewRuleBits() == 0u)
-		return settings.VisibilityRules != 1u ? "Visibility Rules (top of this page) is Old" :
-		       !VisibilityContractCompiled()  ? "Visibility Rules was Old at launch (restart)" :
-		                                        "New Rules: Ray Start is switched off (every family needs it)";
+		return "New Rules: Ray Start is switched off (every family needs it)";
 	if (!kBuilt[f])
 		return a_family == Family::kBeyondLimit ? "not enabled: the capsule stand-ins (spec step 6) are not in this build" : "not in this build yet";
 	// (R8) What the producer needs at run time.

@@ -187,7 +187,7 @@ namespace Util
 			{ "RT Lamp Shadows: Remainder Denoiser",
 				"GPU time of the Remainder Ray denoiser (the lamps beyond the per-pixel slots). F7 column rt_pl_dn_rem_gpu_ms." },  // (53aa)
 			{ "RT Lamp Shadows: Visibility Records",
-				"With Visibility Rules = New: GPU time of the pass that copies the hair layer's shadow answers into the new visibility records "
+				"GPU time of the pass that copies the hair layer's shadow answers into the visibility contract's records "
 				"(once per frame, before the first lit surface that reads them). F7 column vc_translate_ms." },  // (S4)
 			{ "RT Fog: Waiting for the Trace",
 				"New Rules: Fog This Frame: how long the game's GPU queue stands still at the wait for this frame's fog rays, right before the volumetric "

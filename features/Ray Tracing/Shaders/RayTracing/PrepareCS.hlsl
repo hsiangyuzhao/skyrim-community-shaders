@@ -14,9 +14,7 @@
 #if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 #endif
-#if defined(RT_NEW_PATH)  // (A2) the new-path twin (RayTracing GetShader: launch-latched with Visibility Rules New)
-#	include "Common/SurfaceNormal.hlsli"
-#endif
+#include "Common/SurfaceNormal.hlsli"
 
 Texture2D<float> Depth : register(t0);
 Texture2D<float4> Mask : register(t1);
@@ -128,14 +126,7 @@ uint BodyAt(int2 p, float depth)
 		const int2 pl = int2(max(p.x - 1, 0), p.y), pr = int2(min(p.x + 1, maxP.x), p.y);
 		const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
 		const float dl = Depth[pl], dr = Depth[pr], du = Depth[pu], dd = Depth[pd];
-#if defined(RT_NEW_PATH)
 		n = RtDepthNormal(P, depth, dl, dr, du, dd, RTPosition(pl, dl), RTPosition(pr, dr), RTPosition(pu, du), RTPosition(pd, dd), float3(0.0, 0.0, 0.0), kRtNormalZero);  // (A2) Common/SurfaceNormal.hlsli
-#else  // the old-rule variant: the former lines (spec-r1-r2 A13), deleted with the old arm
-		const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - RTPosition(pl, dl) : RTPosition(pr, dr) - P;
-		const float3 dy = abs(du - depth) < abs(dd - depth) ? P - RTPosition(pu, du) : RTPosition(pd, dd) - P;
-		const float3 c = cross(dy, dx);
-		n = dot(c, c) > 1e-24 ? normalize(c) : 0.0;
-#endif
 		[branch] if (camera && BodyParams.z > 0.0)
 		{
 			const float4 clip = mul(BodyPrevViewProj, float4(P, 1.0));

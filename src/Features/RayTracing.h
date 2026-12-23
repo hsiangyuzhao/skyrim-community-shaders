@@ -922,7 +922,7 @@ public:
 		// (Utils/Dred.h). Read straight from SettingsUser.json before the first D3D12 device is made: takes effect at the next start.
 		// Default off (user 2026-12-08): off = no DRED call and no object names at all.
 		bool CrashDiagnostics = false;
-		// (R1 / R2, specs\spec-r1-r2.md) The new rules' families, running only with Visibility Rules = New (RayTracing::NewRuleBits). Diagnostics:
+		// (R1 / R2, specs\spec-r1-r2.md) The new rules' families (RayTracing::NewRuleBits). Diagnostics:
 		//   NewRuleRayStart "New Rules: Ray Start (R1)", NewRuleCharacterTable "New Rules: Character Table (R2)" (needs R1).
 		bool NewRuleRayStart = true;
 		bool NewRuleCharacterTable = true;
@@ -930,7 +930,7 @@ public:
 		//   cut-outs (RayTracing::AlphaRuleBits; need R1 and R2). Default off until their gates pass.
 		bool NewRuleHair = false;
 		bool NewRuleClothing = false;
-		// (R6 / R7 / R8, specs\spec-r6-r8.md 0.1) The rule stage D2 families, each only while NewRuleBits() != 0 (Visibility Rules = New, New
+		// (R6 / R7 / R8, specs\spec-r6-r8.md 0.1) The rule stage D2 families, each only while NewRuleBits() != 0 (New
 		//   Rules: Ray Start on). Diagnostics > New Rules: NewRuleLightSelection "New Rules: Light Selection (R6)", NewRuleFoliage "New Rules:
 		//   Foliage (R7)" (default off, D9-49: until the 1024 copies pass the picture gate), NewRuleFur "New Rules: Fur Shells (R7)", NewRuleCharactersBeyond "New Rules: Characters Beyond the Limit (R7)", NewRuleFogThisFrame "New Rules: Fog This
 		//   Frame (R8)", NewRuleWaterThisFrame "New Rules: Water This Frame (R8)". Diagnostics > Speculative (off): SpeculativeLeafCoverage "Speculative:
@@ -1011,10 +1011,6 @@ public:
 		bool NewRuleR6FadeFloor = true;
 		bool NewRuleR6StableShared = true;
 		bool NewRuleR6SharedEstimate = true;
-		// (S4) VisibilityRules "Visibility Rules" (Ray Tracing page, top): 0 = Old (the legacy point-light visibility reader), 1 = New (the visibility
-		//   contract, VisibilityContract.hlsli). New compiles a Lighting permutation of its own (VISIBILITY_CONTRACT, ShaderCache.cpp), so the saved
-		//   value is read once at launch (VisibilityContractCompiled): a change takes effect at the next start, never a recompile in play.
-		std::uint32_t VisibilityRules = 0;
 		// (53q) "Steady Light Shadows" (Point Light Shadows page; master off = 53p for every part below):
 		//   A3: a static group that made the cap holds its place kCapHoldSecondsSteady x kCapHoldBonusSteady (53p: 0.5 s x 1.25).
 		//   PointShadowFade "Fade Shadows In and Out": a source's shadow strength ramps over kSlotFadeSeconds after it gets a slot and before it
@@ -1539,20 +1535,17 @@ public:
 	/// (A2) "New Rules: Skin Marks Without Subsurface Scattering": LightLimitFix StrictFlags bit 22 (Lighting.hlsl writes the skin mark for SKIN draws
 	/// without SSS); 0 when the switch is off or Ray Tracing asks for no actor mark.
 	[[nodiscard]] std::uint32_t SkinMarkStrictBits() const { return loaded && settings.NewRuleSkinMarkNoSss && ActorMasksMark() ? (1u << 22) : 0u; }
-	/// (S4) "Visibility Rules: New" was the saved setting at launch (latched once): Lighting is compiled with VISIBILITY_CONTRACT. Thread-safe.
-	[[nodiscard]] bool VisibilityContractCompiled() const;
-	/// (S4 review S3) Lighting is compiled with VISIBILITY_CONTRACT: Ray Tracing and Light Limit Fix loaded and New latched at launch.
+	/// (S4 review S3) Lighting is compiled with the visibility contract (VisibilityContract.hlsli): Ray Tracing and Light Limit Fix are loaded.
 	[[nodiscard]] bool ContractInBuild() const;
-	/// (S4 review S4) ContractForwardCS or the records failed: the legacy arm for the session (ContractStrictBits returns 0).
+	/// (S4 review S4) ContractForwardCS or the records failed: the screen reader answers alone for the session (ContractStrictBits returns 0).
 	[[nodiscard]] bool ContractFault() const;
-	/// (S4) Light Limit Fix strict-flag bits 5 - 16 of the contract (0 in the Old build). Runs the D1 record translation (ContractForwardCS) and
+	/// (S4) Light Limit Fix strict-flag bits 5 - 16 of the contract (0 when it is not in the build). Runs the D1 record translation (ContractForwardCS) and
 	/// binds records A / B (t54 / t58) when this frame's hair layer or point ids changed since the last translation.
 	[[nodiscard]] std::uint32_t ContractStrictBits();
-	/// (R1 / R2) The new rules in effect: bit 0 the ray start, bit 1 the character table. Only with Visibility Rules = New, saved and in this
-	/// session's build; switching the setting back to Old takes the producers back at once (Lighting's reader changes at the next start).
+	/// (R1 / R2) The new rules in effect: bit 0 the ray start, bit 1 the character table.
 	[[nodiscard]] std::uint32_t NewRuleBits() const
 	{
-		if (settings.VisibilityRules != 1u || !VisibilityContractCompiled() || !settings.NewRuleRayStart)
+		if (!settings.NewRuleRayStart)
 			return 0u;
 		return settings.NewRuleCharacterTable ? 3u : 1u;
 	}
@@ -1722,16 +1715,6 @@ private:
 		std::uint32_t a_width, std::uint32_t a_height, bool a_validate);
 	bool ComputeRects(float o_traceRect[4], float o_coreRect[4], double a_camX, double a_camY);
 
-	/// (A2, contract 2026-12-19) The D3D11 passes with a new-path twin: their depth normal from Common/SurfaceNormal.hlsli RtDepthNormal under RT_NEW_PATH,
-	/// the former literal lines in the old variant. GetShader / GetShaderDefined (and the AONormalPrepCS sites) add RT_NEW_PATH for these files when the game
-	/// was started with Visibility Rules New (VisibilityContractCompiled: latched at launch, so the define never changes on a visible frame). They go
-	/// through the one compile queue: PrecompileAllVariants makes them at the game start with the same define lists (Util::PrecompileShaderVariant), and
-	/// a later compile is counted by Util::RuntimeCompile like any other getter's.
-	[[nodiscard]] bool A2NewPathTwin(const wchar_t* a_path) const;
-	/// Appends RT_NEW_PATH to a compile's defines for a twin (the getters, PollAsyncShader and PrecompileAllVariants use the same lists, so the
-	/// game start's precompile makes exactly the objects the getters ask for; NoteShaderCompile keeps the getter's own key).
-	void A2NewPathDefines(const wchar_t* a_path, std::vector<std::pair<const char*, const char*>>& io_defines) const;
-	void A2NewPathDefines(const wchar_t* a_path, std::vector<std::pair<std::string, std::string>>& io_defines) const;
 	ID3D11ComputeShader* GetShader(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name);
 
 	// (54c review) Declared before the Backend so that it outlives it: ~Backend -> Shutdown runs the recorder hooks if the game quits mid-pair.
@@ -2239,16 +2222,14 @@ private:
 	std::uint32_t hairBoundTag = 0;
 	std::uint32_t hairBoundFrame = UINT32_MAX;
 	std::string hairStatus;  // (53ax) the menu status line under "Hair: Own Shadow Rays" (PrepareHair)
-	// (S4) The visibility contract (VisibilityContract.cpp): the launch value of VisibilityRules, the D1 forward records (t54 / t58, render size,
-	// created on first use in the New build), the translation shader, an input generation (bumped when t56 or t41 is rebound) and what was
+	// (S4) The visibility contract (VisibilityContract.cpp): the D1 forward records (t54 / t58, render size,
+	// created on first use), the translation shader, an input generation (bumped when t56 or t41 is rebound) and what was
 	// translated, the Diagnostics view (not saved) and the status line.
-	mutable std::once_flag vcOnce;
-	mutable bool vcCompiled = false;
 	DenoiseTexture vcRecordA, vcRecordB;
 	std::uint32_t vcRecordWidth = 0, vcRecordHeight = 0;
 	winrt::com_ptr<ID3D11ComputeShader> vcForwardCS;
 	std::unique_ptr<ConstantBuffer> vcForwardCB;
-	std::string vcFault;  // (S4 review S4) why the New build runs the legacy arm this session (empty: no fault)
+	std::string vcFault;  // (S4 review S4) why the screen reader answers alone this session (empty: no fault)
 	std::uint32_t vcInputGeneration = 1;
 	std::uint32_t vcTranslatedGeneration = 0;
 	std::uint32_t vcTranslatedFrame = UINT32_MAX;

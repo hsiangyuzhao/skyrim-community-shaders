@@ -20,9 +20,7 @@
 #if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test (PenumbraSpatialBody.hlsli)
 #endif
-#if defined(RT_NEW_PATH)  // (A2) the new-path twin (RayTracing GetShader: launch-latched with Visibility Rules New)
-#	include "Common/SurfaceNormal.hlsli"
-#endif
+#include "Common/SurfaceNormal.hlsli"
 
 #if defined(DENOISE_VERTICAL) || defined(DENOISE_HALF)
 Texture2D<float2> Source : register(t0);  // the horizontal pass, or (half, horizontal) the tile pass's half input

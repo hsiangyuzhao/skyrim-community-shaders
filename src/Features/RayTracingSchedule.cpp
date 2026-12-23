@@ -343,7 +343,6 @@ void RayTracing::PrecompileAllVariants()
 				defines.emplace_back(std::string(a_defines.substr(start, end - start)), std::string());
 			start = end + 1;
 		}
-		globals::features::rayTracing.A2NewPathDefines(path.c_str(), defines);  // (A2) a depth-normal twin: the same list its getter compiles
 		Util::PrecompileShaderVariant(path.c_str(), defines, a_target, a_entry);
 	};
 	for (const auto& row : Prewarm::kRows) {
@@ -418,10 +417,9 @@ void RayTracing::PrewarmPointPlans(const Prewarm::View& a_view, std::uint32_t& i
 	// ladder run on a failure (Prewarm::RunPointLadder, the loop tools/schedule_test.cpp (D) runs too; PointV2ApplyFailure, the rungs
 	// FinishPointLightsV2 takes), the settled plan and its shaders left in pointV2Plans: the visible frame only looks them up.
 	const Prewarm::Modes modes = Prewarm::PointModes(a_view);
-	// (R9 review 4) The G7 counters (PL_TEL) follow New Rules, a menu switch: while the launch latched the contract (Visibility Rules = New),
-	// both values are planned, so switching New Rules in the session finds its variants ready (no compile on an F11 / visible frame).
-	const bool telReachable = settings.VisibilityRules == 1u && VisibilityContractCompiled();
-	const std::uint32_t telCount = telReachable ? 2u : 1u;
+	// (R9 review 4) The G7 counters (PL_TEL) follow New Rules: Ray Start, a menu switch: both values are planned, so switching it in the session
+	// finds its variants ready (no compile on an F11 / visible frame).
+	constexpr std::uint32_t telCount = 2u;
 	// (S3.3 review N4) Room for this run before it starts: the cache is never cleared in the middle of a run (it would drop its own entries).
 	if (pointV2Plans.size() + modes.count * Prewarm::kPointRuntimeCombos * telCount > kPointV2PlanCap)
 		pointV2Plans.clear();
@@ -430,7 +428,7 @@ void RayTracing::PrewarmPointPlans(const Prewarm::View& a_view, std::uint32_t& i
 		const int mode = modes.mode[r];
 		for (std::uint32_t combo = 0; combo < Prewarm::kPointRuntimeCombos * telCount; ++combo) {
 			const std::uint32_t bits = combo % Prewarm::kPointRuntimeCombos;
-			const bool tel = telReachable ? combo >= Prewarm::kPointRuntimeCombos : (NewRuleBits() != 0u);
+			const bool tel = combo >= Prewarm::kPointRuntimeCombos;
 			if ((mode == kPointV2 && pointV2ChainFailed) || (mode != kPointV2 && pointV2DecodeFailed))
 				break;
 			PointV2PlanEntry* entry = nullptr;

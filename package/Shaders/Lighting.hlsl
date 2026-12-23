@@ -715,36 +715,20 @@ cbuffer AlphaTestRefBuffer : register(b11)
 }
 #	endif
 
-// (S4) "Visibility Rules" is a compile-time permutation (s4-definitions amendments 9 and 11). VISIBILITY_CONTRACT (C++: New at launch)
-// selects the S4 text; without it every S4 site keeps the pre-S4 text token for token, because fxc /O3 register allocation changes with
-// any extra active declaration (even an unused static const), so the Old Lighting DXBC is byte-identical to pre-S4 (gate L0).
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
+// (S4) The direct-lighting terms are the shared core's (Common/LightingCore.hlsli) in every permutation; the light visibility is asked of
+// VisContract: RayTracing/VisibilityContract.hlsli with Ray Tracing and Light Limit Fix, the stand-in below without either (and for LOD).
+// fxc /O3 register allocation changes with any extra active declaration, even an unused static const.
 #include "Common/LightingCore.hlsli"  // (S4) pixel shader only: it uses Color's PSHADER members
 
 // (S4) K1 / K2: the shared core (Common/LightingCore.hlsli) with this material's parameters.
 float GetSoftLightMultiplier(float angle)
 {
 	return LightingCore::SoftLight(angle, LightingEffectParams.x);
-#else
-float GetSoftLightMultiplier(float angle)
-{
-	float softLightParam = saturate((LightingEffectParams.x + angle) / (1 + LightingEffectParams.x));
-	float arg1 = (softLightParam * softLightParam) * (3 - 2 * softLightParam);
-	float clampedAngle = saturate(angle);
-	float arg2 = (clampedAngle * clampedAngle) * (3 - 2 * clampedAngle);
-	float softLigtMul = saturate(arg1 - arg2);
-	return softLigtMul;
-#endif
 }
 
 float GetRimLightMultiplier(float3 L, float3 V, float3 N)
 {
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 	return LightingCore::RimLight(L, V, N, LightingEffectParams.y);
-#else
-	float NdotV = saturate(dot(N, V));
-	return exp2(LightingEffectParams.y * log2(1 - NdotV)) * saturate(dot(V, -L));
-#endif
 }
 
 #	if !defined(TRUE_PBR)
@@ -763,7 +747,6 @@ float ProcessSparkleColor(float color)
 // parameter is unused and fxc drops it.
 float3 GetLightSpecularInput(PS_INPUT input, float3 L, float3 V, float3 N, float3 lightColor, float3 F0, float roughness, float shininess, float2 uv, bool a_forceVanillaLobe)
 {
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 	// (S4) K3: the lobe is the shared core's; the permutation macros become its compile-time parameters.
 #	if defined(ANISO_LIGHTING)
 	const float3 vertexN = float3(input.TBN0.z, input.TBN1.z, input.TBN2.z);
@@ -786,43 +769,6 @@ float3 GetLightSpecularInput(PS_INPUT input, float3 L, float3 V, float3 N, float
 #	else
 	float3 lightColorMultiplier = LightingCore::VanillaSpecularLobe(L, V, N, vertexN, F0, roughness, shininess, lobe, aniso, 0u, 0u, true, HdotN);
 #	endif
-#else
-	float3 H = normalize(V + L);
-	float HdotN = 1.0;
-#	if defined(ANISO_LIGHTING)
-	float3 AN = normalize(N * 0.5 + float3(input.TBN0.z, input.TBN1.z, input.TBN2.z));
-	float LdotAN = dot(AN, L);
-	float HdotAN = dot(AN, H);
-	HdotN = 1 - min(1, abs(LdotAN - HdotAN));
-#	else
-	HdotN = saturate(dot(H, N));
-#	endif
-
-#	if defined(SPECULAR)
-	float3 lightColorMultiplier = exp2(shininess * log2(HdotN));
-#	elif defined(SPARKLE)
-	float3 lightColorMultiplier = 0;
-#	else
-	float3 lightColorMultiplier = HdotN;
-#	endif
-
-#	if defined(VANILLA_FRESNEL)
-	if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGX && !a_forceVanillaLobe) {
-		float NdotV = saturate(dot(N, V));
-		float NdotL = saturate(dot(N, L));
-		float NdotH = saturate(dot(N, H));
-		float HdotV = saturate(dot(H, V));
-		float D = BRDF::D_GGX(roughness, HdotN);
-		float3 F = BRDF::F_Schlick(F0, HdotV);
-		float G = BRDF::Vis_SmithJointApprox(roughness, NdotV, NdotL);
-		lightColorMultiplier = max(D * G * F * NdotL, 0.0) * Color::PBRLightingCompensation;
-	}
-#	endif
-
-#	if defined(ANISO_LIGHTING)
-	lightColorMultiplier *= 0.7 * max(0, L.z);
-#	endif
-#endif
 
 #	if defined(SPARKLE) && !defined(SNOW)
 	float3 sparkleUvScale = exp2(float3(1.3, 1.6, 1.9) * log2(abs(SparkleParams.x)).xxx);
@@ -1103,19 +1049,7 @@ float CharacterWetGBufferGloss(float dryGloss, float wetWeight, float wetGloss, 
 // film weight; the base layer is attenuated separately.
 float3 GetWetFilmSpecular(float3 N, float3 V, float3 L, float3 lightColor, float roughness)
 {
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 	return LightingCore::WetFilmSpecular(N, V, L, lightColor, roughness);  // (S4) K4
-#else
-	float3 H = normalize(V + L);
-	float NdotL = saturate(dot(N, L));
-	float NdotV = saturate(abs(dot(N, V)) + 1e-5);
-	float NdotH = saturate(dot(N, H));
-	float VdotH = saturate(dot(V, H));
-	float D = BRDF::D_GGX(roughness, NdotH);
-	float Vis = BRDF::Vis_SmithJointApprox(roughness, NdotV, max(NdotL, 1e-5));
-	float F = BRDF::F_Schlick(0.02.xxx, VdotH).x;
-	return (D * Vis * F * NdotL) * lightColor;
-#endif
 }
 #	endif
 
@@ -1189,9 +1123,7 @@ namespace Perf47p
 #	if defined(RT_POINT_SHADOWS) && defined(LIGHT_LIMIT_FIX)
 #		include "RayTracing/PointLightShadows.hlsli"
 #		include "RayTracing/ShadingTerminator.hlsli"  // (U3-3) the terminator term of the direct light (RTTerminator)
-#if defined(VISIBILITY_CONTRACT)  // (S4) New only
 #		include "RayTracing/VisibilityContract.hlsli"
-#endif
 #	else
 // (U3-3) Without Ray Tracing or Light Limit Fix: no reference normal is ever traced, so the term (RayTracing/ShadingTerminator.hlsli) is 1 everywhere
 // and is not compiled; these two only stand in for "none".
@@ -1219,11 +1151,8 @@ namespace RTPointShadows
 		return false;
 	}
 }
-#if defined(VISIBILITY_CONTRACT)  // (S4) New only
-#	if !defined(LOD)
-#		error "VISIBILITY_CONTRACT without RT_POINT_SHADOWS and LIGHT_LIMIT_FIX outside LOD: C++ (RayTracing::ContractInBuild) defines it only with both features loaded"
-#	endif
-// (S4) LOD permutations (Light Limit Fix is undefined for LOD above): the visibility contract (RayTracing/VisibilityContract.hlsli) is the legacy arm, no views.
+// (S4) Without Ray Tracing or Light Limit Fix, and in LOD permutations (Light Limit Fix is undefined for LOD above): stands in for
+// RayTracing/VisibilityContract.hlsli. No contract arm, no record, no policy, no views; the hair and transmission reads are the ones above.
 namespace VisContract
 {
 	uint Strict() { return 0u; }
@@ -1242,7 +1171,6 @@ namespace VisContract
 	static const uint kViewEmission = 10u;
 	static const uint kViewAmbient = 9u;
 }
-#endif
 #	endif
 
 #	if defined(SSPLS)
@@ -4104,14 +4032,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 	// (S4) K6
 	float llDirLightMult = LightingCore::SunLinearMult(SharedData::linearLightingSettings.enableLinearLighting, SharedData::linearLightingSettings.isDirLightLinear, inWorld, inReflection, SharedData::InInterior, SharedData::linearLightingSettings.dirLightMult);
 	float3 dirLightColor = LightingCore::SunColor(DirLightColor.xyz, llDirLightMult, SharedData::linearLightingSettings.isDirLightLinear);
-#else
-	float llDirLightMult = SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear && (inWorld || inReflection) && !SharedData::InInterior ? SharedData::linearLightingSettings.dirLightMult : 1.0f;
-	float3 dirLightColor = Color::DirectionalLight(DirLightColor.xyz / max(llDirLightMult, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) * llDirLightMult;
-#endif
 	float3 dirLightColorMultiplier = 1;
 
 #	if defined(PHYSICAL_SKY)
@@ -4193,11 +4116,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		bool a1UseMap = false;
 #		if defined(HAIR)
 		float hairSunVisibility;
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old
 		[branch] if (VisContract::HairSun(LightLimitFix::StrictFlags, input.Position.xy, viewPosition, hairSunVisibility))
-#else
-		[branch] if (RTPointShadows::HairSun(LightLimitFix::StrictFlags, input.Position.xy, viewPosition, hairSunVisibility))
-#endif
 			shadowColor.x = hairSunVisibility;
 		else
 			a1UseMap = true;
@@ -4262,11 +4181,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		const float sunOwnDepth = SharedData::GetScreenDepth(input.Position.z);
 		// (53aj) "Hair: Own Shadow Rays": the hair card the camera sees takes the sun ray traced from itself (TraceHairCS), not the surface behind.
 		float hairSunVisibility;
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 		[branch] if (VisContract::HairSun(LightLimitFix::StrictFlags, input.Position.xy, viewPosition, hairSunVisibility))
-#else
-		[branch] if (RTPointShadows::HairSun(LightLimitFix::StrictFlags, input.Position.xy, viewPosition, hairSunVisibility))
-#endif
 		{
 			shadowColor.x = hairSunVisibility;
 		}
@@ -4412,9 +4327,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 lightsDiffuseColor = 0.0.xxx;
 	float3 coatLightsDiffuseColor = 0.0.xxx;
 	float3 lightsSpecularColor = 0.0.xxx;
-#if defined(VISIBILITY_CONTRACT)  // (S4) New only
 	float vcTrack = 0.0;  // (S4) Diagnostics "Visibility Contract View" 1 / 2 / 4: counted in the light loop
-#endif
 
 	float3 lodLandDiffuseColor = 0;
 
@@ -4467,11 +4380,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		// TraceHairCS traced that visibility (scene, other actors, the game's shadow map for the casters left to it; own body skipped) into the hair
 		// layer; the unshadowed light (the world / cloud shadow kept) times it is the light and the cap. Not traced: 53ag exactly (shadowed light).
 		float transSunVisibility;
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 		const bool transSun = SharedData::skinData.sssParams.z > 0.5 && VisContract::TransmissionSun(input.Position.xy, transSunVisibility);
-#else
-		const bool transSun = SharedData::skinData.sssParams.z > 0.5 && RTPointShadows::TransmissionSun(input.Position.xy, transSunVisibility);
-#endif
 		const float3 dirTransLight = transSun ? dirLightColor * dirLightUnshadowed * dirShadow * transSunVisibility : lightProperties.LightColor;
 		const float3 dirTransCap = transSun ? dirTransLight : dirLightColor * dirLightColorMultiplier;
 		transmissionColor += min(sssTransmittance * dirTransLight * skinSurfaceProperties.Albedo, dirTransCap);
@@ -4484,11 +4393,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	} else {
 		dirDetailShadow *= parallaxShadow;
 		dirLightColor *= dirLightColorMultiplier;
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 		float3 dirDiffuseColor = LightingCore::VanillaDiffuseDetail(dirLightColor, dirLightAngle, dirDetailShadow);  // (S4) K9
-#else
-		float3 dirDiffuseColor = dirLightColor * saturate(dirLightAngle) * dirDetailShadow * Color::VanillaDiffuseMult();
-#endif
 
 #		if defined(SPECULAR) || defined(SPARKLE)
 		lightsSpecularColor = GetLightSpecularInput(input, DirLightDirection, viewDirection, worldNormal.xyz, dirLightColor.xyz * dirDetailShadow, F0, directSpecularRoughness, shininess, uv, eyeUseVanillaDirectLobe) * Color::VanillaSpecularMult();
@@ -4585,19 +4490,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	{
 		float3 lightDirection = PointLightPosition[eyeIndex * numLights + lightIndex].xyz - input.WorldPosition.xyz;
 		float lightDist = length(lightDirection);
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 		float intensityFactor = LightingCore::PointFalloffFactor(lightDist, PointLightPosition[lightIndex].w);  // (S4) K7
 		if (intensityFactor == 1)
 			continue;
 
 		float intensityMultiplier = LightingCore::PointFalloff(intensityFactor);
-#else
-		float intensityFactor = saturate(lightDist / PointLightPosition[lightIndex].w);
-		if (intensityFactor == 1)
-			continue;
-
-		float intensityMultiplier = 1 - intensityFactor * intensityFactor;
-#endif
 		float3 lightColor = Color::PointLight(PointLightColor[lightIndex].xyz) * intensityMultiplier;
 		float lightShadow = 1.f;
 		if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) {
@@ -4648,11 +4545,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		} else {
 			lightColor *= lightShadow;
 			float lightAngle = dot(worldNormal.xyz, normalizedLightDirection.xyz);
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 			float3 lightDiffuseColor = LightingCore::VanillaDiffuse(lightColor, lightAngle);  // (S4) K9
-#else
-			float3 lightDiffuseColor = lightColor * saturate(lightAngle.xxx) * Color::VanillaDiffuseMult();
-#endif
 
 #				if defined(SPECULAR) || (defined(SPARKLE) && !defined(SNOW))
 			lightsSpecularColor += GetLightSpecularInput(input, normalizedLightDirection, viewDirection, worldNormal.xyz, lightColor, F0, directSpecularRoughness, shininess, uv, eyeUseVanillaDirectLobe) * Color::VanillaSpecularMult();
@@ -4663,11 +4556,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			else
 		lightColor *= lightShadow;
 		float lightAngle = dot(worldNormal.xyz, normalizedLightDirection.xyz);
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 		float3 lightDiffuseColor = LightingCore::VanillaDiffuse(lightColor, lightAngle);  // (S4) K9
-#else
-		float3 lightDiffuseColor = lightColor * saturate(lightAngle.xxx) * Color::VanillaDiffuseMult();
-#endif
 
 #				if defined(SOFT_LIGHTING)
 		lightDiffuseColor += lightColor * GetSoftLightMultiplier(lightAngle) * rimSoftLightColor.xyz * Color::VanillaDiffuseMult() * EYE_SOFT_LIGHTING_SCALE * EYE_BACK_LIGHT_GATE(normalizedLightDirection);
@@ -4794,7 +4683,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const float ssplsStrongest = max(ssplsTopA.x, ssplsSkippedTop);  // (50p) = ssplsTopA.x when off (scores are >= 0)
 #			endif
 
-#if defined(VISIBILITY_CONTRACT)  // (S4) New only
 	// (S4) Diagnostics views 7 / 8 (sun / point direct only): no point light, or no sun.
 	[branch] if (VisContract::View(VisContract::Strict()) == VisContract::kViewSunDirect)
 		totalLightCount = 0u;
@@ -4802,7 +4690,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		lightsDiffuseColor = 0.0;
 		lightsSpecularColor = 0.0;
 	}
-#endif
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
 	{
 		const float3 a1LightBefore = lightsDiffuseColor + coatLightsDiffuseColor;  // (A1 item 1)
@@ -4821,7 +4708,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
 		float lightDist = length(lightDirection);
 
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 #			if defined(ISL)
 		float intensityMultiplier = InverseSquareLighting::GetAttenuation(lightDist, light);
 		if (intensityMultiplier < 1e-5)
@@ -4835,39 +4721,20 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 		const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 		float3 lightColor = LIGHTINGCORE_POINT_LIGHT_COLOR(light.color.xyz, isPointLightLinear, intensityMultiplier, light.fade);  // (S4) K8 (form B)
-#else
-#			if defined(ISL)
-		float intensityMultiplier = InverseSquareLighting::GetAttenuation(lightDist, light);
-		if (intensityMultiplier < 1e-5)
-			continue;
-#			else
-		float intensityFactor = saturate(lightDist / light.radius);
-		if (intensityFactor == 1)
-			continue;
-		float intensityMultiplier = 1 - intensityFactor * intensityFactor;
-#			endif
-
-		const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
-		float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear) * intensityMultiplier * light.fade;
-#endif
 		float lightShadow = 1.0;
 
 		float shadowComponent = 1.0;
 #			if defined(RT_POINT_SHADOWS)
 		// (46b) Ray-traced visibility of this light at this pixel (false: the old path below, unchanged).
 		float rtVisibility = 1.0;
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 		bool rtShadow;
-		// (S4) Visibility Rules: New = the contract arm (VisibilityContract.hlsli), Old = the legacy call.
+		// (S4) The contract arm (VisibilityContract.hlsli); without its strict-flag bit (a contract fault this session) the screen reader.
 		[branch] if (VisContract::FullArm(LightLimitFix::StrictFlags))  // forward fragments: the record decoder
 			rtShadow = VisContract::PointSite(light.rtShadow, LightLimitFix::StrictFlags, lightIndex, lightOffset, (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (light.lightFlags & LightLimitFix::LightFlags::Shadow), inReflection, input.Position.xy, screenUV, viewPosition, input.Position.z, eyeIndex, lightColor, dot(worldNormal.xyz, normalize(lightDirection)), rtVisibility, vcTrack);
 		else
 			rtShadow = RTPointShadows::GetEx2(light.rtShadow, LightLimitFix::StrictFlags, input.Position.xy, screenUV, viewPosition, input.Position.z, eyeIndex, rtVisibility);  // (53p) Own RT Shadow Only; (53w) Shadow of the Surface Just Behind; (53aj) Hair: Own Shadow Rays
-		[branch] if (VisContract::PolicyArm(LightLimitFix::StrictFlags))  // prepass: the legacy answer + the word's policies
+		[branch] if (VisContract::PolicyArm(LightLimitFix::StrictFlags))  // prepass: the screen reader's answer + the word's policies
 			VisContract::PolicySite(light.rtShadow, LightLimitFix::StrictFlags, lightIndex, lightOffset, (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (light.lightFlags & LightLimitFix::LightFlags::Shadow), inReflection, input.Position.xy, screenUV, lightColor, dot(worldNormal.xyz, normalize(lightDirection)), rtShadow, rtVisibility, vcTrack);
-#else
-		const bool rtShadow = RTPointShadows::GetEx2(light.rtShadow, LightLimitFix::StrictFlags, input.Position.xy, screenUV, viewPosition, input.Position.z, eyeIndex, rtVisibility);  // (53p) Own RT Shadow Only; (53w) Shadow of the Surface Just Behind; (53aj) Hair: Own Shadow Rays
-#endif
 #			else
 		const bool rtShadow = false;
 		const float rtVisibility = 1.0;
@@ -4881,11 +4748,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				rtApplied = rtShadow;
 			}
 		}
-#if defined(VISIBILITY_CONTRACT)  // (S4) New only
 		// (S4) Word C: how an engine shadow-map light combines its map with the RT answer (0: replaced, as above).
 		[branch] if (VisContract::Arm(LightLimitFix::StrictFlags) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow))
 			VisContract::CombineMap(LightLimitFix::StrictFlags, lightIndex, lightOffset, rtShadow, rtVisibility, (light.lightFlags & LightLimitFix::LightFlags::Shadow) != 0, shadowColor[light.shadowLightIndex], shadowComponent, lightShadow, rtApplied);
-#endif
 		// (46b) Every other case: the traced visibility replaces Screen Space Point Light Shadows (below).
 		if (rtShadow && !rtApplied)
 			lightShadow *= rtVisibility;
@@ -4897,32 +4762,19 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if defined(SSPLS)
 		uint ssplsSteps = round(SharedData::ssplsSettings.StepLimit * (1.0 - saturate(viewPosition.z / SharedData::ssplsSettings.MaxDistance)));
 		// (46y) Screen-Space Shadows for Non-RT Casters (the light's tag): beside RT, only occluders the ray tracer does not see.
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 #				if defined(RT_POINT_SHADOWS)
 		// (47o) "Keep Screen-Space Contact Shadows" (kKeepSSPLS) was removed: beside RT only with Non-RT Casters.
 		bool ssplsNonRT = rtShadow && (light.rtShadow & RTPointShadows::kSSPLSNonRT) != 0;
 #				else
 		bool ssplsNonRT = false;
 #				endif
-#else
-#				if defined(RT_POINT_SHADOWS)
-		// (47o) "Keep Screen-Space Contact Shadows" (kKeepSSPLS) was removed: beside RT only with Non-RT Casters.
-		const bool ssplsNonRT = rtShadow && (light.rtShadow & RTPointShadows::kSSPLSNonRT) != 0;
-#				else
-		const bool ssplsNonRT = false;
-#				endif
-#endif
 		// (47k) The light budget's share of this light.
 		const float ssplsWeight = ScreenSpacePointLightShadows::BudgetWeight(ScreenSpacePointLightShadows::LightScore(lightColor, lightAngle), ssplsBudget, ssplsBudgetLast, ssplsBudgetNext, ssplsStrongest);
 		// (50p) R1 indoors (the tag has no kSSPLSNonRT there: the line above's rtShadow test already skips the light) and R3 (a spot shadow
 		// light / window beam whose mask channel is traced at this pixel; before: its 24-unit contact march multiplied onto the traced mask).
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 		bool ssplsRtSkip = ssplsRtOnly && ScreenSpacePointLightShadows::RtSkips(light.rtShadow, ssplsRtPixel, input.Position.xy, screenUV);
 		[branch] if (VisContract::Arm(LightLimitFix::StrictFlags))  // (S4) word S
 			VisContract::SsplsPolicy(LightLimitFix::StrictFlags, lightIndex, lightOffset, rtShadow, ssplsNonRT, ssplsRtSkip);
-#else
-		const bool ssplsRtSkip = ssplsRtOnly && ScreenSpacePointLightShadows::RtSkips(light.rtShadow, ssplsRtPixel, input.Position.xy, screenUV);
-#endif
 		const bool ssplsRun = SharedData::ssplsSettings.Enable && inWorld && ssplsHere && !ssplsHairOff &&
 		                      !(light.lightFlags & LightLimitFix::LightFlags::Simple) &&
 		                      shadowComponent != 0.0 &&
@@ -5028,11 +4880,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			                          SharedData::skinData.sssParams.w;
 			// (53aj) B5: outside occluders only (the visibility TraceHairCS traced with the own body skipped); not traced: 53ag (shadowed light).
 			float transVisibility;
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 			const bool transRt = SharedData::skinData.sssParams.z > 0.5 && VisContract::TransmissionVisibility(light.rtShadow, input.Position.xy, transVisibility);
-#else
-			const bool transRt = SharedData::skinData.sssParams.z > 0.5 && RTPointShadows::TransmissionVisibility(light.rtShadow, input.Position.xy, transVisibility);
-#endif
 			const float3 pointTransLight = transRt ? lightColor * transVisibility : lightProperties.LightColor;
 			transmissionColor += min(sssTransmittance * pointTransLight * skinSurfaceProperties.Albedo, pointTransLight);
 			specularColorPBR += pointSpecularColor;
@@ -5043,11 +4891,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		} else {
 			lightColor *= lightShadow;
 
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 			float3 lightDiffuseColor = LightingCore::VanillaDiffuse(lightColor * parallaxShadow, lightAngle);  // (S4) K9
-#else
-			float3 lightDiffuseColor = lightColor * parallaxShadow * saturate(lightAngle.xxx) * Color::VanillaDiffuseMult();
-#endif
 			lightDiffuseColor *= rtLightTerm;  // (U3-3) the terminator term on the direct reflection
 
 #				if defined(SPECULAR) || (defined(SPARKLE) && !defined(SNOW))
@@ -5059,11 +4903,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			else
 		lightColor *= lightShadow;
 
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 		float3 lightDiffuseColor = LightingCore::VanillaDiffuse(lightColor * parallaxShadow, lightAngle);  // (S4) K9
-#else
-		float3 lightDiffuseColor = lightColor * parallaxShadow * saturate(lightAngle.xxx) * Color::VanillaDiffuseMult();
-#endif
 		lightDiffuseColor *= rtLightTerm;  // (U3-3) the terminator term on the direct reflection (the Lambert term; the soft, rim and back light below are independent)
 		float lightBacklighting = 1.0 + saturate(dot(normalizedLightDirection.xyz, viewDirection));
 
@@ -5151,10 +4991,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 	diffuseColor += lightsDiffuseColor;
 	specularColor += lightsSpecularColor;
-#if defined(VISIBILITY_CONTRACT)  // (S4) New only
 	float3 vcTerm = vcTrack;  // (S4) the selected view's value (views 5 - 10 captured from here on)
 	VisContract::CaptureDirect(vcTerm, lightsDiffuseColor, lightsSpecularColor);  // (S4) views 5 - 8
-#endif
 
 #	if !defined(LANDSCAPE)
 	if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::CharacterLight) {
@@ -5173,7 +5011,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif  // EYE
 
 	float3 emitColor = Color::EmitColor(EmitColor);
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 #	if !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 	bool hasEmissive = (0x3F & (Permutation::PixelShaderDescriptor >> 24)) == Permutation::LightingTechnique::Glowmap;
 #		if defined(TRUE_PBR)
@@ -5186,19 +5023,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 	VisContract::Capture(vcTerm, VisContract::kViewEmission, emitColor);  // (S4) view 10
-#else
-#	if !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
-	bool hasEmissive = (0x3F & (Permutation::PixelShaderDescriptor >> 24)) == Permutation::LightingTechnique::Glowmap;
-#		if defined(TRUE_PBR)
-	hasEmissive = hasEmissive || (PBRFlags & PBR::Flags::HasEmissive != 0);
-#		endif
-	[branch] if (hasEmissive)
-	{
-		float3 glowColor = Color::Glowmap(TexGlowSampler.SampleBias(SampGlowSampler, uv, SharedData::MaterialMipBias()).xyz);
-		emitColor *= glowColor;
-	}
-#	endif
-#endif
 
 #	if !defined(TRUE_PBR)
 	diffuseColor += emitColor.xyz;
@@ -5211,11 +5035,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		screenSpaceNormal = normalize(FrameBuffer::WorldToView(ambientNormal, false, eyeIndex));
 #	endif
 
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 	float3 directionalAmbientColor = LightingCore::DirectionalAmbient(DirectionalAmbient, ambientNormal);  // (S4) K10
-#else
-	float3 directionalAmbientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
-#endif
 
 #	if defined(IBL)
 	if (SharedData::iblSettings.EnableDiffuseIBL) {
@@ -5261,9 +5081,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
-#if defined(VISIBILITY_CONTRACT)  // (S4) New only
 	VisContract::Capture(vcTerm, VisContract::kViewAmbient, directionalAmbientColor);  // (S4) view 9
-#endif
 	float3 reflectionDiffuseColor = diffuseColor + directionalAmbientColor;
 
 #	if defined(TRUE_PBR) && defined(LOD_LAND_BLEND) && !defined(DEFERRED)
@@ -5925,7 +5743,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	psout.Diffuse.w = alpha;
 #	endif
 
-#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
 #	if defined(LIGHT_LIMIT_FIX) && defined(LLFDEBUG)
 	if (SharedData::lightLimitFixSettings.EnableLightsVisualisation) {
 		if (SharedData::lightLimitFixSettings.LightsVisualisationMode == 0) {
@@ -5948,26 +5765,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (VisContract::View(VisContract::Strict()) != 0u)
 		baseColor.xyz = 0.0;
 #	endif  // defined(LIGHT_LIMIT_FIX)
-#else
-#	if defined(LIGHT_LIMIT_FIX) && defined(LLFDEBUG)
-	if (SharedData::lightLimitFixSettings.EnableLightsVisualisation) {
-		if (SharedData::lightLimitFixSettings.LightsVisualisationMode == 0) {
-			psout.Diffuse.xyz = LightLimitFix::TurboColormap(LightLimitFix::NumStrictLights >= 7.0);
-		} else if (SharedData::lightLimitFixSettings.LightsVisualisationMode == 1) {
-			psout.Diffuse.xyz = LightLimitFix::TurboColormap((float)LightLimitFix::NumStrictLights / 15.0);
-		} else if (SharedData::lightLimitFixSettings.LightsVisualisationMode == 2) {
-			psout.Diffuse.xyz = LightLimitFix::TurboColormap((float)numClusteredLights / MAX_CLUSTER_LIGHTS);
-		} else {
-			psout.Diffuse.xyz = shadowColor.xyz;
-		}
-		baseColor.xyz = 0.0;
-	} else {
-		psout.Diffuse.xyz = color.xyz;
-	}
-#	else
-	psout.Diffuse.xyz = color.xyz;
-#	endif  // defined(LIGHT_LIMIT_FIX)
-#endif
 
 #	if defined(CS_SKIN) && !defined(DEFERRED)
 	// (46a) See-through clothes of a character in water (Character Wetness > See-through clothes in
