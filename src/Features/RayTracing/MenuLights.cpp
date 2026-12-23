@@ -273,7 +273,7 @@ void RayTracing::DrawPointLightPage()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("How dark the shadow of see-through clothing (fishnet, lace, a sheer bodysuit) is on the skin under it: 1 = as dark as");
 			ImGui::Text("  the share of the area that is thread, 0.5 = half of that, 0 = no shadow from it. Point lights, the sun and RT AO.");
-			ImGui::Text("It dims every ray that crosses such cloth; the sun with the SIGMA denoiser stops rays by chance, as often as that share says.");
+			ImGui::Text("It dims every ray from a character that crosses that character's own such cloth; the sun with the SIGMA denoiser stops rays by chance, as often as that share says.");
 			ImGui::Text("With New Rules: Clothing (R4) on it also sets other people's see-through clothing (point lights, and the sun without SIGMA).");
 		}
 		ImGui::SliderFloat("Skin: Shallow Relief Tolerance", &settings.SkinReliefTolerance, 0.0f, Settings::kSkinReliefMax, "%.2f units", ImGuiSliderFlags_AlwaysClamp);
@@ -338,7 +338,7 @@ void RayTracing::DrawPointLightPage()
 					if (auto _tt = Util::HoverTooltipWrapper()) {
 						ImGui::Text("Layer limit: shadow rays that crossed more see-through layers than are tested in full; past it a character's");
 						ImGui::Text("  cut-outs block by their average coverage. Unreadable alpha: hits on a cut-out whose texture could not be read there:");
-						ImGui::Text("  hair blocks half its Hair Shadow Density, a character's other cut-outs their Shadow Strength (all in the hair pass),");
+						ImGui::Text("  hair blocks half its Hair Shadow Density, a character's other cut-outs their Shadow Strength (in the hair pass they block all of it),");
 						ImGui::Text("  anything else all of the light.");
 						ImGui::Text("  Both counted on the hair pass and the point lights (the sun is not counted).");
 					}

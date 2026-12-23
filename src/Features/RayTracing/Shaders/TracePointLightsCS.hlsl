@@ -270,7 +270,7 @@ uint PLFrame()
 static const float kClothBoundsMargin = 8.0;  // (item 4) the character spheres grown by this much for the probe test
 static const uint kAyBodyWord = 10u;   // (53ay) RayCounter word [10]: body pixels, added to whatever the word holds. No reader takes the count. The opening probe's token is the
                                        //   same word (kOpeningWordBase) and BeamOpening.h Feed takes an answer only where the token matches, so on frames with body pixels
-                                       //   slot 0's answer is dropped and asked again: without this add the window beams' softness could change.
+                                       //   slot 0's answer may be dropped (if this add lands after the probe's Store) and asked again: without the add the beams' softness could change.
 static const uint kAzHairBudgetWord = 12u;  // (53az) RayCounter words: [12] hair-pass rays past the cut-out budget (TraceHairCS),
 static const uint kAzBudgetWord = 13u;      //   [13] point samples past it, [14] unreadable cut-out records met (point + hair pass)
 static const uint kAzUnreadWord = 14u;
