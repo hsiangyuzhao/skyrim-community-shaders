@@ -11,7 +11,7 @@
 // (D) the failure ladder at prewarm (the production loop Prewarm::RunPointLadder): for every single failing pass shader, the latches it
 //     leaves equal the ones a session of visible frames would reach (modelled here), and the frame then plans without the failing shader.
 // (C) does not cover the Schedule Status lines: they allocate while F11 > Diagnostics is open only (s33-definitions S33.9).
-// Mutations (-D, each must FAIL): S33_MUTATE_ORDER, S33_MUTATE_REM, S33_MUTATE_SIGMA, S33_MUTATE_ALLOC, S33_MUTATE_LADDER, S33_MUTATE_SITE, S33_MUTATE_LENVALID, S33_MUTATE_ALPHAFMT (Prewarm.h: one alpha copy variant, by the format the top-up read), S33_MUTATE_FOG (R8: the fog list after the froxel pass).
+// Mutations (-D, each must FAIL): S33_MUTATE_ORDER, S33_MUTATE_REM, S33_MUTATE_SIGMA, S33_MUTATE_ALLOC, S33_MUTATE_LADDER, S33_MUTATE_SITE, S33_MUTATE_LENVALID, S33_MUTATE_ALPHAFMT (Prewarm.h: one alpha copy variant, by the format the top-up read), S33_MUTATE_BODYMARK (Prewarm.h: the body-mark PrepareCS only with point lights on), S33_MUTATE_FOG (R8: the fog list after the froxel pass).
 #include "RayTracing/Prewarm.h"
 #include "RayTracing/ScheduleSteps.h"
 
@@ -240,17 +240,19 @@ namespace
 		const bool v2Reachable = !a_in.pointChainFailed && (a_in.pointChoice == PointV2Plan::kModeV2 ||
 																   (a_in.pointChoice == PointV2Plan::kModeRR && a_in.pointNonRR == PointV2Plan::kModeV2));
 		// (S3.3 follow-up) The copies' format can change after the top-up read it (the layers are made later): a frame may use either variant.
+		// Characters on Ray traced: a frame has some or none; PrepareDepthMask makes the marks on a frame with a point trace or a traced character.
+		for (const bool characters : { false, true })
 		for (const bool rgba : { false, true })
 		for (const SunRoute sun : suns)
 			for (const bool lds : { false, true }) {
-				if (lds && (!v2Reachable || a_in.pointRemLdsFailed))
+				if ((lds && (!v2Reachable || a_in.pointRemLdsFailed)) || (characters && !a_in.characters))
 					continue;
 				Prewarm::FrameUse f;
 				f.sunOn = a_in.sunOn;
 				f.sun = sun;
 				f.sigmaThin = a_in.sigmaThinSetting && !a_in.sigmaThinFailed;
 				f.pointLights = pointFrame;
-				f.bodyMark = pointFrame && (a_in.bodyBeam || a_in.bodyLamp);
+				f.bodyMark = pointFrame || characters;
 				f.remainder = pointFrame && !a_in.pointRemFailed;
 				f.remLds = lds;
 				f.water = pointFrame && a_in.pointWaterOn;
@@ -294,8 +296,8 @@ namespace
 			const std::uint64_t r = next();
 			Prewarm::Inputs in;
 			in.rtWanted = true;
-			bool* const bits[] = { &in.sunOn, &in.sigmaFaulted, &in.sigmaThinSetting, &in.sigmaThinFailed, &in.pointLights, &in.pointLightsOn, &in.bodyBeam,
-				&in.bodyLamp, &in.pointRemFailed, &in.pointRemLdsFailed, &in.pointWaterOn, &in.pointChainFailed, &in.pointDecodeFailed, &in.ao, &in.aoTemporal,
+			bool* const bits[] = { &in.sunOn, &in.sigmaFaulted, &in.sigmaThinSetting, &in.sigmaThinFailed, &in.pointLights, &in.pointLightsOn, &in.characters,
+				&in.pointRemFailed, &in.pointRemLdsFailed, &in.pointWaterOn, &in.pointChainFailed, &in.pointDecodeFailed, &in.ao, &in.aoTemporal,
 				&in.aoSpecOcc, &in.tierFullRes, &in.tierTemporalV2, &in.tierSmoothNormals, &in.aoSmoothFaulted, &in.sssLoaded, &in.alphaCopies, &in.alphaRgba };
 			for (std::size_t i = 0; i < std::size(bits); ++i)
 				*bits[i] = (r >> i) & 1u;
@@ -543,11 +545,11 @@ namespace
 	std::string UserPrewarm()
 	{
 		// SettingsUser.json (S32.1): Enabled, SunShadows, PointLights, AO on; Denoiser 2 / SunDenoiserNonRR 2; PointDenoiser 2 / NonRR 2;
-		// PointBodyBeam / PointBodyLamp on; AOQuality 1 (kAOTiers[1]: broad rate 1, Temporal v2, Smooth Normals, half-res filter); AOSpecOcc on;
+		// AOQuality 1 (kAOTiers[1]: broad rate 1, Temporal v2, Smooth Normals, half-res filter); AOSpecOcc on;
 		// AOTemporal and SigmaThinBackFacing fixed on; Penumbra v2's kept switches all on; Screen Space Shadows loaded (Disable at Boot empty);
 		// Cutouts on, Foliage 1, Characters on (alpha copies wanted; their format is the device's: R8 shown); no failure latch (the 12-15 log).
 		Prewarm::Inputs in;
-		in.rtWanted = in.sunOn = in.pointLights = in.pointLightsOn = in.bodyBeam = in.bodyLamp = in.ao = in.aoTemporal = in.aoSpecOcc = true;
+		in.rtWanted = in.sunOn = in.pointLights = in.pointLightsOn = in.characters = in.ao = in.aoTemporal = in.aoSpecOcc = true;
 		in.sigmaThinSetting = true;
 		in.pointWaterOn = true;
 		in.tierTemporalV2 = in.tierSmoothNormals = true;

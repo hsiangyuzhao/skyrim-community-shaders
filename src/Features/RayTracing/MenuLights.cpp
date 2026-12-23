@@ -159,36 +159,6 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("Off: 53ai (every beam uses the slider).");
 		}
 		// (48a) Window Beams: Smooth Edges: (48o) fixed on (no switch).
-		// (53r) Window Light: No Patches on Bodies.
-		ImGui::Checkbox("Window Light: No Patches on Bodies", &settings.PointBodyBeam);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On a character's skin, sunlight through a window fades smoothly into the shadow side, following the body's round shape,");
-			ImGui::Text("  instead of breaking into dark and lit patches where the skin turns away from the window. The character's own body");
-			ImGui::Text("  no longer shades the side turned away; other people and the room still cast shadows on it.");
-			ImGui::Text("Walls, floors and furniture are unchanged. Needs Subsurface Scattering on (it tells which pixels are skin).");
-			ImGui::Text("Off: 53q.");
-		}
-		// (53t) Item 3.
-		ImGui::BeginDisabled(!settings.PointBodyBeam);
-		ImGui::Indent();
-		ImGui::Checkbox("Window Light on Skin: No Ray-less Dark Side", &settings.PointBodyNoBack);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("The side of the skin turned away from the window is no longer darkened by a guess made from the screen's depth (it");
-			ImGui::Text("  left fine vertical stripes, e.g. under the buttocks, even with no ray-traced body). That side is shaded by the lighting");
-			ImGui::Text("  itself (its normal and the skin's soft light); real shadows there come from the rays: other people and the room still");
-			ImGui::Text("  block them, the body's own inside does not.");
-			ImGui::Text("Off: 53s.");
-		}
-		ImGui::Unindent();
-		ImGui::EndDisabled();
-		// (53ax) TracePointLightsCS SlotRaySeg aimLamp (Params.w kParamAimOwnLamp).
-		ImGui::Checkbox("Direct Fills: Body Shadows Follow the Lamp", &settings.PointDirectFillFollowLamp);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Some interiors have a strong fill light aimed at a window spot (e.g. the Dawnguard hall's 'FarmInteriorSunLight01'): its");
-			ImGui::Text("  shadow rays go up to the window while its light is shaded from the lamp in front. A character's own body now shadows");
-			ImGui::Text("  itself toward the lamp (the direction the light is shaded from), so its self-shadows match its lighting; the room and");
-			ImGui::Text("  other people still shadow toward the window. Off: 53ax default (the own body toward the window too).");
-		}
 		ImGui::EndDisabled();
 		if (!interiorOffReason.empty()) {
 			RtErrorLine("Indoors was switched off automatically", interiorOffReason);
@@ -290,83 +260,21 @@ void RayTracing::DrawPointLightPage()
 		ImGui::Unindent();
 		ImGui::EndDisabled();
 		ImGui::EndDisabled();
-		// (53r) Lamp Light: No Patches on Bodies.
-		ImGui::Checkbox("Lamp Light: No Patches on Bodies", &settings.PointBodyLamp);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On a character's skin, candles, torches and fires beside or behind the body light it evenly up to the shadow side:");
-			ImGui::Text("  the same lights are ray traced over the whole body (no hard line where one part switches to the old shadow), and");
-			ImGui::Text("  the body's own shape no longer cuts dark islands into the softly lit side. Other people and the room still cast shadows.");
-			ImGui::Text("Works with Characters on Ray traced or Shadow map. Needs Subsurface Scattering on (it tells which pixels are skin).");
-			ImGui::Text("Off: 53q.");
-		}
-		// (53t) Items 1, 2, 4: inside the two No Patches on Bodies switches (window light and lamp light alike).
-		ImGui::BeginDisabled(!settings.PointBodyBeam && !settings.PointBodyLamp);
-		ImGui::Indent();
-		ImGui::Checkbox("Own Body: Only Outside Hits Shadow", &settings.PointBodySide);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("A ray from a character's skin that meets the same character's body from outside always casts a full shadow, whatever");
-			ImGui::Text("  way the skin faces: the chin's shadow on the neck and the breasts' shadow on the belly under a light from above come back.");
-			ImGui::Text("  A ray that is only leaving the body it started into (the shadow side) is ignored: the lighting shades that side.");
-			ImGui::Text("Off: 53s (the own body's shadow faded by how much the skin faces the light).");
-		}
-		// (53v) Replaces 53t's "Own Body: No Facet Edges at the Terminator".
-		ImGui::Checkbox("Own Body: Smooth-Surface Ray Start", &settings.PointBodySmooth);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("The ray-traced body is made of flat triangles while the skin is shaded smooth. The body's own shadow rays now start on");
-			ImGui::Text("  the smooth skin (worked out from the mesh's own vertex normals), not on the flat triangle: no notches or ragged patches");
-			ImGui::Text("  along the shadow edge, no blocky patches on the backs of the thighs, and the chin, breast and arm shadows stay, right");
-			ImGui::Text("  up to the contact. Needs Characters on Ray traced in Objects in Ray Tracing.");
-			ImGui::Text("Off: 53u with the old 'No Facet Edges at the Terminator' off.");
-		}
-		ImGui::Checkbox("No Shadow Ghost Next to Bodies", &settings.PointBodyOnBody);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("The body rules above only act on the body itself: a wall right behind a character no longer takes them, so the band");
-			ImGui::Text("  that followed her outline on the wall as she walked past (her shadow missing there) is gone.");
-			ImGui::Text("Off: 53u.");
-		}
-		// (53af) D.
-		ImGui::Checkbox("Skin Mark: Checked Against Last Frame", &settings.PointBodyMarkCheck);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Which pixels are skin is carried over from the last frame. Before, when the camera started or stopped moving fast, the");
-			ImGui::Text("  guess of where each pixel came from was off by many pixels for one frame, and hair at the fringe was taken for skin:");
-			ImGui::Text("  the hair shadow on the face jumped for one frame. Now each pixel is checked against last frame's depth first.");
-			ImGui::Text("Off: 53ae.");
-		}
-		ImGui::Checkbox("Hair and Clothing: Same as Skin", &settings.PointBodyCloth);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Hair, clothing and armour get the two rules above and no longer take dark patches from the screen's depth where they");
-			ImGui::Text("  turn away from the light. With Characters on Ray traced the ray-traced body tells which pixels belong to a person;");
-			ImGui::Text("  with Shadow map the switch below does.");
-			ImGui::Text("Off: 53s.");
-		}
-		// (53w) The actor mark in the G-buffer masks.
-		ImGui::BeginDisabled(!settings.PointBodyCloth);
-		ImGui::Indent();
-		ImGui::Checkbox("Works With Characters on Shadow Map", &settings.PointBodyClothMark);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("The screen remembers which pixels belong to a person (hair, clothing, armour), so the rule above also works with");
-			ImGui::Text("  Characters on Shadow map: no dark patches on hair and clothes where they turn away from a candle or window light.");
-			ImGui::Text("  With Characters on Ray traced nothing changes.");
-			ImGui::Text("Off: 53v (with Shadow map hair and clothes keep those patches).");
-		}
-		ImGui::Unindent();
-		ImGui::EndDisabled();
-		ImGui::Unindent();
-		ImGui::EndDisabled();
 		// The sun and the lamps: not greyed out with Point Lights Off.
 		ImGui::EndDisabled();
 		ImGui::SliderFloat("Hair Shadow Density", &settings.VisHairDensity, 0.0f, 1.0f, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("How much light one layer of ray-traced hair stops where it is fully strands, for the sun and the lamps: a character's own hair");
 			ImGui::Text("  as well as other people's. 1: every strand stops all of it. 0.5: a single layer lets half through, two layers a");
-			ImGui::Text("  quarter, three an eighth. 0: see-through hair cards cast no shadow. Needs Hair on Ray traced in Objects in Ray Tracing.");
+			ImGui::Text("  quarter, three an eighth. 0: hair cards cast no shadow, where cut-outs are tested. Needs Hair on Ray traced in Objects in Ray Tracing.");
 		}
 		// (53ax) Visibility.hlsli VisClothBlocks: coverage x strength.
 		ImGui::SliderFloat("Own Clothing Cut-outs: Shadow Strength", &settings.VisClothStrength, 0.0f, 1.0f, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("How dark the shadow of see-through clothing (fishnet, lace, a sheer bodysuit) is on the skin under it: 1 = as dark as");
 			ImGui::Text("  the share of the area that is thread, 0.5 = half of that, 0 = no shadow from it. Point lights, the sun and RT AO.");
-			ImGui::Text("The sun with the SIGMA denoiser lets each ray through or stops it by chance instead, as often as that share says.");
+			ImGui::Text("It dims every ray that crosses such cloth; the sun with the SIGMA denoiser stops rays by chance, as often as that share says.");
+			ImGui::Text("With New Rules: Clothing (R4) on it also sets other people's see-through clothing (point lights, and the sun without SIGMA).");
 		}
 		ImGui::SliderFloat("Skin: Shallow Relief Tolerance", &settings.SkinReliefTolerance, 0.0f, Settings::kSkinReliefMax, "%.2f units", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -429,8 +337,9 @@ void RayTracing::DrawPointLightPage()
 						num(zs.azHairBudgetRaysPerFrame).c_str(), num(zs.azPointBudgetPerFrame).c_str(), num(zs.azUnreadablePerFrame).c_str());
 					if (auto _tt = Util::HoverTooltipWrapper()) {
 						ImGui::Text("Layer limit: shadow rays that crossed more see-through layers than are tested in full; past it a character's");
-						ImGui::Text("  cut-outs block by their average coverage. Unreadable alpha: hits on a");
-						ImGui::Text("  cut-out whose texture could not be read there (a character's blocks part of the light, any other all of it).");
+						ImGui::Text("  cut-outs block by their average coverage. Unreadable alpha: hits on a cut-out whose texture could not be read there:");
+						ImGui::Text("  hair blocks half its Hair Shadow Density, a character's other cut-outs their Shadow Strength (all in the hair pass),");
+						ImGui::Text("  anything else all of the light.");
 						ImGui::Text("  Both counted on the hair pass and the point lights (the sun is not counted).");
 					}
 				}
@@ -725,7 +634,7 @@ void RayTracing::DrawPointLightPage()
 					ImGui::Text("  Fade Without Flashes: %u lights keep a shadow that fades out (their group under the light limit, or left out)", pointThisFrame ? ps.fadeOutHeld : 0u);
 				if (settings.PointSteadyShadows && settings.PointShadowFade && settings.PointFadeNoFlash && settings.PointJoinFade)  // (53u)
 					ImGui::Text("  Lights Joining a Group Fade In: %u lights fading their shadow in toward their new group's", pointThisFrame ? ps.joinFading : 0u);
-				if ((settings.PointBodyBeam || settings.PointBodyLamp) && settings.PointBodySmooth) {  // (53v)
+				{  // (53v)
 					const auto& sk = backend.GetSkinStats();
 					const auto& ns = backend.GetNormalsStats();  // (S1.2 review) the normals unit's counters
 					ImGui::Text("  Character surface records: %u characters with vertex normals (%u without), %.2f M triangles; normals %.1f MB, triangle records %.1f MB",

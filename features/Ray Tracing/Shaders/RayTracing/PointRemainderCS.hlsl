@@ -48,7 +48,7 @@ static const uint kRemRaw = 4u;
 // same-group taps while the camera moves: the 1-sample noise went straight into the history). The temporal clamp takes NRD SIGMA's band
 // (SIGMA_TS_SIGMA_SCALE 3) instead of 1.5: with the wider spatial support the means it is built from are steady enough.
 static const uint kRemStable = 8u;
-// (U1-3) DepthMask's two low bits are this frame's marks (RayTracing::ActorMarks): the no-answer donor search's same-surface test reads them.
+// (U1-3) (F2-D) The entry's surface identity (t28, NoAnswerFill.hlsli NaSurfId) is this frame's: the no-answer donor search's same-surface test reads it.
 // A pixel WITHOUT AN ANSWER (PointNoAnswer.hlsli PLRemNoAnswer: no sample, PLRem.z 1) takes, in pass 1, the raw sample of the nearest
 // same-surface pixel with a sample (PLNaDonor kPLNaRemainder) as its own -- in its own computation only: neighbours read Raw, where it has
 // no sample -- and reads no history; pass 2 writes it without history (the far distance bytes: next frame's distance gate fails) and keeps it

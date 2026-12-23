@@ -166,8 +166,7 @@ Prewarm::Inputs RayTracing::PrewarmInputsNow() const
 	in.sigmaThinFailed = sigmaThinFailed;
 	in.pointLights = settings.PointLights;
 	in.pointLightsOn = PointLightsOn();
-	in.bodyBeam = settings.PointBodyBeam;
-	in.bodyLamp = settings.PointBodyLamp;
+	in.characters = settings.Characters;
 	in.pointRemFailed = pointRemFailed;
 	in.pointRemLdsFailed = pointV2RemSharedFailed;
 	in.pointWaterOn = pointWaterOn;

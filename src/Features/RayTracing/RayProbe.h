@@ -41,7 +41,7 @@ namespace RayProbe
 		kPartClasses
 	};
 	inline constexpr const char* kPartClassNames[kPartClasses] = { "none", "body skin", "head / face", "hair", "eyes", "brows / lashes / facial hair", "hands",
-		"clothing / armour", "physics part", "other actor", "static world", "tree / foliage", "no ray (blocked by a rule)", "unknown (not in the table)", "coverage transmittance (no single hit)", "shading offset (no ray)" };
+		"clothing / armour", "physics part", "other actor", "static world", "tree / foliage", "no ray (blocked by a rule)", "unknown (not in the table)", "coverage transmittance (no single hit)" };
 	[[nodiscard]] inline const char* PartClassName(std::uint32_t a_class) { return a_class < kPartClasses ? kPartClassNames[a_class] : "?"; }
 
 	// --- Why a candidate did not block (DebugTools.hlsli kRule*). 1, 4, 5, 7, 8 and 10 - 13 stay unused (older records carry them).

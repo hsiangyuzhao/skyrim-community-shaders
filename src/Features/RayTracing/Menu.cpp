@@ -10,7 +10,6 @@
 #include "Features/RayTracing/Wind.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"  // (49b) Particles Use RT Shadows needs its volumetric fog grid
-#include "Features/SubsurfaceScattering.h"  // (A2) the skin-mark switch's status
 #include "Features/GrassOptimizations.h"  // (49c) the loading-screen thread's grass uploads, the grass staging probe
 #include "Features/LightLimitFix.h"  // (48g) the hit shading reads its light list
 #include "Features/InteriorSun.h"    // (53h) Interior Sun cells: the reflection hits' sun ray
@@ -920,8 +919,8 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  ray-traced), magenta = a character pixel with nothing ray-traced there at all. Hair is drawn after this view and covers");
 			ImGui::Text("  it: hair pixels show what lies under the hair. The per-shape list is under Details > Characters.");
 			// (53v)
-			ImGui::Text("Point Lights: Character Smooth Normal (needs a No Patches on Bodies switch on, Characters on Ray traced, and a lamp or window");
-			ImGui::Text("  light reaching the body): on a character, 16-pixel columns alternate between the body's own smooth normal from its");
+			ImGui::Text("Point Lights: Character Smooth Normal (needs Characters on Ray traced and a lamp or window light");
+			ImGui::Text("  reaching the body): on a character, 16-pixel columns alternate between the body's own smooth normal from its");
 			ImGui::Text("  vertex normals (its shadow rays start out along it) and the normal guessed from the screen's depth. Colour = direction");
 			ImGui::Text("  (red = +x, green = +y, blue = up). Right: neighbouring columns of the same body area show nearly the same colour and the");
 			ImGui::Text("  smooth columns change gently, without facets. Magenta = a character without one there (a flat spot, hair, lace). Shadows are not shown.");
@@ -1128,32 +1127,6 @@ void RayTracing::DrawDiagnostics()
 					st.densityUnknown ? std::format(" {} cut-outs without a texel density (128 u per texture).", st.densityUnknown).c_str() : "",
 					" The ray-traced AO, fog and reflections keep the old rules; blend-only hair and garments are not traced yet.");
 		}
-		// (U3-1) Geometric visibility does not read the normal map: these two switches have no reader and are shown greyed with a note (their saved
-		// values are kept until they are removed).
-		ImGui::BeginDisabled();
-		ImGui::Checkbox("New Rules: Ray Start: Skin Facing From the Normal Map", &settings.NewRuleSkinNormalMap);  // (54p item 5)
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On: on character skin, which way the skin faces a light is taken from its normal map (the detailed face you see), not");
-			ImGui::Text("  from the low-poly mesh the rays hit. The skin is dark without a ray only where both say it faces away; where they");
-			ImGui::Text("  disagree the ray decides. The mesh's own skin no longer shadows itself within a short distance set by how far the");
-			ImGui::Text("  two disagree (none where they agree, at most 1 unit); hair, brows, helmets and other parts always cast. The Soft");
-			ImGui::Text("  Terminator is not applied to such skin. Sun and lamps. Off: the 54o rules.");
-			ImGui::Text("  Also (always with it): where the ray starts under the low-poly skin and only leaves the head further on, with no skin");
-			ImGui::Text("  surface met before, the head no longer shadows that skin (the dark patches on side-lit cheeks and lips).");
-		}
-		{
-			ImGui::Indent();
-			ImGui::Checkbox("New Rules: Ray Start: Skin Facing: Fade Near Own Bumps", &settings.NewRuleSkinNearFade);  // (V1 F2)
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("On (with Skin Facing From the Normal Map): a bump of the low-poly skin a little way off (under 3 units) on the same stretch");
-				ImGui::Text("  of skin no longer shadows it outright: the more the normal map and the mesh disagree there, and the lower the light");
-				ImGui::Text("  stands over the normal-mapped skin, the more light it lets through (none past 3 units; folds turned back toward the");
-				ImGui::Text("  skin, and other parts -- hair, brows, clothes -- always cast). Sun (not with SIGMA) and lamps. Off: such bumps shadow fully.");
-			}
-			ImGui::Unindent();
-		}
-		ImGui::EndDisabled();
-		ImGui::TextDisabled("  (no effect: shadows do not read the normal map; the setting is kept)");
 		// (fix54m F2) Own Reversed Sheet; (A2) the sun's transmittance through hair and sheer cloth.
 		ImGui::TextDisabled("Double-sided cloths (their hidden copy does not shadow them): %s", backend.WorldSheetStatus().c_str());
 		if (const char* why = SunTransmitWhyNot())

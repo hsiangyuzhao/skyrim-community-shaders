@@ -3,12 +3,12 @@
 //   |value| = the depth the engine's sun shadow mask was computed from (after the depth prepass)
 //   sign    = negative where the engine's sun shadow mask (red channel) is already 0, so the
 //             tracer can skip those pixels. Readers take abs() for the depth.
-// (53r) RT_BODY_MARK (a character is traced, or a body switch asks for it; no trace reads the marks): the lowest mantissa bit = character skin (set) or not (cleared), a change of at most one
-// ulp of the depth. Skin = last frame's G-buffer masks (Lighting's SSS + SKIN output: x the skin's alpha, y the human mark), still
-// in their target at this point (the G-buffer clears it later), reprojected to this frame: with the camera (a static or slow body) and
-// with last frame's motion vectors at constant velocity (a walking character; uvPrev = uv + Motion[uvPrev], two steps, as CombineCS),
-// dilated over a 5 x 5 footprint (3 x 3 taps, 2-pixel stride) where a tap shows this surface (its distance within 2 % + 4 units: the mark
-// never spreads across a silhouette onto the background).
+// (53r) RT_BODY_MARK (a frame with a traced character or a point-light trace; no trace reads the marks): the two lowest mantissa bits = 1 character
+// skin, 2 the actor mark (another pixel of a character), 0 neither: a change of at most 3 ulps of the depth. Both from last frame's G-buffer masks
+// (Lighting's Masks.xy, see MarkAt), still in their target at this point (the G-buffer clears it later), reprojected to this frame: with the camera
+// (a static or slow body) and with last frame's motion vectors at constant velocity (a walking character; uvPrev = uv + Motion[uvPrev], two steps,
+// as CombineCS), dilated over a 5 x 5 footprint (3 x 3 taps, 2-pixel stride) where a tap shows this surface (its distance within 2 % + 4 units:
+// the mark never spreads across a silhouette onto the background).
 
 #include "RayTracing/Common.hlsli"
 #if defined(HR_ONE_RULE)
@@ -28,15 +28,14 @@ Texture2D<float> PrevDepth : register(t4);    // (53v) a copy of last frame's De
 cbuffer BodyMarkCB : register(b1)
 {
 	row_major float4x4 BodyPrevViewProj;  // last frame's unjittered view-projection, taking positions relative to this frame's camera
-	float4 BodyParams;                    // x 1 = BodyPrevViewProj valid ((53af) 2 = valid + D. the mark checked against last frame), (53v) y 1 = the tight mark (No Shadow Ghost Next to Bodies), z 1 = PrevDepth
-	                                      // holds last frame's DepthMask, (53w) w 1 = the actor mark (see MarkAt)
+	float4 BodyParams;                    // x 1 = BodyPrevViewProj valid, y 1 = the tight mark (see BodyAt), z 1 = PrevDepth holds last frame's DepthMask (x is 1 then), w unused
 };
 
 static const float kSkinThreshold = 0.004;  // about 1 / 255: any skin output
 
-// (53w) BodyParams.w 1, "Hair and Clothing: Works With Characters on Shadow Map": Lighting also marks a character's non-skin pixels (hair,
-// clothing, armour: its IsActorGeometry draws) with Masks.y = 0.5 (skin writes 1 or 0 there, with x = its alpha). Then skin = x above the
-// threshold or y > kSkinMarkMin, the actor mark = any other y > kActorMarkMin. Returns 1 skin, 2 actor (not skin), 0 none; w 0: 53v's test.
+// (53w) Lighting marks a character's non-skin pixels (hair, clothing, armour: its IsActorGeometry draws) with Masks.y = 0.5 (skin writes 1 or 0
+// there, with x = its alpha). Skin = x above the threshold or y > kSkinMarkMin, the actor mark = any other y > kActorMarkMin. Returns 1 skin,
+// 2 actor (not skin), 0 none.
 static const float kSkinMarkMin = 0.75;
 static const float kActorMarkMin = 0.25;
 
@@ -45,14 +44,12 @@ uint MarkAt(float2 uv)
 	if (any(uv < 0.0) || any(uv >= 1.0))
 		return 0u;
 	const float2 m = PrevMasks[int2(uv * float2(Size.xy))].xy;
-	if (BodyParams.w > 0.0)
-		return (m.x > kSkinThreshold || m.y > kSkinMarkMin) ? 1u : (m.y > kActorMarkMin ? 2u : 0u);
-	return (m.x > kSkinThreshold || m.y > kSkinThreshold) ? 1u : 0u;
+	return (m.x > kSkinThreshold || m.y > kSkinMarkMin) ? 1u : (m.y > kActorMarkMin ? 2u : 0u);
 }
 
-// (53v) The tight mark: a static surface's skin sample counts only where last frame showed this surface there, not a nearer one (the body that
-// stood in front of the wall last frame: its skin reprojected onto the wall it uncovered). a_w: the view depth the sample's surface had last
-// frame (its camera reprojection); last frame's view depth at uv from PrevDepth through rows 2 / 3 of BodyPrevViewProj (z = A + B / w).
+// (53v) A mark sample counts only where last frame showed this surface there, not a nearer one (the body that stood in front of the wall last
+// frame: its skin reprojected onto the wall it uncovered). a_w: the view depth the sample's surface had last frame (its camera reprojection);
+// last frame's view depth at uv from PrevDepth through rows 2 / 3 of BodyPrevViewProj (z = A + B / w).
 bool SameSurfaceLastFrame(float2 uv, float a_w)
 {
 	if (any(uv < 0.0) || any(uv >= 1.0))
@@ -71,9 +68,8 @@ bool SameSurfaceLastFrame(float2 uv, float a_w)
 #endif
 }
 
-// (53af) D. "Skin Mark: Checked Against Last Frame" (BodyParams.x 2): the camera reprojection of a tap is consistent when last frame showed a
-// surface at the same view depth there (within the tolerance of SameSurfaceLastFrame, both sides): the tap's surface stood still in the world
-// and last frame's mark at that spot is its own -- history acceptance by depth agreement (TAA / NRD disocclusion test), not by the motion
+// (53af) The camera reprojection of a tap is consistent when last frame showed a surface at the same view depth there (within the tolerance of
+// SameSurfaceLastFrame, both sides): the tap's surface stood still in the world and last frame's mark at that spot is its own -- history acceptance by depth agreement (TAA / NRD disocclusion test), not by the motion
 // guess. False off screen, on sky, or without a usable depth.
 bool SameDepthLastFrame(float2 uv, float a_w)
 {
@@ -93,7 +89,7 @@ bool SameDepthLastFrame(float2 uv, float a_w)
 #endif
 }
 
-// (53w) 1 = skin, 2 = the actor mark only (BodyParams.w), 0 = none (was a bool: skin).
+// 1 = skin, 2 = the actor mark only, 0 = none.
 uint BodyAt(int2 p, float depth)
 {
 	const float2 size = float2(Size.xy);
@@ -115,26 +111,16 @@ uint BodyAt(int2 p, float depth)
 	}
 	const float2 motionOffset = m - uv;
 	const bool camera = BodyParams.x > 0.0;
-	const bool check = BodyParams.x > 1.5 && BodyParams.z > 0.0;  // (53af) D.: Skin Mark: Checked Against Last Frame (needs PrevDepth)
-	// (53v) The tight mark: taps on the pixel's own tangent plane only (its 1-pixel depth normal; a body 2 units in front of a wall is not the
-	// wall), and on a static pixel (its motion = the camera's) every skin sample checked against last frame's depth.
+	const bool check = BodyParams.z > 0.0;  // (53af) every tap checked against last frame's depth
+	// (53v) The tight mark: taps on the pixel's own tangent plane only (its 1-pixel depth normal; a body 2 units in front of a wall is not the wall).
 	const bool tight = BodyParams.y > 0.0;
 	float3 n = 0.0;
-	bool still = false;
 	[branch] if (tight)
 	{
 		const int2 pl = int2(max(p.x - 1, 0), p.y), pr = int2(min(p.x + 1, maxP.x), p.y);
 		const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
 		const float dl = Depth[pl], dr = Depth[pr], du = Depth[pu], dd = Depth[pd];
 		n = RtDepthNormal(P, depth, dl, dr, du, dd, RTPosition(pl, dl), RTPosition(pr, dr), RTPosition(pu, du), RTPosition(pd, dd), float3(0.0, 0.0, 0.0), kRtNormalZero);  // (A2) Common/SurfaceNormal.hlsli
-		[branch] if (camera && BodyParams.z > 0.0)
-		{
-			const float4 clip = mul(BodyPrevViewProj, float4(P, 1.0));
-			if (clip.w > 1e-4) {
-				const float2 uvCam = float2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
-				still = all(abs((uvCam - (uv + motionOffset)) * size) < 0.5);
-			}
-		}
 	}
 	uint found = 0u;  // (53w) an actor-mark tap; a skin tap still wins (returns at once)
 	[loop] for (uint k = 0u; k < 9u; ++k)
@@ -168,10 +154,10 @@ uint BodyAt(int2 p, float depth)
 			}
 		}
 		const float2 uvq = (float2(q) + 0.5) / size;
-		// (53af) D.: every tap checked against last frame's depth, whether or not the pixel is still. The camera reprojection first: when last
-		// frame showed this tap's surface there (same depth), its mark is the answer and the motion guess (constant velocity: wrong by many pixels
+		// (53af) Every tap checked against last frame's depth. The camera reprojection first: when last frame showed this tap's surface there (same
+		// depth), its mark is the answer and the motion guess (constant velocity: wrong by many pixels
 		// on the frame the camera starts or stops) is not asked -- it stamped last frame's skin onto hair-fringe pixels for one frame on a fast
-		// dolly. Otherwise (a surface that moved on its own, uncovered or hidden) both candidates as before, each with the same-surface test.
+		// dolly. Otherwise (a surface that moved on its own, uncovered or hidden) both candidates, each with the same-surface test.
 		[branch] if (check)
 		{
 			[branch] if (SameDepthLastFrame(uvCamQ, wq))
@@ -197,18 +183,15 @@ uint BodyAt(int2 p, float depth)
 			}
 			continue;
 		}
+		// No depth of last frame: both candidates unchecked.
 		const uint markM = MarkAt(uvq + motionOffset);
-		if (markM != 0u && (!still || SameSurfaceLastFrame(uvq + motionOffset, wq))) {
-			if (markM == 1u)
-				return 1u;
-			found = 2u;
-		}
+		if (markM == 1u)
+			return 1u;
 		const uint markC = wq > 0.0 ? MarkAt(uvCamQ) : 0u;
-		if (markC != 0u && (!still || SameSurfaceLastFrame(uvCamQ, wq))) {
-			if (markC == 1u)
-				return 1u;
+		if (markC == 1u)
+			return 1u;
+		if (markM == 2u || markC == 2u)
 			found = 2u;
-		}
 	}
 	return found;
 }
@@ -219,8 +202,7 @@ uint BodyAt(int2 p, float depth)
 		return;
 	const float depth = Depth[dtid.xy];
 #if defined(RT_BODY_MARK)
-	// (53w) With the actor mark (BodyParams.w) bit 1 is a mark too: character but not skin (at most 3 ulps of the depth).
-	uint bits = asuint(Mask[dtid.xy].x <= (0.5 / 255.0) ? -depth : depth) & (BodyParams.w > 0.0 ? ~3u : ~1u);
+	uint bits = asuint(Mask[dtid.xy].x <= (0.5 / 255.0) ? -depth : depth) & ~3u;  // bit 0 skin, bit 1 the actor mark
 	[branch] if (!RTIsSky(depth))
 	{
 		const uint body = BodyAt(int2(dtid.xy), depth);

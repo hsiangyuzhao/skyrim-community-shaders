@@ -387,7 +387,7 @@ namespace LightingExtensions
 				state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::IsActorGeometry) |
 				                                                static_cast<uint32_t>(State::ExtraShaderDescriptors::IsActorRigid);
 
-			// (53w) Ray Tracing's actor mark in the G-buffer masks (Hair and Clothing: Works With Characters on Shadow Map).
+			// (53w) Ray Tracing's actor mark in the G-buffer masks (RayTracing::ActorMasksMark).
 			if ((state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsActorGeometry)) && globals::features::rayTracing.ActorMasksMark())
 				state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::ActorMasksMark);
 

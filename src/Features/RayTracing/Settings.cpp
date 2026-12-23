@@ -459,16 +459,8 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointWindowFillStrong = read("PointWindowFillStrong", defaults.PointWindowFillStrong);  // (53s)
 		settings.PointOwnRtOnly = read("PointOwnRtOnly", defaults.PointOwnRtOnly);
 		// (53r)
-		settings.PointBodyBeam = read("PointBodyBeam", defaults.PointBodyBeam);
-		settings.PointBodyLamp = read("PointBodyLamp", defaults.PointBodyLamp);
 		settings.PointBeamOpening = read("PointBeamOpening", defaults.PointBeamOpening);  // (53am)
 		// (53t)
-		settings.PointBodySide = read("PointBodySide", defaults.PointBodySide);
-		settings.PointBodySmooth = read("PointBodySmooth", defaults.PointBodySmooth);  // (53v) the 53t key PointBodyTerminator is ignored
-		settings.PointBodyOnBody = read("PointBodyOnBody", defaults.PointBodyOnBody);
-		settings.PointBodyNoBack = read("PointBodyNoBack", defaults.PointBodyNoBack);
-		settings.PointDirectFillFollowLamp = read("PointDirectFillFollowLamp", defaults.PointDirectFillFollowLamp);  // (53ax) (53ay) new key, default on
-		settings.PointBodyCloth = read("PointBodyCloth", defaults.PointBodyCloth);
 		// (53w)
 		settings.PointOwnRtNearby = read("PointOwnRtNearby", defaults.PointOwnRtNearby);
 		settings.HairOwnRays = read("HairOwnRays", defaults.HairOwnRays);  // (53aj)
@@ -483,16 +475,12 @@ void RayTracing::LoadSettings(json& o_json)
 			owners.ForwardSunOwner = read("A1ForwardSunOwner", ownerDefaults.ForwardSunOwner);
 			owners.ContactOnlyFollowsSkip = read("A1ContactOnlyFollowsSkip", ownerDefaults.ContactOnlyFollowsSkip);
 		}
-		settings.PointBodyClothMark = read("PointBodyClothMark", defaults.PointBodyClothMark);
-		settings.PointBodyMarkCheck = read("PointBodyMarkCheck", defaults.PointBodyMarkCheck);
 		settings.VisHairDensity = std::clamp(read("VisHairDensity", defaults.VisHairDensity), 0.0f, 1.0f);
 		settings.VisClothStrength = std::clamp(read("VisClothStrength", defaults.VisClothStrength), 0.0f, 1.0f);  // (53ax)
 		settings.CrashDiagnostics = read("CrashDiagnostics", defaults.CrashDiagnostics);  // (53af) E.
 		settings.NewRuleSmoothWorld = read("NewRuleSmoothWorld", defaults.NewRuleSmoothWorld);  // (fix54m F4)
 		settings.SkinReliefTolerance = std::clamp(read("SkinReliefTolerance", defaults.SkinReliefTolerance), 0.0f, Settings::kSkinReliefMax);  // (contract T)
 		settings.DebugSoftTerminator = read("DebugSoftTerminator", defaults.DebugSoftTerminator);  // (contract S) the former key is not read
-		settings.NewRuleSkinNormalMap = read("NewRuleSkinNormalMap", defaults.NewRuleSkinNormalMap);  // (54p item 5)
-		settings.NewRuleSkinNearFade = read("NewRuleSkinNearFade", defaults.NewRuleSkinNearFade);  // (V1 F2)
 		settings.NewRuleHair = read("NewRuleHair", defaults.NewRuleHair);  // (R3 / R4)
 		settings.NewRuleClothing = read("NewRuleClothing", defaults.NewRuleClothing);
 		settings.NewRuleLightSelection = read("NewRuleLightSelection", defaults.NewRuleLightSelection);  // (R6 - R8)
@@ -767,15 +755,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointWindowFillAfter"] = settings.PointWindowFillAfter;    // (53s)
 	o_json["PointWindowFillStrong"] = settings.PointWindowFillStrong;  // (53s)
 	o_json["PointOwnRtOnly"] = settings.PointOwnRtOnly;
-	o_json["PointBodyBeam"] = settings.PointBodyBeam;  // (53r)
-	o_json["PointBodyLamp"] = settings.PointBodyLamp;
 	o_json["PointBeamOpening"] = settings.PointBeamOpening;  // (53am)
-	o_json["PointBodySide"] = settings.PointBodySide;  // (53t)
-	o_json["PointBodySmooth"] = settings.PointBodySmooth;  // (53v)
-	o_json["PointBodyOnBody"] = settings.PointBodyOnBody;
-	o_json["PointBodyNoBack"] = settings.PointBodyNoBack;
-	o_json["PointDirectFillFollowLamp"] = settings.PointDirectFillFollowLamp;  // (53ax) (53ay)
-	o_json["PointBodyCloth"] = settings.PointBodyCloth;
 	o_json["PointOwnRtNearby"] = settings.PointOwnRtNearby;  // (53w)
 	o_json["HairOwnRays"] = settings.HairOwnRays;  // (53aj)
 	o_json["KeepCharactersInSunMap"] = settings.KeepCharactersInSunMap;
@@ -784,8 +764,6 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["A1MicroShadows"] = OcclusionOwners::settings.MicroShadows;
 	o_json["A1ForwardSunOwner"] = OcclusionOwners::settings.ForwardSunOwner;
 	o_json["A1ContactOnlyFollowsSkip"] = OcclusionOwners::settings.ContactOnlyFollowsSkip;
-	o_json["PointBodyClothMark"] = settings.PointBodyClothMark;
-	o_json["PointBodyMarkCheck"] = settings.PointBodyMarkCheck;
 	o_json["VisHairDensity"] = settings.VisHairDensity;
 	o_json["VisClothStrength"] = settings.VisClothStrength;  // (53ax)
 	o_json["CrashDiagnostics"] = settings.CrashDiagnostics;  // (53af) E.
@@ -793,8 +771,6 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["NewRuleSmoothWorld"] = settings.NewRuleSmoothWorld;  // (fix54m F4)
 	o_json["SkinReliefTolerance"] = settings.SkinReliefTolerance;  // (contract T)
 	o_json["DebugSoftTerminator"] = settings.DebugSoftTerminator;  // (contract S)
-	o_json["NewRuleSkinNormalMap"] = settings.NewRuleSkinNormalMap;  // (54p item 5)
-	o_json["NewRuleSkinNearFade"] = settings.NewRuleSkinNearFade;  // (V1 F2)
 	o_json["NewRuleHair"] = settings.NewRuleHair;  // (R3 / R4)
 	o_json["NewRuleClothing"] = settings.NewRuleClothing;
 	o_json["NewRuleLightSelection"] = settings.NewRuleLightSelection;  // (R6 - R8)

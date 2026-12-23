@@ -67,7 +67,7 @@ static const uint kRuleAlpha = 3u;        // the cut-out test let it through (fa
 static const uint kRuleCarrier = 6u;      // the light's carrier (Visibility.hlsli VisCarrierSkip)
 static const uint kRuleNotOwn = 9u;       // a candidate this query ignores by design (another actor / a cut-out in the own-body-only query)
 
-// --- Candidate verdicts.
+// --- Candidate verdicts (2 stays unused: older records carry it).
 static const uint kVerdictRejected = 0u;
 static const uint kVerdictCommitted = 1u;  // accepted: the ray is blocked here
 static const uint kVerdictListed = 3u;     // the along-ray listing only (not part of the verdict)
@@ -152,7 +152,7 @@ static uint g_dbgRelRule = 0u;
 static uint g_dbgRelClass = 0u;
 static float g_dbgRelT = 1e30;
 static uint g_dbgTransMask = 0u;  // (54e) kDbgTrans* of the armed sample
-// (54e) S0.4: is the committed blocker / the nearest released candidate / the noted hit a cut-out (a candidate with an alpha record,
+// (54e) S0.4: is the committed blocker / the nearest released candidate a cut-out (a candidate with an alpha record,
 // instance ID != 0: alpha-tested or blended)? x bit 18 / y bit 28 of the pixel record. g_dbgCandCut: the candidate DbgRelease is called for.
 static bool g_dbgHitCut = false;
 static bool g_dbgRelCut = false;

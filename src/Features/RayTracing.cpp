@@ -220,22 +220,15 @@ namespace
 	// (48k) Point Lights: Noise Fix. TracePointLightsCS: Decorrelated Sampling (every slot's disc sample from the beam pattern). PointDenoiseCS (PL_FIX variant):
 	// Decorrelated Sampling (taps rotated by a hash), Stable Penumbra (the beam path for every point slot), Close Blockers: Minimum Blur.
 	constexpr std::uint32_t kPointFlagNoiseDecorrelate = 262144u;
-	// (49m) TracePointLightsCS: Soft Hand-Off for Weak Lights
-	// ((50b) 4194304u was Smooth Shadow Edges (extra rays), deleted with its trace loop; (53r) reused below).
+	// (49m) TracePointLightsCS: Soft Hand-Off for Weak Lights. Bits 4194304u and 134217728u stay unused (older recordings carry them).
 	constexpr std::uint32_t kPointFlagSoftCut = 8388608u;
 	constexpr std::uint32_t kPointFlagBeamNoSoftCut = 67108864u;  // (50k) TracePointLightsCS: Window Beams: No Soft Hand-Off
-	// ((50n) 134217728u was (50l) Weak-Light Cut: Hysteresis at the Floor, deleted; (53r) reused below.)
-	// (53r) TracePointLightsCS: Window Light / Lamp Light: No Patches on Bodies (body pixels: TracePointLightsCS bodyPixel).
-	constexpr std::uint32_t kPointFlagBodyBeam = 4194304u, kPointFlagBodyLamp = 134217728u;
-	// (53t) The point trace's second flag word, sent as Params.x = sources to scan + 256 x these. TracePointLightsCS reads kPointBody2Cloth and
-	// kPointBody2DebugNormal; no trace reads the other bits. Bits 7 - 15 stay unused (older recordings carry them).
-	constexpr std::uint32_t kPointBody2Side = 1u, kPointBody2Smooth = 2u, kPointBody2NoBack = 4u, kPointBody2Cloth = 8u, kPointBody2OnBody = 16u;  // (53v) Smooth (was 53t Terminator), OnBody
+	// (53t) The point trace's second flag word, sent as Params.x = sources to scan + 256 x this. Its other bits stay unused (older recordings carry
+	// bits 0 - 4 and 6 - 15).
 	constexpr std::uint32_t kPointBody2DebugNormal = 32u;  // (53v) Debug View "Point Lights: Character Smooth Normal"
-	constexpr std::uint32_t kPointBody2ClothMark = 64u;    // (53w) Hair and Clothing: Works With Characters on Shadow Map (DepthMask bit 1)
 	// TracePointLightsCS Params.w above K (bits 0 - 2), all exact in a float: Hair Shadow Density x 255 in bits 5 - 12, Own Clothing Cut-outs: Shadow
-	// Strength x 255 in bits 15 - 22. Bits 3, 4, 13 and 14 stay unused (older recordings carry them).
+	// Strength x 255 in bits 15 - 22. Bits 3, 4, 13, 14 and 23 stay unused (older recordings carry them).
 	constexpr std::uint32_t kPointParamHairDensityShift = 5u, kPointParamClothStrengthShift = 15u;
-	constexpr std::uint32_t kPointParamAimOwnLamp = 8388608u;  // (53ax) bit 23: Direct Fills: Own-Body Shadow Toward the Lamp
 	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
 	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
 	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
@@ -4280,7 +4273,7 @@ void RayTracing::RunFrame()
 	PrepareHair(input, traceRect);  // (53aj) Hair: Own Shadow Rays (after the point lights: their slots are what the hair traces)
 	if (!skinDraws.empty()) {
 		input.characterNormals = true;  // (S1.2, D4) the receiver's surface records: the sun's part, ORed onto the point pass's
-		bodyMarkThisFrame = true;       // DepthMask's skin mark for the sun too: its form is then bodyMarkTight's, also on a frame without point lights (PrepareDepthMask)
+		bodyMarkThisFrame = true;       // the marks of DepthMask take bodyMarkTight's form on a sun frame too, also without point lights (PrepareDepthMask)
 	}
 	// (47q) The point pass reuses the sun's surface probe (both mark the traced-caster surfaces; same depth, rect and probe ray): the sun
 	// writes the probe as the point pass makes it where it probed, the point pass (its cut-out variant) takes it there, traces it elsewhere.
@@ -6091,8 +6084,8 @@ void RayTracing::FinishDepthMaskFrame(std::uint32_t a_width, std::uint32_t a_hei
 
 bool RayTracing::CopyBodyPrevDepth(ID3D11DeviceContext* a_context, std::uint32_t a_width, std::uint32_t a_height)
 {
-	// (53v) No Shadow Ghost Next to Bodies: DepthMask still holds last frame's depth when PrepareCS wrote it last frame at this size; copied
-	// (read / read with the D3D12 traces) so the tight mark can read it while it overwrites DepthMask. False: no previous depth this frame.
+	// (53v) DepthMask still holds last frame's depth when PrepareCS wrote it last frame at this size; copied (read / read with the D3D12 traces) so
+	// the body mark can check its samples against it while it overwrites DepthMask. False: no previous depth this frame.
 	auto* depthMask = backend.DepthMaskTexture();
 	auto* device = globals::d3d::device;
 	if (!depthMask || !device || !a_context || depthMaskFrame == UINT64_MAX || depthMaskFrame + 1 != globals::state->frameCount || depthMaskWidth != a_width ||
@@ -6119,7 +6112,7 @@ bool RayTracing::CopyBodyPrevDepth(ID3D11DeviceContext* a_context, std::uint32_t
 		if (FAILED(device->CreateTexture2D(&copyDesc, nullptr, texture.put())) || FAILED(device->CreateShaderResourceView(texture.get(), &srvDesc, srv.put()))) {
 			static bool warned = false;
 			if (!std::exchange(warned, true))
-				logger::warn("[RayTracing] No Shadow Ghost Next to Bodies: could not create the previous-depth copy ({}x{}); the mark runs without it", desc.Width, desc.Height);
+				logger::warn("[RayTracing] Character marks: could not create the previous-depth copy ({}x{}); the marks run without it", desc.Width, desc.Height);
 			return false;
 		}
 		Util::SetResourceName(texture.get(), "RayTracing Body PrevDepth");
@@ -6159,16 +6152,14 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 	// (48a) RT reflections: their rays go out only on a frame whose prep wrote their input. (48d) Their own list: RTAO not needed.
 	a_input.reflect = (reflectWantedThisFrame && reflectPrepThisFrame) ? &reflectInput : nullptr;
 	// Depth + engine mask -> the tracer's shared texture (combineCB holds this frame's constants).
-	// (53r) With a character traced (or No Patches on Bodies on): the RT_BODY_MARK variant also writes the skin mark (DepthMask's lowest
-	// bit) from last frame's G-buffer masks and motion vectors (both still last frame's here: the G-buffer pass has not cleared them yet).
+	// (53r) With a character traced or a point-light trace prepared: the RT_BODY_MARK variant also writes the skin and actor marks (DepthMask's two
+	// lowest bits) from last frame's G-buffer masks and motion vectors (both still last frame's here: the G-buffer pass has not cleared them yet).
 	{
-		// (R1 / R2) Both marks whenever a character is traced, in every path (sun, no sun, interior), whatever the old body rules' switches say.
-		// Locals: the body rules' own mark state stays as they left it.
-		const bool newMarks = !skinDraws.empty();
-		const bool oldMark = std::exchange(bodyMarkThisFrame, false);
-		const bool bodyMark = oldMark || newMarks;
-		const bool markTight = (newMarks && !oldMark) || bodyMarkTight;
-		const bool markActors = newMarks || bodyClothMark;
+		// Asked: the point lights or a sun frame with characters set bodyMarkThisFrame. A frame with characters that nobody asked for makes the
+		// tight form, an asked one bodyMarkTight's (loose only until this session's first point-light trace).
+		const bool asked = std::exchange(bodyMarkThisFrame, false);
+		const bool bodyMark = asked || !skinDraws.empty();
+		const bool markTight = !asked || bodyMarkTight;
 		ID3D11ComputeShader* shader = a_prepare;
 		ID3D11ShaderResourceView* bodySrvs[2]{};
 		bool bodyPrevValid = false;  // (53v)
@@ -6201,27 +6192,15 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 						finite = finite && std::isfinite(cb.PrevViewProj[row * 4 + c]);
 				}
 				cb.Params[0] = finite ? 1.0f : 0.0f;  // not finite: the motion candidate alone
-				// (53af) D. Skin Mark: Checked Against Last Frame (needs last frame's depth: copied for it too).
-				const bool markCheck = finite && settings.PointBodyMarkCheck;
-				// (53v) No Shadow Ghost Next to Bodies: the tight mark, and last frame's depth for its static-pixel check (copied before this dispatch).
 				cb.Params[1] = markTight ? 1.0f : 0.0f;
-				bodyPrevValid = (markTight || markCheck) && finite && CopyBodyPrevDepth(a_context, a_width, a_height);
-				if (markCheck && bodyPrevValid)
-					cb.Params[0] = 2.0f;
+				// (53af) Every mark sample is checked against last frame's depth (copied before this dispatch).
+				bodyPrevValid = finite && CopyBodyPrevDepth(a_context, a_width, a_height);
 				cb.Params[2] = bodyPrevValid ? 1.0f : 0.0f;
-				cb.Params[3] = markActors ? 1.0f : 0.0f;  // (53w) the actor mark (Lighting's Masks.y = 0.5) into DepthMask bit 1
 				bodyMarkCB->Update(cb);
 				shader = body;
 			}
 		}
 		const bool marking = shader != a_prepare;
-		if (bodyMark && !marking) {
-			// No mark this frame (no shader / target): the No Patches on Bodies flags are not sent.
-			std::uint32_t pointFlags;
-			std::memcpy(&pointFlags, &pointInput.constants.params[2], sizeof(pointFlags));
-			pointFlags &= ~(kPointFlagBodyBeam | kPointFlagBodyLamp);
-			std::memcpy(&pointInput.constants.params[2], &pointFlags, sizeof(pointFlags));
-		}
 		ID3D11Buffer* cbs[2] = { combineCB->CB(), marking ? bodyMarkCB->CB() : nullptr };
 		ID3D11ShaderResourceView* srvs[5] = { a_depth, a_mask, marking ? bodySrvs[0] : nullptr, marking ? bodySrvs[1] : nullptr,
 			marking && bodyPrevValid ? bodyPrevDepthSRV.get() : nullptr };  // (53v) t4
@@ -6231,7 +6210,7 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 		a_context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 		a_context->CSSetShader(shader, nullptr, 0);
 		a_context->Dispatch((a_width + 7) / 8, (a_height + 7) / 8, 1);
-		depthMaskFrame = globals::state->frameCount;  // (53v) DepthMask holds this frame's depth (the next tight mark's previous depth)
+		depthMaskFrame = globals::state->frameCount;  // (53v) DepthMask holds this frame's depth (the next body mark's previous depth)
 		depthMaskWidth = a_width;
 		depthMaskHeight = a_height;
 		ID3D11ShaderResourceView* nullSrvs[5]{};
@@ -6881,7 +6860,7 @@ bool RayTracing::ResolvePointBand(ID3D11ShaderResourceView* a_slots, ID3D11Shade
 	DenoiseTexture& main = a_effects ? pointResolvedFx : pointResolved;
 	DenoiseTexture& wide = a_effects ? pointResolvedFxWide : pointResolvedWide;
 	auto* context = globals::d3d::context;
-	// (U1-3) t4 - t6: the trace's raw PLVis / PLIdx and DepthMask, b0 / b1 the frame's RayTracingCB and point CB (positions, the marks flag): a pixel
+	// (U1-3) t4 - t6: the trace's raw PLVis / PLIdx and DepthMask, b0 / b1 the frame's RayTracingCB and point CB (positions, kPLFlagNaIdentity): a pixel
 	// without an answer that took its donor's slots takes the donor's band weights (RayTracing/PointNoAnswer.hlsli, the denoiser's donor).
 	ID3D11ShaderResourceView* srvs[7] = { a_slots, a_wide, backend.PointBandSRV(), a_remainder, backend.PointVisibilitySRV(), backend.PointSourcesSRV(), backend.DepthMaskSRV() };
 	ID3D11UnorderedAccessView* uavs[2] = { main.uav.get(), a_wide ? wide.uav.get() : nullptr };
@@ -7424,24 +7403,9 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	if (pointRemThisFrame)
 		flags |= kPointFlagRemainder;
 	pointFractionalThisFrame = settings.PointSoftCut;  // (50b) Smooth Shadow Edges (extra rays) deleted
-	// (53r) Window Light / Lamp Light: No Patches on Bodies. Either asks for the skin mark (PrepareDepthMask, right after this; it makes it whenever a
-	// character is traced) and sends the second flag word's body bits (the trace reads kPointBody2Cloth and DebugNormal).
-	std::uint32_t bodyRules = 0;
-	if constexpr (Settings::PointSoftCut) {
-		if (settings.PointBodyBeam)
-			flags |= kPointFlagBodyBeam;
-		if (settings.PointBodyLamp)
-			flags |= kPointFlagBodyLamp;
-		bodyMarkThisFrame = settings.PointBodyBeam || settings.PointBodyLamp;
-		bodyMarkTight = bodyMarkThisFrame && settings.PointBodyOnBody;  // (53v) item 6
-		bodyClothMark = bodyMarkThisFrame && settings.PointBodyCloth && settings.PointBodyClothMark;  // (53w)
-		if (bodyMarkThisFrame) {
-			bodyRules = (settings.PointBodySide ? kPointBody2Side : 0u) | (settings.PointBodySmooth ? kPointBody2Smooth : 0u) | (settings.PointBodyOnBody ? kPointBody2OnBody : 0u) |
-			            (settings.PointBodyNoBack ? kPointBody2NoBack : 0u) | (settings.PointBodyCloth ? kPointBody2Cloth : 0u) |
-			            (bodyClothMark ? kPointBody2ClothMark : 0u) |  // (53w)
-			            (debugView == DebugView::PLCharNormal ? kPointBody2DebugNormal : 0u);  // (53v) the debug view
-		}
-	}
+	// (53r) Asks for the skin and actor marks (PrepareDepthMask, right after this), also on a frame without characters, and for the tight form from now on.
+	bodyMarkThisFrame = bodyMarkTight = true;
+	const std::uint32_t bodyRules = debugView == DebugView::PLCharNormal ? kPointBody2DebugNormal : 0u;  // (53v) the debug view
 	// (50b) Blue-Noise Sampling (loaded on first use; its copy goes out in this frame's point list before the trace).
 	if (settings.PointBlueNoise && backend.EnsurePointBlueNoise())
 		flags |= kPointFlagBlueNoise;
@@ -7523,8 +7487,6 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	std::uint32_t paramWord = K;
 	paramWord |= static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f)) << kPointParamHairDensityShift;
 	paramWord |= static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)) << kPointParamClothStrengthShift;
-	if (settings.PointDirectFillFollowLamp)
-		paramWord |= kPointParamAimOwnLamp;  // (53ax)
 	c.params[3] = static_cast<float>(paramWord);
 	c.bias[3] = settings.PointLightsSize;
 	c.extra[0] = kPointMinShare;
@@ -11499,7 +11461,7 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	timers->Begin(Util::GpuBucket::RayTracingAO);
 	ID3D11Buffer* cbs[1] = { aoCB->CB() };
 	context->CSSetConstantBuffers(0, 1, cbs);
-	// (U1-3) t11 the raw trace (RTAOCommon.hlsli NaRaw: its no-answer code, where a pass's t0 is another input), t12 DepthMask (the marks) for
+	// (U1-3) t11 the raw trace (RTAOCommon.hlsli NaRaw: its no-answer code, where a pass's t0 is another input), t12 DepthMask for
 	// every pass below up to the composite.
 	{
 		ID3D11ShaderResourceView* naViews[2] = { backend.AORawSRV(), backend.DepthMaskSRV() };

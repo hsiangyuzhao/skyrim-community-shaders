@@ -165,7 +165,7 @@ namespace Prewarm
 		bool sunSigma = false;     // ... SIGMA
 		bool sigmaThin = false;    // SIGMA: Shadow From Trace Only, and its variant not failed
 		bool pointLights = false;  // the Point Light Shadows setting
-		bool bodyMark = false;     // point lights on and a body beam / lamp rule on (53r)
+		bool bodyMark = false;     // point lights on, or Characters on Ray traced: PrepareDepthMask makes the marks on any frame with either
 		bool pointRemFailed = false;
 		bool pointRemLdsFailed = false;  // (53ak) the REM_LDS variant failed: the plain temporal pass
 		bool ao = false, aoFullRes = false, aoSpecOcc = false, aoTemporalV2 = false, aoBroad = false;
@@ -207,7 +207,7 @@ namespace Prewarm
 		bool sigmaFaulted = false, sigmaThinSetting = false, sigmaThinFailed = false;
 		bool pointLights = false;    // the setting
 		bool pointLightsOn = false;  // RayTracing::PointLightsOn (the setting and its resources)
-		bool bodyBeam = false, bodyLamp = false;
+		bool characters = false;     // the Characters setting (Ray traced)
 		bool pointRemFailed = false, pointRemLdsFailed = false;
 		bool pointWaterOn = false;
 		int pointChoice = PointV2Plan::kModeV2, pointNonRR = PointV2Plan::kModeV2;
@@ -232,7 +232,11 @@ namespace Prewarm
 #endif
 		v.sigmaThin = a_in.sigmaThinSetting && !a_in.sigmaThinFailed;
 		v.pointLights = a_in.pointLights;
-		v.bodyMark = a_in.pointLightsOn && (a_in.bodyBeam || a_in.bodyLamp);
+#ifndef S33_MUTATE_BODYMARK  // (schedule_test mutation: the frames with characters and no point-light trace forgotten)
+		v.bodyMark = a_in.pointLightsOn || a_in.characters;
+#else
+		v.bodyMark = a_in.pointLightsOn;
+#endif
 		v.pointRemFailed = a_in.pointRemFailed;
 #ifndef S33_MUTATE_REM  // (schedule_test mutation: the REM_LDS latch read as failed)
 		v.pointRemLdsFailed = a_in.pointRemLdsFailed;
@@ -282,7 +286,7 @@ namespace Prewarm
 		KeySet k;
 		k.Add(Id::kPrepare);  // RunFrame: PrepareDepthMask
 		if (a_f.bodyMark)
-			k.Add(Id::kPrepareBody);  // (53r) RunFrame: the body-mark variant
+			k.Add(Id::kPrepareBody);  // (53r) RunFrame / RunNoSunFrame / RunInteriorFrame: PrepareDepthMask's body-mark variant
 		if (a_f.alpha)
 			k.Add(a_f.alphaRgba ? Id::kAlphaMaskRgba : Id::kAlphaMask);  // RunFrame / RunNoSunFrame: the alpha copies
 		if (a_f.sunOn) {

@@ -80,7 +80,6 @@ RL_SIGNATURE
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
-#		endif
 #		define RL_PART RL_P_BODY
 #		include "RayLibFilters.inl"
 #		undef RL_PART

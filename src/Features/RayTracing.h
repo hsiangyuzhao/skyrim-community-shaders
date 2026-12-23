@@ -758,37 +758,11 @@ public:
 		bool PointWindowFillAfter = true;
 		bool PointWindowFillStrong = true;
 		bool PointOwnRtOnly = true;
-		// (53r) "No Patches on Bodies" (Point Light Shadows page). Both act on body pixels: the receiving surface is an opaque character's
-		// (TracePointLightsCS bodyPixel). Either also asks for the skin mark (PrepareCS RT_BODY_MARK).
-		//   PointBodyBeam "Window Light: No Patches on Bodies" (Indoors, under Window Beam Softness): makes the pixel a body pixel, nothing else.
-		//   PointBodyLamp "Lamp Light: No Patches on Bodies" (Which Lights): the ranking takes the fitted depth normal (bodyN) with a facing wrap of 1 (the
-		//     skin's dark-side light reaches N.L = -1), the engine shadow-map lights and spots rank first and skip the cuts (the same slots on the
-		//     whole body: no RT / shadow-map seam).
-		bool PointBodyBeam = true;
-		bool PointBodyLamp = true;
 		// (53am) "Window Beams: Softness From the Opening" (Indoors, under Window Beam Softness; off = 53ai): each window beam's opening (the roof
 		// hole / window the light comes through) is found by probe rays when the beam first appears (RayTracing/BeamOpening.h) and its cone
 		// per receiver takes the opening's solid angle (the sky seen through it is the emitter); the slider stays the minimum. Beams through
 		// cut-out window masks or a fragmented opening keep the slider (their pattern stays crisp); no opening found: the slider.
 		bool PointBeamOpening = true;
-		// (53t) Character body switches (Point Light Shadows page, under the 53r switches; each needs one of them and works within its scope),
-		// sent in the point trace's second flag word (RayTracing.cpp kPointBody2*, Params.x bits 8+).
-		//   PointBodySide "Own Body: Only Outside Hits Shadow", PointBodySmooth "Own Body: Smooth-Surface Ray Start", PointBodyNoBack "Window Light
-		//     on Skin: No Ray-less Dark Side": their bits are sent, no trace reads them.
-		//   (53v) PointBodyOnBody "No Shadow Ghost Next to Bodies": PrepareCS makes the skin mark tight (no dilation across depth steps, no skin
-		//     from where a nearer surface stood last frame).
-		//   PointBodyCloth "Hair and Clothing: Same as Skin": the trace only marks the pixels inside a traced character's bounds that are no body pixels,
-		//     for the Ray Probe's record and the debug view Character Smooth Normal (kBody2Cloth); it also gates PointBodyClothMark.
-		bool PointBodySide = true;
-		bool PointBodySmooth = true;
-		bool PointBodyOnBody = true;
-		bool PointBodyNoBack = true;
-		// (53ax) PointDirectFillFollowLamp "Direct Fills: Body Shadows Follow the Lamp" (Indoors; (53ay) default on after the user's A/B, new key: the
-		//   53ax key PointDirectFillOwnLamp is no longer read, so the saved off does not carry over): a character
-		//   receiver's own-body tests of an aimed direct fill (kSourceAim) aim at the lamp (its shading direction) instead of the window spot
-		//   (TracePointLightsCS SlotRaySeg aimLamp; Params.w kParamAimOwnLamp). The scene ray keeps the window spot.
-		bool PointDirectFillFollowLamp = true;
-		bool PointBodyCloth = true;
 		// (53w) Lighting contract batch 1 (each off = 53v for its item):
 		//   PointOwnRtNearby "Hair and Eyes: Shadow of the Surface Just Behind" (under Own RT Shadow Only; LightLimitFix kStrictFlagNearby):
 		//     a forward / hair fragment that is not the depth-buffer surface takes, for lights without an engine shadow map, the traced
@@ -796,9 +770,6 @@ public:
 		//     behind it within 12 units (Lighting.hlsl, the 47h block) instead of none / the cascades only.
 		//   KeepCharactersInSunMap "See-through Surfaces: Characters in the Sun Shadow Map" (Sun Shadows): traced characters are drawn into the
 		//     47z forward cascades (t18, the shared capture: forward Lighting, water, effects, VSM, fog) instead of being left out of them.
-		//   PointBodyClothMark "Hair and Clothing: Works With Characters on Shadow Map" (under Hair and Clothing: Same as Skin): Lighting marks
-		//     actor geometry in the G-buffer masks (.y = 0.5) and PrepareCS turns it into DepthMask bit 1. Its trace bit (kPointBody2ClothMark) is
-		//     read by no trace.
 		bool PointOwnRtNearby = true;
 		// (53aj) HairOwnRays "Hair: Own Shadow Rays" (Point Light Shadows page, after the 53w item; not under Own RT Shadow Only): TraceHairCS traces
 		//   point-light and sun shadow rays from the hair the camera sees (Backend::RecordHairPass); Lighting reads them at t56 (LightLimitFix
@@ -808,11 +779,6 @@ public:
 		// (54n F) SssSkipRtCasters "Screen Space Shadows: Skip Ray-Traced Casters" (Sun Shadows > Advanced, before RT Caster Contact Length):
 		//   in the RT "non-RT casters only" march, occluders in the RT scene cast no screen-space shadow at all (contact range 0); off = 54m.
 		bool SssSkipRtCasters = true;
-		bool PointBodyClothMark = true;
-		// PointBodyMarkCheck "Skin Mark: Checked Against Last Frame" (D, under the body rules; PrepareCS BodyParams.x 2): the skin mark's taps
-		//   take last frame's mark through the camera reprojection where last frame showed the same depth there, else both candidates with the
-		//   same-surface test (no constant-velocity guess accepted unchecked).
-		bool PointBodyMarkCheck = true;
 		// Partial occlusion by thin see-through layers (Point Light Shadows page; the sun and the lamps):
 		//   VisHairDensity "Hair Shadow Density" (0 - 1, default 1 = Unreal's groom default): every hair layer a character ray of the sun, the lamps or the
 		//     hair pass crosses (own and other actors') lets 1 - density x coverage of the light through (Visibility.hlsli VisDensityBlocks). Sent x 255:
@@ -862,12 +828,6 @@ public:
 		//   on opaque characters: Lighting's term (RayTracing/ShadingTerminator.hlsli) with the traces' reference normal. Off: no trace writes, clears or binds a reference normal, the
 		//   texture does not exist, Lighting's term is 1.
 		bool DebugSoftTerminator = false;
-		// (54p item 5, specs\contracts\face-normalmap-facing.zh.md) NewRuleSkinNormalMap "New Rules: Ray Start: Skin Facing From the Normal Map":
-		//   saved and shown in the menu (greyed out) only; no trace has this rule.
-		bool NewRuleSkinNormalMap = true;
-		// (V1 F2, roadmap "V1 面部光追阴影") NewRuleSkinNearFade "New Rules: Ray Start: Skin Facing: Fade Near Own Bumps" (under the item above):
-		//   saved and shown in the menu (greyed out) only; no trace has this rule.
-		bool NewRuleSkinNearFade = true;
 		// (R6 fix 54m, reviews\fix54m-b-report.md) the R6 shared estimate's fixes, one new / old switch each (Diagnostics > New Rules):
 		//   NewRuleR6MergedEmitters "New Rules: Light Selection: Merged Emitters": lights within Light Merge Distance cast from their cluster's
 		//     disc (Lightcuts' representative; the old 50o merge emitter) while ranking and weights stay per light;
@@ -1441,8 +1401,8 @@ public:
 	{
 		return AlphaRuleBits() | (FamilyRuns(Family::kFoliage) ? RayTracingRT::kAlphaRuleWorld : 0u) | (FamilyRuns(Family::kFur) ? RayTracingRT::kAlphaRuleFur : 0u);
 	}
-	/// (R1 / R2) This frame's DepthMask carries the skin and actor marks in its low bits (PrepareDepthMask makes them whenever a character is traced; no
-	/// trace reads them). False: its low bits are depth bits.
+	/// (R1 / R2) A character is traced this frame and DepthMask can carry the skin and actor marks in its two low bits (PrepareDepthMask; no trace reads
+	/// them). A point-light frame without characters has the marks too and reads false here.
 	[[nodiscard]] bool ActorMarks() const;
 	/// (U1-3) The D3D11 consumers' no-answer counters (package/Shaders/Common/NoAnswerFill.hlsli kNaWord*: the fills and fall-backs decided in
 	/// PV2, the remainder, RTAO's composite and SSRT's band resolve): one raw buffer, cleared on its first use in a frame (last frame's words are
@@ -1462,12 +1422,7 @@ public:
 	[[nodiscard]] const std::array<std::int64_t, 8>& NaCounterValues() const { return naCounterValues; }
 	[[nodiscard]] std::uint32_t NaCounterFrame() const { return naCounterValuesFrame; }
 	// (53w) Lighting writes the actor mark into the G-buffer masks (Hooks.cpp sets State::ExtraShaderDescriptors::ActorMasksMark).
-	[[nodiscard]] bool ActorMasksMark() const
-	{
-		if (loaded && RtWanted())
-			return true;  // (R1 / R2) ActorMarks
-		return loaded && settings.PointBodyClothMark && settings.PointBodyCloth && (settings.PointBodyBeam || settings.PointBodyLamp) && settings.PointLights && RtWanted();
-	}
+	[[nodiscard]] bool ActorMasksMark() const { return loaded && RtWanted(); }
 	/// (47z) Keep Buildings in the Game's Sun Shadow Map: Deferred::CopyShadowData (the engine's sun shadow-mask draw), with the engine's
 	/// cascade array: the array for the forward readers (t18, the shared capture) -- the merge with the kept casters when draws were
 	/// redirected this frame, else a_cascades itself.
@@ -1575,17 +1530,16 @@ private:
 	std::vector<RayTracingRT::Instance> instances;
 
 	winrt::com_ptr<ID3D11ComputeShader> prepareCS;
-	// (53r) No Patches on Bodies: PrepareCS RT_BODY_MARK (the skin mark in DepthMask's lowest bit), its constants (b1: last frame's
-	// view-projection taking this frame's camera-relative positions), and whether this frame's point flags (PreparePointLights) or a sun frame
-	// with characters asked for it (used and reset by PrepareDepthMask).
+	// (53r) PrepareCS RT_BODY_MARK (the skin and actor marks in DepthMask's two lowest bits), its constants (b1: last frame's view-projection taking
+	// this frame's camera-relative positions), and whether this frame's point lights (PreparePointLights) or a sun frame with characters asked for
+	// the marks (used and reset by PrepareDepthMask).
 	winrt::com_ptr<ID3D11ComputeShader> prepareBodyCS;
 	std::unique_ptr<ConstantBuffer> bodyMarkCB;
 	bool bodyMarkThisFrame = false;
-	// (53v) No Shadow Ghost Next to Bodies: the tight mark this frame (BodyParams.y) and last frame's DepthMask copied before PrepareCS overwrites
-	// it (t4: a static pixel's skin samples must show this surface last frame); depthMaskFrame / Size: the frame and size PrepareCS last wrote.
+	// (53v) The marks' tight form (BodyParams.y: PrepareCS BodyAt), true from the first point-light trace prepared in this session on. Below,
+	// last frame's DepthMask copied before PrepareCS overwrites it (t4: the marks' samples are checked against it); depthMaskFrame / Size: the frame
+	// and size PrepareCS last wrote.
 	bool bodyMarkTight = false;
-	// (53w) Hair and Clothing: Works With Characters on Shadow Map: PrepareCS also writes the actor mark (BodyParams.w, DepthMask bit 1).
-	bool bodyClothMark = false;
 	winrt::com_ptr<ID3D11Texture2D> bodyPrevDepth;
 	winrt::com_ptr<ID3D11ShaderResourceView> bodyPrevDepthSRV;
 	D3D11_TEXTURE2D_DESC bodyPrevDepthDesc{};
