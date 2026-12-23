@@ -161,7 +161,6 @@ void SkySync::OnGameLoaded()
 	currentCellWorldspace = nullptr;
 	currentSkyRotation = D3D11_FLOAT32_MAX;
 	disabledCacheValid = false;
-	combinedHandover.Reset();
 	Util::LightRegistry::Get().Handover().Reset();  // (S2.2 C6)
 }
 
@@ -219,15 +218,8 @@ void SkySync::Update(const RE::Sky* sky)
 			SetSkyRotation(sky, cell);
 			const bool interiorChanged = cell->IsInteriorCell() != wasInterior;
 			const bool worldspaceChanged = cell->GetRuntimeData().worldSpace != oldWorldspace;
-			const bool legacyReset = hadCell && (interiorChanged || worldspaceChanged);
-			if (legacyReset) {
-				combinedHandover.Reset();  // TEMPORARY (S2.2b: delete with the Mirror Check)
-			}
-			// (S2.2 C6; S2.2a-fix F1 / F5) The registry's hand-over decides its own reset (LightRegistryCore::DirectionalHandover::OnCellChange).
-			auto& registry = Util::LightRegistry::Get();
-			const bool liveReset = registry.Handover().OnCellChange(hadCell, interiorChanged, worldspaceChanged);
-			if (registry.MirrorActive() && liveReset != legacyReset)
-				registry.Mismatch(Util::LightRegistry::Kind::Directional, [&] { return std::format("cell change: registry reset {}, legacy reset {}", liveReset, legacyReset); });
+			// (S2.2 C6; S2.2a-fix F1 / F5) The hand-over decides its own reset (LightRegistryCore::DirectionalHandover::OnCellChange).
+			Util::LightRegistry::Get().Handover().OnCellChange(hadCell, interiorChanged, worldspaceChanged);
 		} else {
 			currentCell = nullptr;
 			currentCellValid = false;
@@ -657,64 +649,24 @@ void SkySync::UpdateCombined(const RE::Sky* sky)
 			best = static_cast<Caster>(i);
 		}
 	}
-	// TEMPORARY (S2.2b: the legacy copy and its compare go with the Mirror Check). (S2.2 C6) The hand-over is the light registry's (SkySync::CombinedHandover moved into LightRegistryCore::DirectionalHandover). While
-	// the Mirror Check runs, this feature's own copy (combinedHandover) is stepped beside it and decides (legacy wins, kind Directional).
+	// (S2.2 C6) The hand-over is the light registry's (LightRegistryCore::DirectionalHandover). (D1) Hold: the body the light is heading to
+	// keeps it until another is clearly brighter.
 	auto& registry = Util::LightRegistry::Get();
 	auto& liveHandover = registry.Handover();
-	const bool handoverMirror = registry.MirrorActive();
-	static_assert(CombinedHandover::Hysteresis == Util::LightRegistry::SunMoonHandover::Hysteresis && CombinedHandover::TurnMaxAngle == Util::LightRegistry::SunMoonHandover::TurnMaxAngle &&
-				  CombinedHandover::FadeTime == Util::LightRegistry::SunMoonHandover::FadeTime,
-		"(S2.2 C6) the moved hand-over keeps Sky Sync's constants");
-	// (S2.2a-fix F5) The registry's copy decides its own hysteresis target and snap (DirectionalHandover::Hold / SnapAndRecord); the legacy
-	// statements below run beside it (TEMPORARY, S2.2b: delete with the Mirror Check). While the check runs, legacy decides for both copies
-	// and the live decisions are compared (kind Directional).
 	const bool allowed[3] = { true, moonAllowed(masserIdx), moonAllowed(secundaIdx) };
-	const auto liveBest = static_cast<Caster>(liveHandover.Hold(static_cast<Util::LightRegistry::DirectionalCaster>(best), bestWeight, weight, allowed));
-	auto legacyBest = best;
-	// Hysteresis (D1): the body the light is heading to keeps it until another is clearly brighter.
-	if (const auto held = combinedHandover.target; held != Caster::None && legacyBest != held) {
-		const float heldWeight = weight[static_cast<int>(held)];
-		const bool heldAllowed = held == Caster::Sun || moonAllowed(static_cast<int>(held));
-		if (heldAllowed && heldWeight > 0.0f && bestWeight < heldWeight * CombinedHandover::Hysteresis)
-			legacyBest = held;
-	}
+	best = static_cast<Caster>(liveHandover.Hold(static_cast<Util::LightRegistry::DirectionalCaster>(best), bestWeight, weight, allowed));
 
 	// Time skips (waiting, fast travel, console) and a stopped clock jump straight to the result.
 	const auto calendar = RE::Calendar::GetSingleton();
 	const float hoursPassed = calendar ? calendar->GetHoursPassed() : 0.0f;
 	const float timeScale = calendar ? calendar->GetTimescale() : 0.0f;
-	const bool legacySnap = combinedHandover.previousHoursPassed < 0.0f || timeScale <= 0.0f || std::abs(hoursPassed - combinedHandover.previousHoursPassed) >= 0.01f;
-	combinedHandover.previousHoursPassed = hoursPassed;
-	const bool liveSnap = liveHandover.SnapAndRecord(hoursPassed, timeScale);
-	best = handoverMirror ? legacyBest : liveBest;
-	const bool snap = handoverMirror ? legacySnap : liveSnap;
+	const bool snap = liveHandover.SnapAndRecord(hoursPassed, timeScale);
 	const float deltaTime = globals::game::deltaTime ? *globals::game::deltaTime : 0.0f;
 	const float advance = std::max(deltaTime * timeScale, 0.0f);
 
-	RE::NiPoint3 dir = liveHandover.Step(static_cast<Util::LightRegistry::DirectionalCaster>(best), directions, advance, snap);
-	float handover = liveHandover.weight;
-	auto dominant = static_cast<Caster>(liveHandover.dominant);
-	if (handoverMirror) {
-		Util::LightRegistry::Registry::MirrorTimer timer(true);
-		if (liveBest != legacyBest || liveSnap != legacySnap)
-			registry.Mismatch(Util::LightRegistry::Kind::Directional, [&] {
-				return std::format("decisions: registry target {} snap {}, legacy target {} snap {}", static_cast<int>(liveBest), liveSnap, static_cast<int>(legacyBest), legacySnap);
-			});
-		const RE::NiPoint3 legacyDir = combinedHandover.Step(best, directions, advance, snap);
-		const auto bits = [](float a_value) { return std::bit_cast<std::uint32_t>(a_value); };
-		if (bits(legacyDir.x) != bits(dir.x) || bits(legacyDir.y) != bits(dir.y) || bits(legacyDir.z) != bits(dir.z) || bits(combinedHandover.weight) != bits(handover) ||
-			static_cast<int>(combinedHandover.phase) != static_cast<int>(liveHandover.phase) || combinedHandover.dominant != dominant ||
-			combinedHandover.target != static_cast<Caster>(liveHandover.target))
-			registry.Mismatch(Util::LightRegistry::Kind::Directional, [&] {
-				return std::format("registry dir ({:08X} {:08X} {:08X}) weight {:08X} phase {} dominant {} target {}; legacy dir ({:08X} {:08X} {:08X}) weight {:08X} phase {} dominant {} target {}",
-					bits(dir.x), bits(dir.y), bits(dir.z), bits(handover), static_cast<int>(liveHandover.phase), static_cast<int>(dominant), static_cast<int>(liveHandover.target),
-					bits(legacyDir.x), bits(legacyDir.y), bits(legacyDir.z), bits(combinedHandover.weight), static_cast<int>(combinedHandover.phase),
-					static_cast<int>(combinedHandover.dominant), static_cast<int>(combinedHandover.target));
-			});
-		dir = legacyDir;  // legacy wins
-		handover = combinedHandover.weight;
-		dominant = combinedHandover.dominant;
-	}
+	const RE::NiPoint3 dir = liveHandover.Step(static_cast<Util::LightRegistry::DirectionalCaster>(best), directions, advance, snap);
+	const float handover = liveHandover.weight;
+	const auto dominant = static_cast<Caster>(liveHandover.dominant);
 	// (S2.2 C6) The directional entries (published by the registry with the frame's light table).
 	registry.SetDirectional(directions, strength, static_cast<Util::LightRegistry::DirectionalCaster>(dominant), handover);
 
@@ -776,107 +728,6 @@ void SkySync::SetLightingCombined(const RE::Sun* sun, RE::NiPoint3 dir, std::opt
 	volumetricLightingIntensityFactor = std::clamp(vlFactor, 0.0f, 1.0f);
 }
 
-void SkySync::CombinedHandover::Reset()
-{
-	phase = Phase::Steady;
-	dominant = Caster::None;
-	target = Caster::None;
-	weight = 1.0f;
-	turnTimer = 0.0f;
-	turnFrom = { 0.0f, 0.0f, 1.0f };
-	lastDir = { 0.0f, 0.0f, 1.0f };
-	previousHoursPassed = -1.0f;
-}
-
-RE::NiPoint3 SkySync::CombinedHandover::Step(const Caster a_best, const RE::NiPoint3 a_dirs[3], const float a_advance, const bool a_snap)
-{
-	// A usable direction for a body (None: keep the last one; the light is ~0 then anyway).
-	auto dirOf = [&](const Caster c) {
-		if (c == Caster::None)
-			return lastDir;
-		RE::NiPoint3 d = a_dirs[static_cast<int>(c)];
-		if (d.Unitize() <= FLT_EPSILON)  // D6: never a zero vector
-			return lastDir;
-		return d;
-	};
-	auto angleDeg = [](const RE::NiPoint3& a, const RE::NiPoint3& b) {
-		return DirectX::XMConvertToDegrees(std::acos(std::clamp(a.Dot(b), -1.0f, 1.0f)));
-	};
-
-	if (a_snap) {
-		dominant = target = a_best;
-		phase = Phase::Steady;
-		weight = 1.0f;
-		lastDir = dirOf(dominant);
-		return lastDir;
-	}
-
-	const float half = FadeTime * 0.5f;
-	if (a_best != target) {
-		target = a_best;
-		if (dominant == Caster::None || target == Caster::None) {
-			// Coming from or going to "no light": the sum is ~0 at that moment, so the direction can
-			// change at once; the body's own horizon ramp does the fading.
-			if (phase == Phase::FadeOut || phase == Phase::FadeIn)
-				phase = Phase::FadeIn;  // finish bringing the weight back up
-			else
-				phase = Phase::Steady;
-			if (target != Caster::None)
-				dominant = target;
-			else
-				dominant = Caster::None;
-		} else if (phase != Phase::FadeOut && phase != Phase::FadeIn && angleDeg(lastDir, dirOf(target)) <= TurnMaxAngle) {
-			phase = Phase::Turn;
-			turnFrom = lastDir;
-			turnTimer = 0.0f;
-			dominant = target;
-		} else if (phase == Phase::FadeOut && target == dominant) {
-			phase = Phase::FadeIn;  // the old body is back on top: fade back in, same direction
-		} else if (phase != Phase::FadeOut) {
-			phase = Phase::FadeOut;  // from the current weight (re-planned mid fade-in, D2)
-		}
-	}
-
-	RE::NiPoint3 dir = dirOf(dominant);
-	switch (phase) {
-	case Phase::Turn:
-		{
-			turnTimer = std::min(turnTimer + a_advance, FadeTime);
-			const float t = SmoothStep(0.0f, 1.0f, turnTimer / FadeTime);
-			RE::NiPoint3 blended = turnFrom * (1.0f - t) + dir * t;  // < 25 degrees apart: no cancellation
-			if (blended.Unitize() > FLT_EPSILON)
-				dir = blended;
-			weight = 1.0f;
-			if (turnTimer >= FadeTime)
-				phase = Phase::Steady;
-			break;
-		}
-	case Phase::FadeOut:
-		weight = std::max(weight - a_advance / half, 0.0f);
-		dir = lastDir;  // the old direction, held while the light fades (also mid-turn)
-		if (weight <= 0.0f) {
-			// The direction changes only here, at zero light (D2).
-			dominant = target;
-			dir = dirOf(dominant);
-			phase = target == Caster::None ? Phase::Steady : Phase::FadeIn;
-			if (target == Caster::None)
-				weight = 1.0f;
-		}
-		break;
-	case Phase::FadeIn:
-		weight = std::min(weight + a_advance / half, 1.0f);
-		if (weight >= 1.0f)
-			phase = Phase::Steady;
-		break;
-	case Phase::Steady:
-	default:
-		weight = 1.0f;
-		break;
-	}
-
-	lastDir = dir;
-	return dir;
-}
 void SkySync::SetSunAngle()
 {
 	switch (static_cast<SunPath>(settings.SunPath)) {

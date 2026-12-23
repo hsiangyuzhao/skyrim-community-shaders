@@ -9,7 +9,6 @@
 #include "Utils/OnScreenMessage.h"
 #include "Utils/Screenshot.h"
 #include "RayTracing/LightRec.h"
-#include "RayTracing/SelectorMirror.h"  // (S3.1b B8.SF2) its status in pair.json
 
 #include <format>
 
@@ -278,9 +277,7 @@ void RayTracing::PairFinish()
 	// (S3.1b C12) Minor version 1: the light-input recording (lightrec\, s31b-definitions B1).
 	pair["minor"] = 1;
 	pair["lightrec"] = { { "folder", "lightrec/" }, { "format", RayTracingLightRec::kFormatVersion }, { "frames", RayTracingLightRec::Frames() }, { "bytes", RayTracingLightRec::Bytes() },
-		{ "error", lightRecError },
-		// (S3.1b B8.SF2) The selector mirror during the recording: the frames whose outputs it replaced, and its state at the end.
-		{ "mirror", { { "adoptedFrames", RayTracingLightRec::AdoptedFrames() }, { "status", RayTracingSelectorMirror::Status() } } } };
+		{ "error", lightRecError } };
 	std::string error;
 	if (!recorderError.empty())
 		error = "recorder: " + recorderError;
@@ -302,8 +299,6 @@ void RayTracing::PairFinish()
 	pairPhase = PairPhase::Done;
 	pairStatus = std::format("done: {} (light-input recording: {} selections, {:.1f} MB)", pairFolder.string(), RayTracingLightRec::Frames(),
 		static_cast<double>(RayTracingLightRec::Bytes()) / 1e6);  // (S3.1b C12)
-	if (const auto& adopted = RayTracingLightRec::AdoptedFrames(); !adopted.empty())  // (S3.1b B8.SF2)
-		pairStatus += std::format("; selector mirror diverged at frame {} (its outputs replaced the live ones that frame)", adopted.front());
 	logger::info("[RayTracing] Fidelity pair: {}", pairStatus);
 	PairNotify("Fidelity capture done", Util::OnScreenMessage::Kind::Done);
 }

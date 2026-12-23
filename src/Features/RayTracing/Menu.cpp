@@ -7,7 +7,6 @@
 #include "Deferred.h"
 #include "Features/RayTracing/CasterFilter.h"
 #include "Features/RayTracing/ReceiverClasses.h"  // (S3.1a C3) Visibility Status
-#include "Features/RayTracing/SelectorMirror.h"  // (S3.1a C7) TEMPORARY: the Mirror Check's kind "selector"
 #include "Features/RayTracing/Wind.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"  // (49b) Particles Use RT Shadows needs its volumetric fog grid
@@ -1062,7 +1061,7 @@ void RayTracing::DrawDiagnostics()
 		ImGui::EndDisabled();
 		if (!flightStatus.empty())
 			ImGui::TextWrapped("%s", flightStatus.c_str());
-		// (S2.1f) A/B (alphabetical: after Flight Recorder, before Light Registry Mirror Check). Not saved.
+		// (S2.1f) A/B (alphabetical: after Flight Recorder, before History Registry). Not saved.
 		ImGui::SeparatorText("Fog Waits Before Depth Write (Race Fix)");
 		ImGui::Checkbox("Fog Waits Before Depth Write (Race Fix)", &fogWaitBeforeDepth);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -1072,7 +1071,7 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  The fog rays are normally long finished by then, so On usually costs nothing (F7 trace: rt_fog_depth_wait, 2 = it had to wait).");
 		}
 		ImGui::TextDisabled("Status: %s", FogDepthWaitStatus().c_str());
-		// (stage C, C1) History Reset (last): alphabetical, after Fog Waits Before Depth Write, before Light Registry Mirror Check.
+		// (stage C, C1) History Reset (last): alphabetical, after Fog Waits Before Depth Write, before Light Registry Status.
 		// (stage C, C4) History Registry: alphabetical, after Fog Waits Before Depth Write, before History Reset (last).
 		ImGui::SeparatorText("History Registry");
 		Util::HistoryRegistry::DrawDiagnostics();
@@ -1090,32 +1089,7 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  History Reset (A/B). The camera check must stay at 0 mismatches; \"old rules disagreed\" counts frames where DLSS's or ray tracing's");
 			ImGui::Text("  own rule decided differently (each is in the log with both reasons). F7 columns vh_*.");
 		}
-		// (S2.1) TEMPORARY (removed in S2.2b with Utils/LegacyLights): alphabetical, after Fog Waits Before Depth Write, before Light Registry Status. Not saved.
-		ImGui::SeparatorText("Light Registry Mirror Check");
-		{
-			auto& registry = Util::LightRegistry::Get();
-			bool mirrorOn = registry.MirrorWanted() && !registry.MirrorStopped();
-			ImGui::BeginDisabled(registry.MirrorStopped());
-			if (ImGui::Checkbox("Light Registry Mirror Check", &mirrorOn))
-				registry.SetMirrorWanted(mirrorOn);
-			ImGui::EndDisabled();
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Not saved; on by default. Since 54-S2.1 one shared light list decides which lights exist each frame, how a light that");
-				ImGui::Text("  appears or leaves fades in and out (Light Limit Fix's Lights Fade In and Out) and when Ray Tracing treats a light as a new");
-				ImGui::Text("  one. While this is on, the old code runs beside it and the picture always uses the old result where the two differ, so");
-				ImGui::Text("  nothing changes on screen; each difference is counted below (and in the F7 trace, lr_mirror_mismatches). Off stops the");
-				ImGui::Text("  check for this session (the old copy stops following the game, so it cannot be switched back on until a restart).");
-				ImGui::Text("Since 54-S2.2 it also compares the shared light-type cache (kind trait) and the sun / moon hand-over (kind directional:\n  its direction, brightness and phase, and its own reset, target and time-skip decisions).");
-				ImGui::Text("Since 54-S3.1a it also runs the point-light selection as it was before (kind selector) and compares every output of it\n  bit for bit; on a difference the old selection's lights are used that frame; (54g) it keeps comparing, counts the differing frames\n  (F7 sel_mirror_mismatch) and logs the first frame of the first 8 runs field by field.\n  (54i) Both get the same light values of the frame; a light the game changes while the check runs is counted on its own and replaces nothing.\n  It runs only in the new classify mode (Classify Lights During Loading on) and only from the start of the session.");
-			}
-			// (S2.1-fix SF2) Wrapped: the last mismatch's detail is several hundred characters.
-			const std::string mirrorStatus = registry.MirrorStatus();
-			ImGui::PushStyleColor(ImGuiCol_Text, registry.MirrorMismatchesTotal() > 0 ? ImVec4(1.0f, 0.5f, 0.3f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-			ImGui::TextWrapped("Status: %s", mirrorStatus.c_str());
-			ImGui::PopStyleColor();
-			ImGui::TextWrapped("%s", RayTracingSelectorMirror::Status().c_str());  // (S3.1a C7) TEMPORARY
-		}
-		// (S2.2) Status only (alphabetical: after Light Registry Mirror Check, before Merged Skin Dispatch): whether each new light-registry
+		// (S2.2) Status only (alphabetical: after History Reset (last), before Merged Skin Dispatch): whether each new light-registry
 		// path runs, and why not.
 		ImGui::SeparatorText("Light Registry Status");
 		{
@@ -1852,9 +1826,6 @@ void RayTracing::DrawVisibilityStatus()
 		ImGui::TextDisabled("%.*s: %s. Unanswered today: %.*s.", static_cast<int>(row.name.size()), row.name.data(), source.c_str(), static_cast<int>(row.unanswered.size()),
 			row.unanswered.data());
 	}
-	// (S3.1a, spec-s31 §10 Q14) The selection that feeds these counts: the same line as under Light Registry Mirror Check (whether the
-	// frozen pre-S3.1a selection still runs beside it, and why it stopped). TEMPORARY with the mirror.
-	ImGui::TextWrapped("Point-light selection check (Light Registry Mirror Check): %s", RayTracingSelectorMirror::Status().c_str());
 	// (S4, spec-s4 2.9) The visibility contract: which arm Lighting runs, or why the new one has no records.
 	{
 		std::string vc;

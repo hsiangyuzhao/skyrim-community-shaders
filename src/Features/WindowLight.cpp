@@ -428,9 +428,9 @@ namespace WindowLight
 			std::copy_n(info.ligh, 3, fl.ligh);
 			g.frameLights.push_back(fl);
 		};
-		// (S2.1) The frame's light list from the light registry (verified against this walk while the Mirror Check runs).
+		// (S2.1) The frame's light list from the light registry.
 		static thread_local std::vector<RE::BSLight*> lights;
-		Util::LightRegistry::Get().ConsumerLights("Window Light", lights);
+		Util::LightRegistry::Get().FrameLights(lights);
 		for (auto* e : lights)
 			visit(e);
 

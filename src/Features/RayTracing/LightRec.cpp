@@ -101,7 +101,7 @@ namespace RayTracingLightRec
 		constexpr char kTagStart[8] = { 's', 't', 'a', 'r', 't', 0, 0, 0 };
 		constexpr char kTagReset[8] = { 'r', 'e', 's', 'e', 't', 0, 0, 0 };
 		constexpr char kTagFrame[8] = { 'f', 'r', 'a', 'm', 'e', 0, 0, 0 };
-		constexpr char kTagMirror[8] = { 'm', 'i', 'r', 'r', 'o', 'r', 0, 0 };
+		constexpr char kTagMirror[8] = { 'm', 'i', 'r', 'r', 'o', 'r', 0, 0 };  // formats 2 and 3 only (skipped)
 		constexpr char kTagEnd[8] = { 'e', 'n', 'd', 0, 0, 0, 0, 0 };
 
 		/// (B8.SF3) The struct sizes the format depends on, in the header's order.
@@ -130,10 +130,6 @@ namespace RayTracingLightRec
 			std::uint32_t oldClassifyFrames = 0;
 			std::uint32_t resetSerial = 0;  // the Selector's reset serial at the last recorded point
 			std::uint32_t resetsRecorded = 0;
-			std::uint32_t lastFrame = 0;  // the game frame of the last frame record
-			bool mirrorPending = false;   // a mirror record may follow the last frame record
-			std::uint32_t mirrorRecords = 0;
-			std::vector<std::uint32_t> adopted;
 			std::string error;
 			// The frame being recorded: its inputs (BeforeSelect) until its outputs (AfterSelect).
 			std::vector<std::uint8_t> pending;
@@ -209,20 +205,18 @@ namespace RayTracingLightRec
 				sizes[e.name] = e.size;
 			const json layout{ { "format", "cs-lightrec (S3.1b, tools\\screfrender\\s31b-definitions.md B1, amendment 2 = B8)" }, { "version", kFormatVersion },
 				{ "build", BuildText() },
-				{ "records", "each: tag 8 bytes ('header', 'start', 'reset', 'frame', 'mirror', 'end'), u64 payload bytes, payload; little-endian" },
+				{ "records", "each: tag 8 bytes ('header', 'start', 'reset', 'frame', 'end'), u64 payload bytes, payload; little-endian" },
 				{ "header", "u32 format version, u32 n + n u32 struct sizes (Config, LightIn, RoomBox, GpuSource, MaskEntry, Stats, Reach), u32 length + build text" },
 				{ "start / end", "the Selector state blob v3 (Selector::StateBlob) before the first / after the last recorded Select" },
 				{ "reset", "u32 n + n u8 kinds (1 Clear, 2 ForgetHistory), in call order, before the next frame record (or end)" },
 				{ "frame",
 					"frame u32, camera 3xf64, viewProj 16xf32, rect 4xf32; Config raw (sizeof below), forced: u8 set + u64 n + n ptr, owners: u8 set + u64 n + n (ptr u64, "
-					"u32), reachPoint: u8 set + 3xf64; FrameIn: sceneReady, listOk, keepSlotlessLit, mirror, oldClassify u8 each, classifyBudget u32, player ptr, "
+					"u32), reachPoint: u8 set + 3xf64; FrameIn: sceneReady, listOk, keepSlotlessLit, oldClassify u8 each, classifyBudget u32, player ptr, "
 					"msPerTick f64, u64 n + n LightIn raw, u64 n + n RoomBox raw; u64 n + n QPC i64 (every value Select read, in order); u64 outputs bytes + "
 					"PutOutputs (scan u32, GpuSource[64] raw, tags u64 n + (ptr, u32), mask entries u64 n + raw, motion 64 u8, beams 64 ptr, fill 64 u8, emitterSlots "
-					"u64, decisions u64 n + (ptr, u16), Stats raw, reach u64 n + Reach raw, asks: classify u64 n + (ptr, f32), history u64 n + (ptr, ptr, u32, ptr), "
-					"presence u64 n + ptr)" },
-				{ "mirror", "u32 game frame, u8 adopted (the selector mirror replaced that frame's outputs after they were recorded)" },
+					"u64, decisions u64 n + (ptr, u16), Stats raw, reach u64 n + Reach raw, asks: classify u64 n + (ptr, f32))" },
 				{ "sizeof", sizes }, { "frames", s.frames }, { "lights", s.lightsTotal }, { "oldClassifyFrames", s.oldClassifyFrames },
-				{ "resets", s.resetsRecorded }, { "mirrorRecords", s.mirrorRecords }, { "mirrorAdoptedFrames", s.adopted }, { "bytes", s.bytes }, { "error", s.error } };
+				{ "resets", s.resetsRecorded }, { "bytes", s.bytes }, { "error", s.error } };
 			std::ofstream out(s.folder / "lightrec" / "layout.json", std::ios::trunc);
 			out << layout.dump(1);
 			out.close();
@@ -231,8 +225,33 @@ namespace RayTracingLightRec
 			s.active = false;
 			s.finished = true;
 			s.pendingOpen = false;
-			s.mirrorPending = false;
 			s.qpcSource = nullptr;
+		}
+
+		/// The bytes of a format 2 / 3 recording's outputs up to the end of asks.classify, PutOutputs' last section (after it those formats hold the
+		/// history asks, u64 n + (ptr, ptr, u32, ptr), and the presence asks, u64 n + ptr, to the last byte). 0: the sections do not add up.
+		std::size_t OutputsWithoutOldAsks(const std::vector<std::uint8_t>& a_outputs)
+		{
+			Cur c{ a_outputs.data(), a_outputs.data() + a_outputs.size() };
+			const auto skip = [&](std::uint64_t a_bytes) {
+				if (!c.ok || static_cast<std::uint64_t>(c.end - c.p) < a_bytes)
+					c.ok = false;
+				else
+					c.p += a_bytes;
+			};
+			const auto list = [&](std::size_t a_unit) { skip(c.Count(a_unit) * a_unit); };
+			skip(sizeof(std::uint32_t) + sizeof(P::GpuSource) * P::kMaxSources);                                            // scan, sources
+			list(sizeof(std::uint64_t) + sizeof(std::uint32_t));                                                            // tags
+			list(sizeof(P::MaskEntry));                                                                                     // maskEntries
+			skip(P::kMaxSources + sizeof(std::uint64_t) * P::kMaxSources + P::kMaxSources + sizeof(std::uint64_t));         // motion, beams, fill, emitterSlots
+			list(sizeof(std::uint64_t) + sizeof(std::uint16_t));                                                            // decisions
+			skip(sizeof(P::Stats));                                                                                         // stats
+			list(sizeof(P::Reach));                                                                                         // reach
+			list(sizeof(std::uint64_t) + sizeof(float));                                                                    // asks.classify
+			const auto kept = static_cast<std::size_t>(c.p - a_outputs.data());
+			list(3 * sizeof(std::uint64_t) + sizeof(std::uint32_t));  // the history asks
+			list(sizeof(std::uint64_t));                              // the presence asks
+			return c.ok && c.p == c.end ? kept : 0;
 		}
 	}
 
@@ -293,7 +312,6 @@ namespace RayTracingLightRec
 	std::uint32_t Frames() { return S().frames; }
 	std::uint64_t Bytes() { return S().bytes; }
 	std::string Error() { return S().error; }
-	const std::vector<std::uint32_t>& AdoptedFrames() { return S().adopted; }
 
 	void BeforeSelect(const P::Selector& a_selector, const P::Config& a_config, const double a_camera[3], const float a_viewProj[16], const float a_rect[4],
 		std::uint32_t a_frame, P::FrameIn& io_in)
@@ -301,7 +319,6 @@ namespace RayTracingLightRec
 		auto& s = S();
 		if (!s.active)
 			return;
-		s.mirrorPending = false;
 		if (s.full) {
 			End(&a_selector);  // the state after the last recorded Select, before this one
 			return;
@@ -338,7 +355,6 @@ namespace RayTracingLightRec
 		b.Pod<std::uint8_t>(io_in.sceneReady);
 		b.Pod<std::uint8_t>(io_in.listOk);
 		b.Pod<std::uint8_t>(io_in.keepSlotlessLit);
-		b.Pod<std::uint8_t>(io_in.mirror);
 		b.Pod<std::uint8_t>(io_in.classify ? 1 : 0);
 		b.Pod(io_in.classifyBudget);
 		b.Ptr(io_in.player);
@@ -404,18 +420,6 @@ namespace RayTracingLightRec
 			b.Ptr(c.light);
 			b.Pod(c.radius);
 		}
-		mark("asks.history");
-		b.Pod<std::uint64_t>(a_asks.history.size());
-		for (const auto& h : a_asks.history) {
-			b.Ptr(h.light);
-			b.Ptr(h.historyNiLight);
-			b.Pod(h.historySerial);
-			b.Ptr(h.niLight);
-		}
-		mark("asks.presence");
-		b.Pod<std::uint64_t>(a_asks.presence.size());
-		for (const auto* l : a_asks.presence)
-			b.Ptr(l);
 	}
 
 	void AfterSelect(const P::Selector& a_selector, std::uint32_t a_scan, const P::GpuSource* a_sources, const P::SelectorAsks& a_asks)
@@ -435,26 +439,8 @@ namespace RayTracingLightRec
 		b.Raw(outputs.data(), outputs.size());
 		WriteRecord(kTagFrame, s.pending);
 		++s.frames;
-		std::memcpy(&s.lastFrame, s.pending.data(), sizeof(s.lastFrame));
-		s.mirrorPending = true;
 		if (s.maxFrames > 0 && s.frames >= s.maxFrames)
-			s.full = true;  // closes at the next End or Select (after this frame's mirror record)
-	}
-
-	void Mirror(std::uint32_t a_frame, bool a_adopted)
-	{
-		auto& s = S();
-		if (!s.active || !s.mirrorPending || a_frame != s.lastFrame)
-			return;
-		s.mirrorPending = false;
-		std::vector<std::uint8_t> payload;
-		Buf b{ payload };
-		b.Pod(a_frame);
-		b.Pod<std::uint8_t>(a_adopted ? 1 : 0);
-		WriteRecord(kTagMirror, payload);
-		++s.mirrorRecords;
-		if (a_adopted)
-			s.adopted.push_back(a_frame);
+			s.full = true;  // closes at the next End or Select
 	}
 
 	bool Read(const std::filesystem::path& a_folder, Recording& o_recording, std::string& o_error)
@@ -478,6 +464,7 @@ namespace RayTracingLightRec
 			const std::uint8_t* payloadEnd = c.p + size;
 			Cur r{ c.p, payloadEnd };
 			const auto is = [&](const char(&a_tag)[8]) { return std::memcmp(tag, a_tag, 8) == 0; };
+			const bool oldFormat = o_recording.version < 4;  // (after the header)
 			if (!header) {
 				// (B8.SF3) The header comes first: format version and struct sizes must match this build.
 				if (!is(kTagHeader)) {
@@ -521,15 +508,8 @@ namespace RayTracingLightRec
 					o_error = "lightrec: reset record malformed";
 					return false;
 				}
-			} else if (is(kTagMirror)) {
-				const auto frame = r.Get<std::uint32_t>();
-				const bool adopted = r.Get<std::uint8_t>() != 0;
-				if (!r.ok || r.p != r.end || o_recording.frames.empty() || o_recording.frames.back().frame != frame) {
-					o_error = std::format("lightrec: mirror record for frame {} does not follow that frame's record", frame);
-					return false;
-				}
-				o_recording.frames.back().mirrorRecorded = true;
-				o_recording.frames.back().mirrorAdopted = adopted;
+			} else if (oldFormat && is(kTagMirror)) {
+				// Formats 2 and 3: the record of the check that ran beside the selection. Not read.
 			} else if (is(kTagFrame)) {
 				Frame& fr = o_recording.frames.emplace_back();
 				fr.resetsBefore = std::exchange(pendingResets, {});
@@ -554,7 +534,8 @@ namespace RayTracingLightRec
 				fr.in.sceneReady = r.Get<std::uint8_t>() != 0;
 				fr.in.listOk = r.Get<std::uint8_t>() != 0;
 				fr.in.keepSlotlessLit = r.Get<std::uint8_t>() != 0;
-				fr.in.mirror = r.Get<std::uint8_t>() != 0;
+				if (oldFormat)
+					r.Get<std::uint8_t>();  // the mirror byte
 				fr.oldClassify = r.Get<std::uint8_t>() != 0;
 				r.Pod(fr.in.classifyBudget);
 				r.Ptr(fr.in.player);
@@ -576,6 +557,14 @@ namespace RayTracingLightRec
 				if (!r.ok || r.p != r.end) {
 					o_error = std::format("lightrec: frame record {} malformed", o_recording.frames.size() - 1);
 					return false;
+				}
+				if (oldFormat) {
+					const std::size_t kept = OutputsWithoutOldAsks(fr.outputs);
+					if (kept == 0) {
+						o_error = std::format("lightrec: frame record {}: its outputs' sections do not add up", o_recording.frames.size() - 1);
+						return false;
+					}
+					fr.outputs.resize(kept);
 				}
 			} else {
 				o_error = std::format("lightrec: unknown record tag at byte {}", c.p - file.data() - 16);

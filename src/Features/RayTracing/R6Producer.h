@@ -129,8 +129,8 @@ namespace RayTracingR6
 namespace RayTracingPointLights
 {
 	/// (R6) SelectOnEngine's twin for New Rules: Light Selection (SelectorEngine.cpp): the registry's holder (the producer's entries), Gather (the same
-	/// inputs as the old Selector), the producer, its census asks repeated, the census trim. The light-input recording (LightRec) and the Mirror Check
-	/// record and compare the old Selector only: neither runs on these frames.
+	/// inputs as Selector::Select), the producer, its census asks repeated, the census trim. The light-input recording (LightRec) records
+	/// Selector::Select only: it does not run on these frames.
 	std::uint32_t SelectOnEngineR6(Selector& a_selector, RayTracingR6::Producer& a_producer, const Config& a_config, const double a_camera[3], const float a_rect[4],
 		std::uint32_t a_frame, GpuSource* o_sources);
 }

@@ -4,13 +4,7 @@
 // frame" (the frame list), of light identity (LightRegistryCore::IdentityTable) and of presence (Light Limit Fix's A2 table, moved here
 // verbatim; its views PresenceShare / EffectiveLodDimmer / OrdinaryLodDimmer). Render thread only (every consumer is: Ray Tracing's
 // Prepass, Light Limit Fix's Prepass, Window Light). Light Limit Fix stays the uploader.
-//
-// Light Registry Mirror Check (S21.4; TEMPORARY, delete in S2.2 with LegacyLights): while on (default, not saved), the pre-S2.1 code runs
-// beside the registry (each consumer's own walk of the engine lists, the frozen A2 copy, the old lodDimmer functions, the old History
-// identity test) and the consumer uses the LEGACY result wherever the two differ, so behaviour stays that of cd27bce70. Mismatches are
-// counted (status line, F7 lr_mirror_mismatches) and the first of each kind is logged.
 
-#include "Utils/LegacyLights.h"
 #include "Utils/LightCensus.h"
 #include "Utils/LightRegistryCore.h"
 #include "Utils/LightRegistryGpu.h"
@@ -30,24 +24,7 @@ namespace Util::LightRegistry
 	std::uint32_t WorldThreadId(const char** o_source = nullptr);  // o_source: which one, for the log
 
 	using LiveTable = LightRegistryCore::PresenceTable<LightLimitFix::LightData, LookTraits>;
-	using LegacyTable = LegacyLights::A2;  // TEMPORARY (S2.2: delete)
 	using Copy = LightRegistryCore::CopyOut<LightLimitFix::LightData>;
-
-	/// What the Mirror Check compares (S21.4).
-	enum class Kind : std::uint8_t
-	{
-		List,
-		PresenceLight,
-		PresenceCopies,
-		PresenceShare,
-		LodDimmer,
-		HistoryIdentity,
-		Trait,        // (S2.2 C1) the census classifier cache (TEMPORARY, S2.2b: delete with the Mirror Check)
-		Directional,  // (S2.2 C6) the sun / moon hand-over (TEMPORARY, S2.2b: delete with the Mirror Check)
-		Selector,     // (S3.1a C7) RT's point-light selection against the frozen copy (TEMPORARY: delete with LegacyPointLights.cpp)
-		Count
-	};
-	[[nodiscard]] const char* KindName(Kind a_kind);
 
 	/// (S2.2 C6) The bodies of the sun / moon hand-over (SkySync::Caster's values, in its order).
 	enum class DirectionalCaster : std::uint8_t
@@ -76,17 +53,11 @@ namespace Util::LightRegistry
 		/// first consumer (raw pointers, as each consumer's own walk kept them; valid within the frame's prepasses, until ReleaseFrame). False: the
 		/// engine lists could not be read.
 		bool FrameLights(std::vector<RE::BSLight*>& o_lights);
-		/// The list a consumer works on: the frame list, verified while the Mirror Check runs against the consumer's own walk (pre-S2.1),
-		/// which is used instead when the two differ (verify-then-trust, spec-s21 §3.3). a_consumer names it in the mismatch detail.
-		bool ConsumerLights(const char* a_consumer, std::vector<RE::BSLight*>& o_lights);
 		/// The last consumer of the frame (Light Limit Fix's upload) drops the list (a later call this frame walks the lists again).
 		void ReleaseFrame();
 
 		// ---- identity ----
 		[[nodiscard]] std::uint32_t SerialOf(const RE::BSLight* a_light) const { return identity_.SerialOf(a_light); }
-		/// Ray Tracing's History reset ("a new light at the address of an old one"): the registry's serial differs from the one the History
-		/// was made with. While the Mirror Check runs, the pre-S2.1 rule (the History's NiLight differs) decides when the two disagree.
-		bool HistoryReset(const RE::BSLight* a_light, const void* a_historyNiLight, std::uint32_t a_historySerial, const void* a_niLight);
 		[[nodiscard]] const LightRegistryCore::IdentityTable& Identity() const { return identity_; }
 
 		// ---- traits (S2.2) ----
@@ -132,8 +103,7 @@ namespace Util::LightRegistry
 		[[nodiscard]] ID3D11ShaderResourceView* GpuPrevToCurrentSrv() const { return gpuMapSrv_.get(); }
 
 		// ---- sun and moon (S2.2 C6) ----
-		/// The hand-over that drives the directional entries (Sky Sync steps it; SkySync::CombinedHandover moved, its copy kept beside it
-		/// while the Mirror Check runs, kind Directional).
+		/// The hand-over that drives the directional entries and the Combined light model's direction (Sky Sync steps it).
 		SunMoonHandover& Handover() { return handover_; }
 		/// Sky Sync, after its hand-over step: each body's direction and strength, and the result (the directional entries).
 		void SetDirectional(const RE::NiPoint3 a_dirs[3], const float a_strength[3], DirectionalCaster a_dominant, float a_weight);
@@ -141,81 +111,33 @@ namespace Util::LightRegistry
 
 		// ---- presence ----
 		LiveTable& Presence() { return presence_; }
-		LegacyTable& LegacyPresence() { return legacyPresence_; }  // TEMPORARY (S2.2: delete)
-		/// (53s) How far a light had faded in at the last Light Limit Fix upload (LightLimitFix::PresenceShare's contract).
-		float PresenceShare(const RE::BSLight* a_light);
-		/// (S3.1a C6) PresenceShare's answer without counting a Mirror Check disagreement (the Selector's Gather; Select's asks repeat PresenceShare).
-		float PeekPresenceShare(const RE::BSLight* a_light);
-		/// (53s) The lodDimmer Light Limit Fix and Ray Tracing's selection use for a light (LightLimitFix::EffectiveLodDimmer's contract).
-		float EffectiveLodDimmer(RE::BSLight* a_light);
-		/// (53s) The ordinary-light distance fade at this light's distance (LightLimitFix::OrdinaryLodDimmer's contract).
+		/// (53s) Lights Fade In and Out: how far a light had faded in at the last Light Limit Fix upload (smoothed level / its target, 0 - 1; 0 for
+		/// a light not tracked: new to the lists); -1 when Lights Fade In and Out is off (Ray Tracing's Fade Without Flashes then has nothing to
+		/// follow).
+		[[nodiscard]] float PresenceShare(const RE::BSLight* a_light) const;
+		/// (53s) The lodDimmer Light Limit Fix, Ray Tracing's selection and the published importance use for a light: the engine's, or for an omni /
+		/// hemi shadow light with Keep Lit: Also Beyond Shadow Distance, max(engine, OrdinaryLodDimmer).
+		static float EffectiveLodDimmer(RE::BSLight* a_light);
+		/// (53s) The fade an ordinary (non-shadow) light gets at this light's distance from the camera: indoors the cell's light fade distances
+		/// (its lighting template's when it inherits them): 1 before Light Fade Begin, linear to 0 at Light Fade End; outdoors the game's
+		/// fLightLODStartFade / fLightLODRange (read at run time): 1 - ((d - start) / range)^2 past start.
 		static float OrdinaryLodDimmer(const RE::BSLight* a_light);
-		/// (S2.2 C4) EffectiveLodDimmer's registry side without the Mirror Check (importance reads it).
-		static float LiveLodDimmer(RE::BSLight* a_light);
 
-		// ---- Mirror Check (TEMPORARY, S2.2: delete) ----
-		/// Whether this frame runs the legacy code beside the registry (latched at the frame's first call).
-		[[nodiscard]] bool MirrorActive();
-		/// The menu switch: off stops the check for the session (the legacy state is no longer advanced, so it cannot resume).
-		void SetMirrorWanted(bool a_on);
-		[[nodiscard]] bool MirrorWanted() const { return mirrorWanted_; }
-		[[nodiscard]] bool MirrorStopped() const { return mirrorStopped_; }
-		/// (S2.1-fix SF2) Counts a mismatch; a_detail (a callable returning the detail text) is called only for the first mismatch of its kind
-		/// in a frame, so a lasting divergence costs a counter per light, not a formatted string.
-		template <class Detail>
-		void Mismatch(Kind a_kind, Detail&& a_detail)
-		{
-			if (CountMismatch(a_kind))
-				RecordMismatch(a_kind, a_detail());
-		}
-		/// Adds the QPC time of mirror-only work to this frame's cost.
-		void AddMirrorTicks(std::int64_t a_ticks)
-		{
-			costTicksThisFrame_ += a_ticks;
-			costTicksForTrace_ += a_ticks;
-		}
-		[[nodiscard]] std::string MirrorStatus() const;
-		[[nodiscard]] std::uint32_t MirrorMismatchesLastFrame() const { return mismatchesLastFrame_; }
-		[[nodiscard]] std::uint64_t MirrorMismatchesTotal() const { return mismatchesTotal_; }
-		/// (S2.1-fix) Light Limit Fix, after its copies: PresenceShare compared for every key of both tables (whatever Ray Tracing asks).
-		void SweepPresenceShare();
-		/// F7 lr_mirror_mismatches / lr_mirror_ms / lr_cost_ms: the values since the previous trace row (one row per frame while tracing).
-		std::uint32_t TakeTraceMismatches()
-		{
-			const std::uint32_t n = mismatchesForTrace_;
-			mismatchesForTrace_ = 0;
-			return n;
-		}
-		double TakeTraceMirrorMs();
+		// ---- cost ----
+		/// This frame list's cost and size (F7 header): the last frame's and the average ms, the lights listed, carried over and new.
+		[[nodiscard]] std::string CostStatus() const;
+		/// F7 lr_cost_ms: the value since the previous trace row (one row per frame while tracing).
 		double TakeTraceCostMs();
 		/// (S2.1-fix) A trace starts: the per-row counters start from zero.
 		void OnTraceStart();
-		[[nodiscard]] double MirrorCostLastFrameMs() const { return costLastFrameMs_; }
-		[[nodiscard]] double CostLastFrameMs() const { return permanentLastFrameMs_; }
 
 		// ---- holders (S2.1-fix SF1) ----
 		/// A consumer that keeps per-light state keyed by address registers here; the identity table never trims an address a holder holds.
 		void SetHolder(Holder a_holder, std::function<bool(const void*)> a_holds) { holders_[static_cast<int>(a_holder)] = std::move(a_holds); }
 
-		/// RAII: the enclosed mirror-only work counts toward the cost.
-		class MirrorTimer
-		{
-		public:
-			explicit MirrorTimer(bool a_on);
-			~MirrorTimer();
-			MirrorTimer(const MirrorTimer&) = delete;
-			MirrorTimer& operator=(const MirrorTimer&) = delete;
-
-		private:
-			std::int64_t start_ = 0;  // 0: not timing (off, or nested inside another MirrorTimer)
-			bool on_ = false;         // (S3.1a-fix N1) counted in the nesting depth
-		};
-
 	private:
-		void Tick();  // the frame roll-over (counters, cost, the latched switch)
+		void Tick();  // the frame roll-over (cost, the latched switch)
 		static bool CollectLists(std::vector<RE::BSLight*>* o_lights);
-		bool CountMismatch(Kind a_kind);  // true: the first of its kind this frame (format the detail)
-		void RecordMismatch(Kind a_kind, const std::string& a_detail);
 		[[nodiscard]] bool Held(const void* a_light) const;
 		// (S2.2 C2) Classify Lights During Loading.
 		enum class PassWhy : std::uint8_t
@@ -281,7 +203,6 @@ namespace Util::LightRegistry
 		LightRegistryCore::IdentityTable identity_;
 		LightRegistryCore::TraitCache<LightCensus::ClassEntry> traits_;  // (S2.2 C1)
 		LiveTable presence_;
-		LegacyTable legacyPresence_;  // TEMPORARY (S2.2: delete)
 		std::uint32_t tickFrame_ = UINT32_MAX;
 		std::uint32_t listFrame_ = UINT32_MAX;
 		std::uint32_t identityFrame_ = UINT32_MAX;
@@ -291,27 +212,9 @@ namespace Util::LightRegistry
 		std::vector<LightRegistryCore::ListItem> items_;
 		std::function<bool(const void*)> holders_[static_cast<int>(Holder::Count)];
 
-		bool mirrorWanted_ = true;
-		bool mirrorStopped_ = false;
-		bool mirrorThisFrame_ = false;
-		std::string mirrorOffReason_;  // why the check does not run (empty: it runs, or the switch stopped it)
-		bool fadeOffThisFrame_ = false;  // Lights Fade In and Out off (or Light Limit Fix not loaded): the presence kinds compare nothing
-		std::uint32_t mismatchesThisFrame_ = 0, mismatchesLastFrame_ = 0, mismatchesForTrace_ = 0;
-		std::uint64_t mismatchesTotal_ = 0;
-		std::uint64_t mismatchesByKind_[static_cast<int>(Kind::Count)]{};
-		std::uint32_t detailFrame_[static_cast<int>(Kind::Count)]{};  // the frame whose first mismatch of the kind was formatted (+1)
-		bool loggedKind_[static_cast<int>(Kind::Count)]{};
-		std::string lastMismatch_;
-		std::int64_t costTicksThisFrame_ = 0, costTicksForTrace_ = 0;
+		std::int64_t costTicksThisFrame_ = 0, costTicksForTrace_ = 0;  // list walk, reads, observe pass, list copies
 		double costLastFrameMs_ = 0.0, costEmaMs_ = -1.0;
-		std::int64_t permanentTicksThisFrame_ = 0, permanentTicksForTrace_ = 0;  // list walk, reads, observe pass, list copies
-		double permanentLastFrameMs_ = 0.0, permanentEmaMs_ = -1.0;
 	};
 
 	inline Registry& Get() { return Registry::Get(); }
-
-	/// Bit-for-bit equality of two light records (each field's bits; padding ignored). On a difference, o_field names the first one.
-	bool SameLight(const LightLimitFix::LightData& a, const LightLimitFix::LightData& b, const char** o_field = nullptr);
-	/// A light record as text for a mismatch log (hex bits of each field).
-	std::string LightText(const LightLimitFix::LightData& a_light);
 }

@@ -2,8 +2,6 @@
 
 #include <array>
 #include <cstdint>
-#include <cstring>      // (S3.1a-fix SF1) AdoptOutputs
-#include <type_traits>  // (S3.1a-fix SF1) AdoptOutputs
 #include <unordered_map>
 #include <vector>
 
@@ -289,7 +287,7 @@ namespace RayTracingPointLights
 		// nearest-slot reuse never takes a slot other lights still show; a new slot starts from each light's remembered shown strength (decayed at
 		// the fade rate, kShownMemorySeconds); groups that showed a shadow get new slots first; an engine shadow-map light in a new slot fades in
 		// like the others; the strength sent changes by at most one fade step a frame (the distance band at the traced, gliding position); a light
-		// Light Limit Fix fades in never gets more unshadowed light on occluded surfaces than it had (LightLimitFix::PresenceShare).
+		// Light Limit Fix fades in never gets more unshadowed light on occluded surfaces than it had (the light registry's PresenceShare).
 		bool fadeNoFlash = false;
 		// (46x, always since 47m) The window-beam radius is Util::LightCensus::kWindowBeamRadiusWide (Wider Window Beam Detection).
 		// Skip Lights Behind Portals (interiors with room bounds) with the per-pixel room box: a portal-strict light none of whose
@@ -538,8 +536,6 @@ namespace RayTracingPointLights
 			pairRequests_.clear();
 		}
 		[[nodiscard]] const Stats& GetStats() const { return stats_; }
-		/// (S3.1a-fix B1) The start tick of the last Select (SelectorMirror hands it to the frozen copy, so both take the same time step).
-		[[nodiscard]] std::int64_t LastSelectQpc() const { return lastSelectQpc_; }
 		/// (46c) This frame's engine shadow lights with a source (interiors only; empty outdoors).
 		[[nodiscard]] const std::vector<MaskEntry>& MaskEntries() const { return maskEntries_; }
 		/// (46d) Per slot, how much of the denoiser's history to drop this frame (0 = keep it, 255 = none: a new source
@@ -565,7 +561,7 @@ namespace RayTracingPointLights
 		}
 		/// (46x) This frame's decision for a light of the 46x classes (Decision | why << 8; 0 = none). Render thread.
 		[[nodiscard]] std::uint16_t DecisionFor(const RE::BSLight* a_light) const;
-		/// (S3.1a C7) The last Select's tags and 46x decisions (sorted by pointer), for the Mirror Check's kind "selector".
+		/// (S3.1a C7) The last Select's tags and 46x decisions (sorted by pointer), for the light-input recording (LightRec.h).
 		[[nodiscard]] const std::vector<std::pair<const RE::BSLight*, std::uint32_t>>& Tags() const { return tags_; }
 		[[nodiscard]] const std::vector<std::pair<const RE::BSLight*, std::uint16_t>>& Decisions() const { return decisions_; }
 		/// (54b) Scene snapshot: this frame's selection as a diagnostic (slots, per-light smoothed / steady values, tags).
@@ -582,35 +578,6 @@ namespace RayTracingPointLights
 		/// (50a) Per slot the fill emitter radius / kFillEmitterByteUnits (0 = not a fill source), for the denoiser's penumbra width.
 		/// (50o) + with the remainder ray, a merged group's area emitter radius (same encoding).
 		[[nodiscard]] const std::array<std::uint8_t, kMaxSources>& FillEmitterBytes() const { return fillEmitter_; }
-		/// (S3.1a-fix SF1) TEMPORARY (SelectorMirror only; delete with LegacyPointLights): on a divergence the frozen copy's result wins
-		/// completely for that frame (the control result is the one returned): every per-frame output a consumer reads -- tags, 46x decisions,
-		/// mask entries, slot motion, slot beams, fill emitter bytes, emitter slots, reach list, probe labels, stats (cpuMs kept) -- is replaced
-		/// by the frozen copy's; the sources and the scan are swapped by the caller. The selection memory (slots, history) stays the live one.
-		template <class Frozen>
-		void AdoptOutputs(const Frozen& a_frozen)
-		{
-			const auto copyPods = [](auto& o_to, const auto& a_from) {
-				using To = typename std::remove_reference_t<decltype(o_to)>::value_type;
-				using From = typename std::remove_cvref_t<decltype(a_from)>::value_type;
-				static_assert(sizeof(To) == sizeof(From) && std::is_trivially_copyable_v<To> && std::is_trivially_copyable_v<From>);
-				o_to.resize(a_from.size());
-				if (!a_from.empty())
-					std::memcpy(o_to.data(), a_from.data(), sizeof(To) * a_from.size());
-			};
-			tags_.assign(a_frozen.Tags().begin(), a_frozen.Tags().end());
-			decisions_.assign(a_frozen.Decisions().begin(), a_frozen.Decisions().end());
-			copyPods(maskEntries_, a_frozen.MaskEntries());
-			copyPods(reach_, a_frozen.Reaching());
-			copyPods(slotLabels_, a_frozen.SlotLabels());
-			motion_ = a_frozen.SlotMotion();
-			slotBeams_ = a_frozen.SlotBeams();
-			fillEmitter_ = a_frozen.FillEmitterBytes();
-			emitterSlots_ = a_frozen.EmitterSlots();
-			static_assert(sizeof(stats_) == sizeof(a_frozen.GetStats()) && std::is_trivially_copyable_v<Stats>);
-			const float cpuMs = stats_.cpuMs;
-			std::memcpy(&stats_, &a_frozen.GetStats(), sizeof(stats_));
-			stats_.cpuMs = cpuMs;
-		}
 
 	private:
 		/// (R6, specs\spec-r6-r8.md 2.2) New Rules: Light Selection fills this Selector's per-frame outputs (tags, mask entries, slot motion, beams,

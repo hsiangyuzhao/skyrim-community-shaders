@@ -811,11 +811,8 @@ namespace Util::LightCensus
 			return Category::Unknown;
 		}
 
-		// (S2.2 C1) TEMPORARY (S2.2b: delete): the pre-S2.2 container, kept only for the Mirror Check (kind "Trait"); the live cache is
-		// the light registry's TraitCache.
-		std::unordered_map<const RE::BSLight*, ClassEntry> g_classCache;
+		// (S2.2 C1) The classifier cache is the light registry's TraitCache.
 		std::uint64_t g_classReads = 0;
-		std::uint32_t g_classLastTrim = 0;
 
 		/// The light's NiLight and owner (validation of a cache entry), SEH-protected.
 		bool ReadIdentity(RE::BSLight* a_light, RE::NiLight** o_niLight, RE::TESObjectREFR** o_owner)
@@ -1562,15 +1559,6 @@ namespace Util::LightCensus
 		return i < std::size(kNames) ? kNames[i] : "unknown";
 	}
 
-	void TouchLegacy(const void* a_light, const void* a_niLight, const void* a_owner, std::uint32_t a_frame)
-	{
-		// TEMPORARY (S2.2b: delete with g_classCache)
-		if (!Util::LightRegistry::Get().MirrorActive())
-			return;
-		if (auto it = g_classCache.find(static_cast<const RE::BSLight*>(a_light)); it != g_classCache.end() && it->second.niLight == a_niLight && it->second.owner == a_owner)
-			it->second.lastFrame = a_frame;
-	}
-
 	bool PeekCached(RE::BSLight* a_light, ClassEntry* o_entry)
 	{
 		static_assert(kWindowGlowRadius == 128.0f, "CachedCategory (LightCensus.h) repeats kWindowGlowRadius");
@@ -1578,13 +1566,7 @@ namespace Util::LightCensus
 		RE::TESObjectREFR* owner = nullptr;
 		if (!a_light || !ReadIdentity(a_light, &niLight, &owner))
 			return false;
-		auto& registry = Util::LightRegistry::Get();
-		const ClassEntry* hit = registry.Traits().Peek(a_light, niLight, owner);
-		if (registry.MirrorActive()) {
-			// ClassifyCached's choice (legacy wins), without marking the legacy entry or counting a difference.
-			const auto it = g_classCache.find(a_light);
-			hit = it != g_classCache.end() && it->second.niLight == niLight && it->second.owner == owner ? &it->second : nullptr;
-		}
+		const ClassEntry* hit = Util::LightRegistry::Get().Traits().Peek(a_light, niLight, owner);
 		if (!hit)
 			return false;
 		*o_entry = *hit;
@@ -1606,30 +1588,9 @@ namespace Util::LightCensus
 		// are beams over 4096 units with the wider rule (always, 47m). The cached decision is the one without it (46w).
 		// (S3.1a C6) The rule moved to CachedCategory (LightCensus.h), unchanged.
 		const auto categoryOf = [a_radius](const ClassEntry& a_entry) { return CachedCategory(a_entry, a_radius); };
-		// (S2.2 C1) The cache is the light registry's (TraitCache, the same statements). While the Mirror Check runs the pre-S2.2 container
-		// is kept beside it, fed the same reads, and decides (legacy wins); kind "Trait" counts a difference.
-		auto& registry = Util::LightRegistry::Get();
-		auto& cache = registry.Traits();
-		const ClassEntry* hit = cache.Find(a_light, niLight, owner, a_frame);
-		const bool mirror = registry.MirrorActive();
-		if (mirror) {
-			Util::LightRegistry::Registry::MirrorTimer timer(true);
-			const ClassEntry* legacy = nullptr;
-			if (auto it = g_classCache.find(a_light); it != g_classCache.end() && it->second.niLight == niLight && it->second.owner == owner) {
-				auto& e = it->second;
-				e.lastFrame = a_frame;
-				legacy = &e;
-			}
-			if ((legacy != nullptr) != (hit != nullptr) || (legacy && !SameEntry(*legacy, *hit)))
-				registry.Mismatch(Util::LightRegistry::Kind::Trait, [&] {
-					return std::format("light {:016X} (NiLight {:016X}, owner {:016X}) frame {}: registry {}, legacy {}", reinterpret_cast<std::uintptr_t>(a_light),
-						reinterpret_cast<std::uintptr_t>(niLight), reinterpret_cast<std::uintptr_t>(owner), a_frame,
-						hit ? std::format("cached (category {}, last asked {})", static_cast<int>(hit->category), hit->lastFrame) : std::string("not cached"),
-						legacy ? std::format("cached (category {}, last asked {})", static_cast<int>(legacy->category), legacy->lastFrame) : std::string("not cached"));
-				});
-			hit = legacy;  // legacy wins
-		}
-		if (hit) {
+		// (S2.2 C1) The cache is the light registry's (TraitCache).
+		auto& cache = Util::LightRegistry::Get().Traits();
+		if (const ClassEntry* hit = cache.Find(a_light, niLight, owner, a_frame)) {
 			o_category = categoryOf(*hit);
 			if (o_traits)
 				*o_traits = hit->traits;
@@ -1707,8 +1668,6 @@ namespace Util::LightCensus
 			}
 		}
 		cache.Insert(a_light, e);
-		if (mirror)
-			g_classCache[a_light] = e;  // TEMPORARY (S2.2b: delete)
 		o_category = categoryOf(e);
 		if (o_traits)
 			*o_traits = e.traits;
@@ -1717,33 +1676,8 @@ namespace Util::LightCensus
 
 	void TrimClassifierCache(std::uint32_t a_frame, std::uint32_t a_maxAge)
 	{
-		// (S2.2 C1) The registry's cache (TraitCache::Trim: the statements below, moved); the pre-S2.2 container beside it while the Mirror
-		// Check runs (its size after the trim compared).
-		auto& registry = Util::LightRegistry::Get();
-		registry.Traits().Trim(a_frame, a_maxAge);
-		if (!registry.MirrorActive())
-			return;
-		Util::LightRegistry::Registry::MirrorTimer timer(true);
-		// Every 64 frames is enough: the entries are small and validated on every lookup.
-		if (!(a_frame - g_classLastTrim < 64u && g_classCache.size() < 8192)) {
-			g_classLastTrim = a_frame;
-			std::erase_if(g_classCache, [&](const auto& a_entry) { return a_frame - a_entry.second.lastFrame > a_maxAge; });
-		}
-		if (g_classCache.size() != registry.Traits().Size())
-			registry.Mismatch(Util::LightRegistry::Kind::Trait,
-				[&] { return std::format("trim at frame {}: registry {} entries, legacy {}", a_frame, registry.Traits().Size(), g_classCache.size()); });
-	}
-
-	bool SameEntry(const ClassEntry& a_a, const ClassEntry& a_b)
-	{
-		const auto& s = a_a.traits;
-		const auto& t = a_b.traits;
-		return a_a.niLight == a_b.niLight && a_a.owner == a_b.owner && a_a.category == a_b.category && a_a.window == a_b.window && a_a.spot == a_b.spot &&
-		       a_a.wsuSpot == a_b.wsuSpot && a_a.lastFrame == a_b.lastFrame && std::bit_cast<std::uint32_t>(s.moveAmplitude) == std::bit_cast<std::uint32_t>(t.moveAmplitude) &&
-		       s.lighResolved == t.lighResolved && s.flickers == t.flickers && s.meshlessNamedFixture == t.meshlessNamedFixture &&
-		       std::bit_cast<std::uint32_t>(s.nearMeshDistance) == std::bit_cast<std::uint32_t>(t.nearMeshDistance) && s.meshlessPlaced == t.meshlessPlaced &&
-		       s.visibleFixture == t.visibleFixture && s.lightPlacer == t.lightPlacer && std::memcmp(s.label, t.label, sizeof(s.label)) == 0 && s.negative == t.negative &&
-		       s.fillPluginOnly == t.fillPluginOnly && s.fillFixtureWord == t.fillFixtureWord && s.fillDirectName == t.fillDirectName && s.wsu == t.wsu;
+		// (S2.2 C1) The registry's cache.
+		Util::LightRegistry::Get().Traits().Trim(a_frame, a_maxAge);
 	}
 
 	std::uint32_t ClassifierCacheSize() { return static_cast<std::uint32_t>(Util::LightRegistry::Get().Traits().Size()); }

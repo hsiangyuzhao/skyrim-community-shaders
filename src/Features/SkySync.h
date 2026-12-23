@@ -145,42 +145,6 @@ private:
 	/// Keeps the light at least MinElevation above the horizon (the old ShadowFader::ClampDirection).
 	static void ClampLightDirection(RE::NiPoint3& dir);
 
-	/// (42b) Direction hand-over of the Combined light model (spec-skysync D2): the light's direction
-	/// follows `dominant`. A new dominant body close in the sky (TurnMaxAngle) is turned to over
-	/// FadeTime at full brightness; one far away is reached by fading the light to 0 on the old
-	/// direction, switching while it is 0, and fading back in (FadeTime in all), so the direction
-	/// never sweeps across the sky under visible light.
-	/// (S2.2 C6) TEMPORARY (S2.2b: delete with the Mirror Check): the live hand-over is the light registry's (LightRegistryCore::
-	/// DirectionalHandover, these statements moved); this copy runs beside it only while the Mirror Check runs.
-	struct CombinedHandover
-	{
-		enum class Phase : uint8_t
-		{
-			Steady,
-			Turn,
-			FadeOut,
-			FadeIn
-		};
-
-		static constexpr float FadeTime = 100.0f;      // game seconds: 5 real seconds at timescale 20
-		static constexpr float TurnMaxAngle = 25.0f;   // degrees: closer than this, turn instead of fading
-		static constexpr float Hysteresis = 1.25f;     // a new body must be this much brighter to take over
-
-		Phase phase = Phase::Steady;
-		Caster dominant = Caster::None;  // body whose direction the light uses now
-		Caster target = Caster::None;    // body it is heading to
-		float weight = 1.0f;             // hand-over brightness (1 outside a fade)
-		float turnTimer = 0.0f;
-		RE::NiPoint3 turnFrom = { 0.0f, 0.0f, 1.0f };
-		RE::NiPoint3 lastDir = { 0.0f, 0.0f, 1.0f };
-		float previousHoursPassed = -1.0f;
-
-		/// Advances by a_advance game seconds towards a_best; a_snap jumps straight there (time skip,
-		/// load). Returns the direction to use this frame.
-		RE::NiPoint3 Step(Caster a_best, const RE::NiPoint3 a_dirs[3], float a_advance, bool a_snap);
-		void Reset();
-	};
-
 	// (42b) Combined model constants (degrees of true elevation).
 	static constexpr float SunFullElevation = 3.0f;         // sun at full strength from here up
 	static constexpr float SunResidual = 0.1f;              // sun strength left at the horizon...
@@ -238,7 +202,6 @@ private:
 	RE::NiPoint3 rawDirections[3];
 	RE::NiPoint3 directions[3];
 	std::optional<std::array<RE::NiColor, 3>> lightColors = {};  // assigned externally by Physical Sky
-	CombinedHandover combinedHandover;
 
 	void DisableOnConflict(std::string_view conflictName);
 

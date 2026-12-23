@@ -9,7 +9,6 @@
 #include "Features/PhysicalSky.h"
 #include "Features/RayTracing.h"
 #include "Features/RayTracing/CasterFilter.h"   // (54g) F7 kc_*
-#include "Features/RayTracing/SelectorMirror.h"  // (54g) F7 sel_mirror_mismatch (TEMPORARY with the mirror)
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpacePointLightShadows.h"
 #include "Features/ScreenSpaceRayTracing.h"
@@ -726,8 +725,7 @@ namespace Util::FrameTrace
 			MotionVectors::FrameStats mv{};
 			Util::ViewHistory::Frame vh{};  // (stage C, C1)
 			uint32_t vhResetMissed = 0;     // (stage C, C4) HistoryRegistry reset self-test: misses found for the previous frame
-			std::uint32_t lrMirrorMismatches = 0;  // (S2.1) Light Registry Mirror Check mismatches since the previous row (0 = none or off)
-			float lrCostMs = 0.0f, lrMirrorMs = 0.0f;  // (S2.1-fix) the light registry's cost and the Mirror Check's since the previous row (ms)
+			float lrCostMs = 0.0f;  // (S2.1-fix) the light registry's cost since the previous row (ms)
 			float lrClassifyMs = 0.0f;  // (S2.2 C2) the registry's census reads since the previous row (ms)
 			std::uint32_t lrClassifyLate = 0, lrClassifyOverflow = 0;
 			// (perf-matsplit) The opaque pass by material from the GPU frame timeline (latest GPU sample, a few frames old, and this
@@ -738,10 +736,9 @@ namespace Util::FrameTrace
 			int opqPixelCountFrame = 0;  // (review M-1) 0 clean, 1 issued the pixel-count queries, 2 within the 2 frames after one
 			// (54g) The kept sun casters (RT casters drawn into the game's sun shadow map) of the last completed frame: kept draws, render-target
 			// switches, lost draws, engine target changes caught by the Lost-Draw Fix (-1: Ray Tracing not loaded); the sun cascades' GPU time from
-			// the frame timeline (-1 when it is not recording); differing frames of the selector Mirror Check since the previous row.
+			// the frame timeline (-1 when it is not recording).
 			std::int64_t kcKept = -1, kcSwitches = -1, kcLost = -1, kcCaught = -1;
 			float sunCascadeGpuMs = -1.0f;
-			std::uint32_t selMirrorMismatch = 0;
 			std::int64_t r6Enter = -1, r6Leave = -1, r6FadeDropped = -1, r6CapLights = -1;  // (R6) New Rules: Light Selection, since the previous row
 			DetailSample detail;  // (54h)
 			ContextTiming::Frame context;  // (54k)
@@ -1431,12 +1428,10 @@ namespace Util::FrameTrace
 				out << "#   at the first world frame after a loading screen (total); prewarm_topup_ms = the loading-screen top-up (first row after it, else -1).\n";
 				out << "# (54g) kc_kept / kc_switches / kc_lost / kc_caught = RT casters kept in the game's sun shadow map, last completed frame: draws, render-target\n";
 				out << "#   switches, draws whose target was found changed (lost), engine target changes caught by the Lost-Draw Fix (-1: Ray Tracing not loaded);\n";
-				out << "#   sun_cascade_gpu_ms = the sun shadow cascades' GPU time (frame timeline, -1 when not recording); sel_mirror_mismatch = selector\n";
-				out << "#   Mirror Check frames that differed since the previous row (the old result used on each; (54i) both copies get the same inputs, so\n";
-				out << "#   a light the game changes during the check is not counted here any more).\n";
+				out << "#   sun_cascade_gpu_ms = the sun shadow cascades' GPU time (frame timeline, -1 when not recording).\n";
 				out << "# (54k) trace mode: " << a_headerMode << "\n";
 				out << "# (54h) detail timing: " << a_headerDetail << "\n";
-				out << "# (54h) columns after sel_mirror_mismatch = every other detail timing of the Performance Overlay (-1 = no sample yet, or it did not run):\n";
+				out << "# (54h) columns after sun_cascade_gpu_ms = every other detail timing of the Performance Overlay (-1 = no sample yet, or it did not run):\n";
 				out << "#   ph_<stage>_* = engine stages (GPU ms, render-thread CPU ms, draws); opq_<row>_cpu_ms = the opaque rows' CPU; gp_<effect>_gpu_ms = GPU time per\n";
 				out << "#   effect, summed over its calls; st_<type>_* = CPU ms and draws per shader type; cs_cpu_features = Community Shaders' CPU submit (name=ms/calls);\n";
 				out << "#   dn_passes = denoiser passes (name=GPU ms/calls); grass_path 0 = engine, 1 = optimized, 2 = waiting for shaders; shadow_cascade_ranges =\n";
@@ -1540,9 +1535,8 @@ namespace Util::FrameTrace
 					   "mv_first_moves,mv_first_moves_stale,mv_idle_stale,mv_tree_anim_draws,mv_check_us,mv_wind_match,mv_wind_taken,mv_wind_other,mv_wind_confirmed,mv_vs_b3,"  // (54a)
 					   "rt_gather_read_ms,rt_gather_proc_ms,rt_gather_commit_ms,rt_chcap_read_ms,rt_chcap_proc_ms,rt_chcap_commit_ms,"  // (S1.4a C3)
 					   "rt_skin_merged_dispatches,"  // (S1.4a fix SF3)
-					   "lr_mirror_mismatches,"  // (S2.1)
 					   "rt_fog_depth_wait,"  // (S2.1f)
-					   "lr_cost_ms,lr_mirror_ms,"  // (S2.1-fix)
+					   "lr_cost_ms,"  // (S2.1-fix)
 					   "lr_classify_ms,lr_classify_late,lr_classify_overflow,"  // (S2.2 C2)
 					   "vis_unanswered_lights,vis_overcap_characters,"  // (S3.1a C3)
 					   "vis_unanswered_prepass,vis_unanswered_water,vis_unanswered_hair,vis_unanswered_reflect,"  // (S3.1a C5)
@@ -1554,7 +1548,7 @@ namespace Util::FrameTrace
 				out << ",opq_split,opq_tb_replayed_draws,opq_pixel_count_frame";
 				for (const auto& row : Util::kOpaquePhaseRows)
 					out << ",opq_" << row.shortName << "_gpu_ms,opq_" << row.shortName << "_draws";
-				out << ",kc_kept,kc_switches,kc_lost,kc_caught,sun_cascade_gpu_ms,sel_mirror_mismatch";  // (54g) the last ones now
+				out << ",kc_kept,kc_switches,kc_lost,kc_caught,sun_cascade_gpu_ms";  // (54g)
 				ForEachDetailColumn(DetailSample{}, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54h)
 				ForEachContextColumn(ContextTiming::Frame{}, 0, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54k)
 				out << ",r6_enter,r6_leave,r6_fade_dropped,r6_cap_lights";  // (R6)
@@ -1819,16 +1813,13 @@ namespace Util::FrameTrace
 					// (S1.4a fix SF3) + merged skinning dispatches this frame (0 = per-shape path or no skinning), after rt_chcap_commit_ms.
 					extra += std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{}\n", r.rt.gatherRead, r.rt.gatherProcess, r.rt.gatherCommit, r.rt.chCaptureRead,
 						r.rt.chCaptureProcess, r.rt.chCaptureCommit, r.rt.skinMergedDispatches);
-					// (S2.1) Light Registry Mirror Check mismatches, after rt_skin_merged_dispatches (the old last column).
-					extra.pop_back();
-					extra += std::format(",{}\n", r.lrMirrorMismatches);
-					// (S2.1f) Fog Waits Before Depth Write, after lr_mirror_mismatches (the old last column): -1 off, 0 none, 1 waited (done), 2 waited (running).
+					// (S2.1f) Fog Waits Before Depth Write, after rt_skin_merged_dispatches: -1 off, 0 none, 1 waited (done), 2 waited (running).
 					extra.pop_back();
 					extra += std::format(",{}\n", r.rt.fogDepthWait);
-					// (S2.1-fix) The light registry's per-frame cost (list walk, reads, observe pass, list copies) and the Mirror Check's, after rt_fog_depth_wait.
+					// (S2.1-fix) The light registry's per-frame cost (list walk, reads, observe pass, list copies), after rt_fog_depth_wait.
 					extra.pop_back();
-					extra += std::format(",{:.4f},{:.4f}\n", r.lrCostMs, r.lrMirrorMs);
-					// (S2.2 C2) Classify Lights During Loading, after lr_mirror_ms.
+					extra += std::format(",{:.4f}\n", r.lrCostMs);
+					// (S2.2 C2) Classify Lights During Loading, after lr_cost_ms.
 					extra.pop_back();
 					extra += std::format(",{:.4f},{},{}\n", r.lrClassifyMs, r.lrClassifyLate, r.lrClassifyOverflow);
 					// (S3.1a C3) Unanswered-light counts, CPU part (s31-definitions S31.2), after lr_classify_overflow: -1 = not counted.
@@ -1859,9 +1850,9 @@ namespace Util::FrameTrace
 					extra += std::format(",{},{:.1f},{}", r.opqSplit, r.opqReplayed, r.opqPixelCountFrame);
 					for (size_t k = 0; k < r.opqMs.size(); ++k)
 						extra += std::format(",{:.3f},{:.0f}", r.opqMs[k], r.opqDraws[k]);
-					// (54g) The kept sun casters, the sun cascades' GPU time and the selector mirror, after the opq_* rows (the old last columns).
-					extra += std::format(",{},{},{},{},{:.3f},{}", r.kcKept, r.kcSwitches, r.kcLost, r.kcCaught, r.sunCascadeGpuMs, r.selMirrorMismatch);
-					// (54h) Every other detail timing, after sel_mirror_mismatch (the old last column).
+					// (54g) The kept sun casters and the sun cascades' GPU time, after the opq_* rows.
+					extra += std::format(",{},{},{},{},{:.3f}", r.kcKept, r.kcSwitches, r.kcLost, r.kcCaught, r.sunCascadeGpuMs);
+					// (54h) Every other detail timing, after sun_cascade_gpu_ms.
 					ForEachDetailColumn(r.detail, [&extra](const auto&, const std::string& a_value) {
 						extra += ',';
 						extra += a_value;
@@ -3194,9 +3185,7 @@ namespace Util::FrameTrace
 				r.mv = MotionVectors::LastFrame();  // (54a)
 				r.vh = Util::ViewHistory::ThisFrame();  // (stage C, C1)
 				r.vhResetMissed = Util::HistoryRegistry::GetStats().missedLastFrame;  // (stage C, C4)
-				r.lrMirrorMismatches = Util::LightRegistry::Get().TakeTraceMismatches();  // (S2.1)
 				r.lrCostMs = static_cast<float>(Util::LightRegistry::Get().TakeTraceCostMs());  // (S2.1-fix)
-				r.lrMirrorMs = static_cast<float>(Util::LightRegistry::Get().TakeTraceMirrorMs());
 				r.lrClassifyMs = static_cast<float>(Util::LightRegistry::Get().TakeTraceClassifyMs());  // (S2.2 C2)
 				r.lrClassifyLate = Util::LightRegistry::Get().TakeTraceClassifyLate();
 				r.lrClassifyOverflow = Util::LightRegistry::Get().TakeTraceClassifyOverflow();
@@ -3224,7 +3213,6 @@ namespace Util::FrameTrace
 					r.kcLost = RayTracingCasterFilter::RedirectLostLastFrame();
 					r.kcCaught = s.engineRebinds;
 				}
-				r.selMirrorMismatch = RayTracingSelectorMirror::TakeTraceMismatchFrames();  // (54g)
 				if (globals::features::rayTracing.loaded)  // (R6)
 					globals::features::rayTracing.TakeR6TraceCounters(r.r6Enter, r.r6Leave, r.r6FadeDropped, r.r6CapLights);
 				{

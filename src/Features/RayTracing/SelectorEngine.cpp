@@ -205,7 +205,7 @@ namespace RayTracingPointLights
 			o.sizeBias = d.sizeBias;
 			o.flags = d.lightFlags.underlying();
 			o.shadowIndex = d.shadowMaskIndex;
-			o.lodDimmer = LightLimitFix::EffectiveLodDimmer(a_light);  // (53s) Keep Lit: Also Beyond Shadow Distance (as FillLightData)
+			o.lodDimmer = Util::LightRegistry::Registry::EffectiveLodDimmer(a_light);  // (53s) Keep Lit: Also Beyond Shadow Distance (as FillLightData)
 			o.portalStrict = a_light->portalStrict;          // (46x)
 			o.portalGraph = a_light->portalGraph != nullptr;
 			o.shadow = a_light->IsShadowLight();
@@ -307,14 +307,13 @@ namespace RayTracingPointLights
 				auto* smState = globals::game::smState;
 				return smState && smState->shadowSceneNode[0];
 			}
-			bool ListLights(std::vector<RE::BSLight*>& o_lights) { return Util::LightRegistry::Get().ConsumerLights("Ray Tracing", o_lights); }
+			bool ListLights(std::vector<RE::BSLight*>& o_lights) { return Util::LightRegistry::Get().FrameLights(o_lights); }
 			bool KeepSlotlessLit() { return LightLimitFix::KeepSlotlessLitActive(); }
-			bool Mirror() { return Util::LightRegistry::Get().MirrorActive(); }
 			std::uint32_t ClassifyBudget(std::uint32_t a_config) { return Util::LightRegistry::Get().ConsumerClassifyBudget(a_config); }
 			const void* Player() { return RE::PlayerCharacter::GetSingleton(); }
 			bool ReadLight(RE::BSLight* a_light, LightRead* o_read) { return RayTracingPointLights::ReadLight(a_light, o_read); }
 			std::uint32_t SerialOf(const RE::BSLight* a_light) { return Util::LightRegistry::Get().SerialOf(a_light); }
-			float PeekPresence(const RE::BSLight* a_light) { return Util::LightRegistry::Get().PeekPresenceShare(a_light); }
+			float PeekPresence(const RE::BSLight* a_light) { return Util::LightRegistry::Get().PresenceShare(a_light); }
 			bool PeekCensus(RE::BSLight* a_light, Util::LightCensus::ClassEntry* o_entry) { return Util::LightCensus::PeekCached(a_light, o_entry); }
 			bool FindCensus(RE::BSLight* a_light, std::uint32_t a_frame, Util::LightCensus::ClassEntry* o_entry)
 			{
@@ -356,20 +355,14 @@ namespace RayTracingPointLights
 				Util::LightCensus::Category category;
 				Util::LightCensus::ClassifyCached(a_light, a_radius, a_frame, noBudget, category);
 			}
-			void AskHistory(const SelectorAsks::History& a_ask) { Util::LightRegistry::Get().HistoryReset(a_ask.light, a_ask.historyNiLight, a_ask.historySerial, a_ask.niLight); }
-			void AskPresence(const RE::BSLight* a_light) { Util::LightRegistry::Get().PresenceShare(a_light); }
 			void TrimCensus(std::uint32_t a_frame) { Util::LightCensus::TrimClassifierCache(a_frame, 600); }
 		};
 	}
 
 	namespace
 	{
-		thread_local SelectorRun g_engineRun;  // (54g) the last SelectOnEngine's gathered inputs and asks (the Mirror Check's mismatch dump)
+		thread_local SelectorRun g_engineRun;  // the selection's gathered inputs and asks (kept from frame to frame for their capacity)
 	}
-
-	const SelectorRun& LastEngineRun() { return g_engineRun; }
-
-	bool FreshReadLight(RE::BSLight* a_light, LightRead* o_read) { return ReadLight(a_light, o_read); }
 
 	std::uint32_t SelectOnEngine(Selector& a_selector, const Config& a_config, const double a_camera[3], const float a_viewProj[16], const float a_rect[4],
 		std::uint32_t a_frame, GpuSource* o_sources)

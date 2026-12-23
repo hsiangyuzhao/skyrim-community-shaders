@@ -3,10 +3,9 @@
 // spec-s31 Q8): while a fidelity pair or a scene snapshot records, every Select writes its gathered inputs (FrameIn after Gather and Hooks, the
 // Config with the vectors and the reach point it points at, the call's arguments), every QPC value it read and all its outputs and asks into
 // <capture>\lightrec\frames.bin; the Selector's state blob is written before the first recorded Select (start) and after the last (end), the
-// selection resets (Clear / ForgetHistory) between recorded points and the selector mirror's per-frame result as their own records, and a
-// header with the format version, the struct sizes and the build first. tools\screplay's selector-replay reads it back with Read and replays the
-// core frame by frame (same serialiser for the outputs: a byte compare names the first differing section). Nothing is recorded while no
-// capture runs (one test per Select).
+// selection resets (Clear / ForgetHistory) between recorded points as their own records, and a header with the format version, the struct
+// sizes and the build first. tools\screplay's selector-replay reads it back with Read and replays the core frame by frame (same serialiser for
+// the outputs: a byte compare names the first differing section). Nothing is recorded while no capture runs (one test per Select).
 
 #include <cstdint>
 #include <filesystem>
@@ -27,9 +26,11 @@ namespace RayTracingLightRec
 {
 	namespace P = RayTracingPointLights;
 
-	/// frames.bin's format (B8): 2 = header, reset, mirror records and the reach point. (54k) 3 = 2 with LightRead::hidden recorded and every
-	/// struct's padding written as zero (the same layout and sizes). Read takes 2 and 3; in a 2 the hidden flag is unknown and reads false.
-	inline constexpr std::uint32_t kFormatVersion = 3;
+	/// frames.bin's format: 2 and 3 hold what builds up to 54w recorded for the check that ran a second selection beside this one: a `mirror`
+	/// record after each frame, a mirror byte in the FrameIn, and two sections at the end of the outputs (the history and presence asks). 4 has
+	/// none of them. Read takes 2 to 4 and leaves those four out of a 2 or 3 (every other byte is kept: an old recording's outputs compare with
+	/// PutOutputs'). (54k) 2 has no LightRead::hidden (its byte is padding; it reads false).
+	inline constexpr std::uint32_t kFormatVersion = 4;
 	inline constexpr std::uint32_t kFormatVersionOldest = 2;
 
 	/// Starts recording into a_folder\lightrec (created; the header written): the next Select writes `start` (the Selector's state blob) before
@@ -45,16 +46,12 @@ namespace RayTracingLightRec
 	[[nodiscard]] std::uint32_t Frames();
 	[[nodiscard]] std::uint64_t Bytes();
 	[[nodiscard]] std::string Error();
-	/// The game frames whose outputs the selector mirror replaced (recorded frames only).
-	[[nodiscard]] const std::vector<std::uint32_t>& AdoptedFrames();
 
 	// The observer (SelectorGather.h SelectWith, engine source only): after Hooks, before Select (it installs the QPC recorder in a_in),
 	// and after Select (before the asks are repeated).
 	void BeforeSelect(const P::Selector& a_selector, const P::Config& a_config, const double a_camera[3], const float a_viewProj[16],
 		const float a_rect[4], std::uint32_t a_frame, P::FrameIn& io_in);
 	void AfterSelect(const P::Selector& a_selector, std::uint32_t a_scan, const P::GpuSource* a_sources, const P::SelectorAsks& a_asks);
-	/// (B8.SF2) After SelectorMirror::Run: whether the mirror replaced a_frame's outputs (a `mirror` record when a_frame was just recorded).
-	void Mirror(std::uint32_t a_frame, bool a_adopted);
 
 	/// The outputs and asks of one Select, serialised (the recorder and the replay use this one function); o_sections: (name, offset).
 	void PutOutputs(std::vector<std::uint8_t>& o_bytes, std::vector<std::pair<const char*, std::size_t>>& o_sections, const P::Selector& a_selector,
@@ -77,7 +74,6 @@ namespace RayTracingLightRec
 		bool oldClassify = false;
 		std::vector<std::int64_t> qpc;  // every QPC value Select read, in order
 		std::vector<std::uint8_t> outputs;  // PutOutputs' bytes
-		bool mirrorRecorded = false, mirrorAdopted = false;
 	};
 	struct Recording
 	{

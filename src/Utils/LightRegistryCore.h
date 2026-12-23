@@ -57,7 +57,7 @@ namespace LightRegistryCore
 		std::uint32_t prevIndex = UINT32_MAX;  // its index last frame (UINT32_MAX = not listed last frame)
 	};
 
-	/// (S2.2 C1) The census classifier cache, moved from LightCensus.cpp (g_classCache and TrimClassifierCache, statements unchanged): keyed by
+	/// (S2.2 C1) The census classifier cache, asked and filled by LightCensus::ClassifyCached: keyed by
 	/// the BSLight address, an entry is valid while its NiLight and owner match. Entry needs niLight, owner and lastFrame members.
 	template <class Entry>
 	class TraitCache
@@ -226,19 +226,16 @@ namespace LightRegistryCore
 
 	/// (S2.2a-fix F2, review SF1) The new mode's walk over the frame's list. A listed light that is still cached is marked asked-for this
 	/// frame (Find): the registry's own walk counts as asking, so a light no consumer asks about is never trimmed while listed and never read
-	/// again while its identity (BSLight, NiLight, owner) is unchanged. a_onHit(item) runs for each hit (the legacy container's touch while
-	/// the Mirror Check runs); a_emit(item) for each light that needs a read, once per light (both engine lists: once). Cost per frame: one
-	/// hash lookup per listed light, one set insert per uncached one.
-	template <class Cache, class OnHit, class Emit>
-	void WalkListed(Cache& a_cache, const std::vector<ListItem>& a_items, std::uint32_t a_frame, OnHit&& a_onHit, Emit&& a_emit)
+	/// again while its identity (BSLight, NiLight, owner) is unchanged. a_emit(item) runs for each light that needs a read, once per light
+	/// (both engine lists: once). Cost per frame: one hash lookup per listed light, one set insert per uncached one.
+	template <class Cache, class Emit>
+	void WalkListed(Cache& a_cache, const std::vector<ListItem>& a_items, std::uint32_t a_frame, Emit&& a_emit)
 	{
 		static thread_local std::unordered_set<const void*> emitted;
 		emitted.clear();
 		for (const auto& item : a_items) {
-			if (a_cache.Find(item.light, item.niLight, item.owner, a_frame)) {
-				a_onHit(item);
+			if (a_cache.Find(item.light, item.niLight, item.owner, a_frame))
 				continue;
-			}
 			if (!emitted.insert(item.light).second)
 				continue;
 			a_emit(item);
@@ -294,10 +291,12 @@ namespace LightRegistryCore
 
 	// ---- (S2.2 C6) The directional entries' presence rule ----
 
-	/// Sky Sync's sun / moon hand-over (SkySync::CombinedHandover: SkySync.h:153-180, Reset / Step in SkySync.cpp at 9f4cc0620), moved with its
-	/// statements unchanged as the light registry's presence rule for directional entries (A2 stays the rule for points and spots: the same
-	/// machine, two rule sets; both only ramp). Vec: RE::NiPoint3 in the plugin (Unitize / Dot / * / + as CommonLibSSE-NG); CasterT: an enum
-	/// with Sun, Masser, Secunda, None. Only the original's two helpers are spelled out: SkySync::SmoothStep and DirectX::XMConvertToDegrees
+	/// (42b, spec-skysync D2) Sky Sync's sun / moon hand-over, the light registry's presence rule for directional entries (A2 is the rule for
+	/// points and spots: the same machine, two rule sets; both only ramp). The light's direction follows `dominant`. A new dominant body close
+	/// in the sky (TurnMaxAngle) is turned to over FadeTime at full brightness; one far away is reached by fading the light to 0 on the old
+	/// direction, switching while it is 0, and fading back in (FadeTime in all), so the direction never sweeps across the sky under visible
+	/// light. Vec: RE::NiPoint3 in the plugin (Unitize / Dot / * / + as CommonLibSSE-NG); CasterT: an enum
+	/// with Sun, Masser, Secunda, None. Two helpers are spelled out: SkySync::SmoothStep and DirectX::XMConvertToDegrees
 	/// (x * (180.0f / XM_PI), XM_PI = 3.141592654f).
 	template <class Vec, class CasterT>
 	class DirectionalHandover
@@ -336,8 +335,8 @@ namespace LightRegistryCore
 			previousHoursPassed = -1.0f;
 		}
 
-		// ---- (S2.2a-fix F5, review B1 / SF4) Sky Sync's wiring around Step, moved (SkySync.cpp at 9f4cc0620: the cell-change reset in
-		// Update, the hysteresis and the snap test before Step), so that the selftest covers it and the Mirror Check compares it. ----
+		// ---- (S2.2a-fix F5, review B1 / SF4) Sky Sync's wiring around Step (the cell-change reset in Update, the hysteresis and the snap
+		// test before Step), here so that the selftest covers it. ----
 
 		/// A cell change resets the hand-over only when the player changes between interior and exterior or between worldspaces. Returns
 		/// whether it reset.
@@ -719,13 +718,6 @@ namespace LightRegistryCore
 		[[nodiscard]] float Alpha() const { return alpha_; }
 		[[nodiscard]] std::uint32_t Frame() const { return frame_; }
 		[[nodiscard]] std::size_t Size() const { return presence_.size(); }
-		/// Every key in the table's iteration order (the PresenceShare sweep of the Mirror Check).
-		template <class F>
-		void ForEachKey(F&& a_f) const
-		{
-			for (const auto& entry : presence_)
-				a_f(entry.first);
-		}
 		[[nodiscard]] const Entry* Find(const void* a_light) const
 		{
 			const auto it = presence_.find(a_light);

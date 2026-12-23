@@ -6,10 +6,9 @@
 #include "Features/RayTracing/CasterFilter.h"
 #include "Features/RayTracing/Wind.h"
 #include "Features/RayTracing/RtJobs.h"  // (S1.4a C1) the job pool starts with the resources (its worker count goes into the log)
-#include "Features/RayTracing/SelectorMirror.h"  // (S3.1a C7) TEMPORARY: the Mirror Check's kind "selector"
 #include "Features/RayTracing/FamilyBits.h"      // (R6) the header record's family bits
 #include "Features/RayTracing/LightRec.h"  // (S3.1b C12) a standalone snapshot's light-input recording closes at the next frame start
-#include "Utils/LightRegistry.h"  // (S3.1a C6) PeekPresenceShare (the unanswered count)
+#include "Utils/LightRegistry.h"  // (S3.1a C6) PresenceShare (the unanswered count)
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"  // (49b) Particles Use RT Shadows needs its volumetric fog grid
 #include "Features/GrassOptimizations.h"  // (49c) the loading-screen thread's grass uploads, the grass staging probe
@@ -1194,7 +1193,6 @@ void RayTracing::UpdatePhase()
 		fade = 0.0f;
 		pointSelector.ForgetHistory();  // (46s) per-light positions / groups of the place left behind
 		pointR6.Clear();  // (R6)
-		RayTracingSelectorMirror::ForgetHistory();  // (S3.1a C7) TEMPORARY
 		++pairEpoch;                    // (53s) and the wall tests' scene
 		ClearCoverage();                // (47w) the adaptive skip states belong to it too
 		scene.SetHold(true);
@@ -2277,7 +2275,6 @@ void RayTracing::Disable(Status a_status, std::string a_reason)
 	// (46b) No point-light tags, nothing bound for the pixel shaders.
 	pointSelector.Clear();
 	pointR6.Clear();  // (R6)
-	RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 	pointThisFrame = false;
 	pointHistoryValid = false;
 	UnbindPointLights();
@@ -3039,14 +3036,14 @@ bool RayTracing::ComputeRects(float o_traceRect[4], float o_coreRect[4], double 
 void RayTracing::Prepass()
 {
 	if (lightRecSnapshot) {
-		// (S3.1b C12) A standalone snapshot records one Select; it closes at this frame start (B8: after that frame's mirror record). (B8.N3)
-		// Its section says whether a selection was recorded.
+		// (S3.1b C12) A standalone snapshot records one Select; it closes at this frame start. (B8.N3) Its section says whether a selection was
+		// recorded.
 		lightRecSnapshot = false;
 		RayTracingLightRec::End(&pointSelector);
 		const auto frames = RayTracingLightRec::Frames();
 		const auto error = RayTracingLightRec::Error();
 		if (frames > 0 && error.empty())
-			sceneSnapshot.Section("lightrec", true, {}, json{ { "note", "lightrec\\ (this frame's point-light selection: header, start blob, one frame, mirror, end blob; outside the manifest)" }, { "bytes", RayTracingLightRec::Bytes() } });
+			sceneSnapshot.Section("lightrec", true, {}, json{ { "note", "lightrec\\ (this frame's point-light selection: header, start blob, one frame, end blob; outside the manifest)" }, { "bytes", RayTracingLightRec::Bytes() } });
 		else
 			sceneSnapshot.Section("lightrec", false, !error.empty() ? "lightrec: " + error : std::string("no point-light selection ran in the snapshot frame"));
 	}
@@ -3225,7 +3222,6 @@ void RayTracing::SwitchedOffFrame()
 			// (46b) The point lights' textures too. (46f) And RTAO's.
 			pointSelector.Clear();
 			pointR6.Clear();  // (R6)
-			RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 			ReleasePointDenoiser();
 			ReleaseAOFilter();
 			if (backend.IsReady()) {
@@ -5609,7 +5605,6 @@ void RayTracing::SwitchOffPointLights(std::string a_reason)
 	pointAutoOff = true;
 	pointSelector.Clear();
 	pointR6.Clear();  // (R6)
-	RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 	pointThisFrame = false;
 	pointHistoryValid = false;
 	UnbindPointLights();
@@ -5639,7 +5634,6 @@ void RayTracing::UpdatePointLights()
 	if (!PointLightsOn()) {
 		pointSelector.Clear();
 		pointR6.Clear();  // (R6)
-		RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 		if (pointVis[0].texture)
 			ReleasePointDenoiser();
 		if (backend.IsReady() && backend.PointBytes())
@@ -7408,8 +7402,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	std::memcpy(viewProjF, &viewProj, sizeof(viewProjF));
 	// (R6, specs\spec-r6-r8.md 2) New Rules: Light Selection: the producer (R6Producer.h) makes this frame's table in place of the old Selector, when the
 	// family runs (FamilyWhyNot: switch, Visibility Rules New, Ray Start, Ray Tracing / Point Light Shadows on, the remainder ratio) and this frame's
-	// remainder is bound (the trace's new arm needs it) and the band texture exists. Switching either way clears both selections (and the Mirror
-	// Check's frozen copy): the slots mean other lights now, every slot's denoiser history is dropped (slot motion 255).
+	// remainder is bound (the trace's new arm needs it) and the band texture exists. Switching either way clears both selections: the slots mean
+	// other lights now, every slot's denoiser history is dropped (slot motion 255).
 	pointR6ThisFrame = false;
 	const bool r6Wanted = FamilyRuns(Family::kLightSelection) && pointRemThisFrame;
 	if (r6Wanted && !backend.EnsurePointBandTexture() && !pointR6Fault)
@@ -7419,7 +7413,6 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		backend.ReleasePointBandTexture();  // switched off: the memory back
 	if (r6 != pointR6Last) {
 		pointSelector.Clear();
-		RayTracingSelectorMirror::Clear();
 		pointR6.Clear();
 		pointR6Last = r6;
 	}
@@ -7438,10 +7431,6 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		++r6Trace.frames;
 	} else {
 		scan = pointSelector.Select(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data());
-		// (S3.1a C7) TEMPORARY: the Mirror Check's kind "selector" (the frozen Selector beside the live one; legacy wins).
-		scan = RayTracingSelectorMirror::Run(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data(), pointSelector, scan);
-		// (S3.1b B8.SF2) The light-input recording: whether the mirror replaced this frame's outputs (nothing unless a capture records).
-		RayTracingLightRec::Mirror(globals::state->frameCount, RayTracingSelectorMirror::AdoptedFrame() == globals::state->frameCount);
 	}
 	// (R6 / R7, spec-r6-r8 0.2) The family header record (Info.x = family bits, bytes 48 - 51; R6: PosRadius.x = the group-only record count as uint
 	// bits, bytes 0 - 3). A bit only for a family whose producer made this frame's data: R6's when the producer ran (the speculative second bucket
@@ -7491,7 +7480,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// (S3.1a C3) The unanswered-light count (N5): lights read as lit with presence > 0 (Light Limit Fix's fade; < 0 = Lights Fade In and Out
 	// off: present) and no source.
 	{
-		const auto [unanswered, native] = pointSelector.CountUnanswered([](const RE::BSLight* a_light) { return Util::LightRegistry::Get().PeekPresenceShare(a_light) != 0.0f; });
+		const auto [unanswered, native] = pointSelector.CountUnanswered([](const RE::BSLight* a_light) { return Util::LightRegistry::Get().PresenceShare(a_light) != 0.0f; });
 		visUnansweredLights = unanswered;
 		visUnansweredNative = native;
 		visCountedThisFrame = true;
@@ -12343,7 +12332,6 @@ void RayTracing::SwitchOffInteriors(std::string a_reason)
 	scene.SetInteriorEnabled(false);  // the next Update drops the interior capture
 	pointSelector.Clear();
 	pointR6.Clear();  // (R6)
-	RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 	pointThisFrame = false;
 	pointHistoryValid = false;
 	interiorTracedLastFrame = false;

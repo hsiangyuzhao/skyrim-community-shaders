@@ -6,14 +6,13 @@
 // so an entry Select would not have asked keeps its age (the census trim drops entries not asked for 600 frames).
 //
 // A Source provides (engine: SelectorEngine.cpp; synthetic: tools\screplay):
-//   bool SceneReady(); bool ListLights(std::vector<RE::BSLight*>&); bool KeepSlotlessLit(); bool Mirror(); std::uint32_t ClassifyBudget(std::uint32_t);
+//   bool SceneReady(); bool ListLights(std::vector<RE::BSLight*>&); bool KeepSlotlessLit(); std::uint32_t ClassifyBudget(std::uint32_t);
 //   const void* Player(); bool ReadLight(RE::BSLight*, LightRead*); std::uint32_t SerialOf(const RE::BSLight*); float PeekPresence(const RE::BSLight*);
 //   bool PeekCensus(RE::BSLight*, Util::LightCensus::ClassEntry*); bool FindCensus(RE::BSLight*, std::uint32_t frame, Util::LightCensus::ClassEntry*)
 //   (FindCensus marks the entry asked: not used by Gather; there for the gather-find-not-peek mutation);
 //   bool ReadRooms(RE::BSLight*, RoomRead*); bool ReadRoomBox(RE::NiNode*, RoomBox*);
 // and for SelectWith: void SetHolder(Selector&); void Hooks(FrameIn&) (classify for old mode, qpc, msPerTick, logSpot, stableId);
-//   void AskClassify(RE::BSLight*, float radius, std::uint32_t frame); void AskHistory(const SelectorAsks::History&); void AskPresence(const RE::BSLight*);
-//   void TrimCensus(std::uint32_t frame).
+//   void AskClassify(RE::BSLight*, float radius, std::uint32_t frame); void TrimCensus(std::uint32_t frame).
 
 #include "PointLights.h"
 #include "SelectorInput.h"
@@ -31,7 +30,6 @@ namespace RayTracingPointLights
 		o_in.roomBoxes.clear();
 		o_in.listOk = false;
 		o_in.keepSlotlessLit = false;
-		o_in.mirror = false;
 		o_in.classifyBudget = 0;
 		o_in.player = nullptr;
 		o_in.sceneReady = a_source.SceneReady();
@@ -40,7 +38,6 @@ namespace RayTracingPointLights
 		o_in.listOk = true;
 		o_in.keepSlotlessLit = a_source.KeepSlotlessLit();
 		o_in.classifyBudget = a_source.ClassifyBudget(a_configBudget);
-		o_in.mirror = a_source.Mirror();
 		o_in.player = a_source.Player();
 		(void)a_frame;  // FindCensus's argument (the mutation)
 		o_in.lights.resize(list.size());
@@ -75,9 +72,8 @@ namespace RayTracingPointLights
 	}
 
 	/// One selection: the registry's holder, Gather, Select on the gathered inputs, then Select's asks repeated through the source in Select's
-	/// order (the census marks each entry asked; the Mirror Check counts its disagreements; the answers are those Select used: nothing in
-	/// between changes what they read), then the census trim (inside Select before, after its last census read; nothing after it there read
-	/// the census). The engine adapter (SelectOnEngine) and tools\screplay's selftest-selector both run this.
+	/// order (the census marks each entry asked; the answers are those Select used: nothing in between changes what they read), then the
+	/// census trim. The engine adapter (SelectOnEngine) and tools\screplay's selftest-selector both run this.
 	template <class Source>
 	std::uint32_t SelectWith(Source& a_source, Selector& a_selector, const Config& a_config, const double a_camera[3], const float a_viewProj[16],
 		const float a_rect[4], std::uint32_t a_frame, GpuSource* o_sources, SelectorRun& io_run)
@@ -94,10 +90,6 @@ namespace RayTracingPointLights
 			a_source.AfterSelect(a_selector, scan, o_sources, io_run.asks);
 		for (const auto& a : io_run.asks.classify)
 			a_source.AskClassify(a.light, a.radius, a_frame);
-		for (const auto& a : io_run.asks.history)
-			a_source.AskHistory(a);
-		for (const auto* light : io_run.asks.presence)
-			a_source.AskPresence(light);
 		if (io_run.in.listOk)
 			a_source.TrimCensus(a_frame);
 		return scan;

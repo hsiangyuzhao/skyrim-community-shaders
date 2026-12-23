@@ -34,9 +34,6 @@ namespace RayTracingPointLights
 			return true;
 		}
 
-
-		// (S2.1) The engine-list walk (Collect) moved to the light registry (Utils/LightRegistry.cpp; the frozen copy in Utils/LegacyLights.cpp).
-
 		bool IncludedCategory(Util::LightCensus::Category a_category)
 		{
 			using C = Util::LightCensus::Category;
@@ -337,7 +334,7 @@ namespace RayTracingPointLights
 		groups.clear();
 		members.clear();
 		memberGroup.clear();
-		// (S2.1) The frame's light list from the light registry (verified against this walk while the Mirror Check runs).
+		// (S2.1) The frame's light list from the light registry.
 		// (S3.1a C6) Gathered before Select (SelectorGather.h); the registry's holder (S2.1-fix SF1) is set by the adapter before it.
 		if (!node || !a_in.listOk) {
 			stats_.readErrors += node ? 1 : 0;
@@ -381,17 +378,8 @@ namespace RayTracingPointLights
 				*o_traits = a_light.censusHit ? a_light.censusEntry.traits : Util::LightCensus::Traits{};
 			return a_light.censusHit;
 		};
-		// The light registry's HistoryReset: another light at this address (its serial); while the Mirror Check runs, the pre-S2.1 test decides.
-		const auto historyReset = [&](const LightIn& a_light, const void* a_historyNiLight, std::uint32_t a_historySerial, const void* a_niLight) {
-			if (!a_in.mirror)
-				return a_historySerial != a_light.registrySerial;
-			o_asks.history.push_back({ a_light.light, a_historyNiLight, a_historySerial, a_niLight });
-			return a_historyNiLight != a_niLight;  // legacy wins (S21.4)
-		};
 		// Light Limit Fix's presence share (< 0: Lights Fade In and Out off).
 		const auto presenceOf = [&](const RE::BSLight* a_light) {
-			if (a_in.mirror)
-				o_asks.presence.push_back(a_light);
 			const LightIn* in = inOf(a_light);
 			return in ? in->presence : -1.0f;
 		};
@@ -635,9 +623,8 @@ namespace RayTracingPointLights
 			History* hist = nullptr;
 			if (!beam) {
 				hist = &history_[light];
-				// (S2.1) "Another light at this address" is the light registry's identity (its serial). While the Mirror Check runs, the pre-S2.1
-				// test (another NiLight) decides when the two disagree.
-				if (historyReset(*in, hist->niLight, hist->registrySerial, r.niLight)) {
+				// (S2.1) "Another light at this address" is the light registry's identity (its serial).
+				if (hist->registrySerial != in->registrySerial) {
 					*hist = History{};  // a new light at the address of an old one
 					hist->niLight = r.niLight;
 				}

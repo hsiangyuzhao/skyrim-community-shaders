@@ -2,10 +2,9 @@
 // (S3.1a C6, specs\spec-s31.md section 4.2 option A; tools\screfrender\s31-definitions.md S31.3) The Selector's inputs as plain data:
 // one LightIn per listed light (in list order, duplicates kept) and a FrameIn per frame, filled before Select by Gather (SelectorGather.h)
 // from a source: the engine (SelectorEngine.cpp: the SEH readers, the light registry, the census through Peek, Light Limit Fix) or
-// tools\screplay's synthetic source. Select (PointLights.cpp) reads only these. The reads it made with side effects (the census marks an entry
-// asked; the Mirror Check counts disagreements) are logged in SelectorAsks and repeated by the adapter after Select, in Select's order. Old
-// classify mode (the census reads new lights inside Select, in rule order) passes a callback instead (spec-s31 Q11). No RE:: type is used
-// beyond opaque pointers (forward declarations).
+// tools\screplay's synthetic source. Select (PointLights.cpp) reads only these. Its census reads (the census marks an entry asked) are logged
+// in SelectorAsks and repeated by the adapter after Select, in Select's order. Old classify mode (the census reads new lights inside Select,
+// in rule order) passes a callback instead (spec-s31 Q11). No RE:: type is used beyond opaque pointers (forward declarations).
 
 #include <cstdint>
 #include <vector>
@@ -111,7 +110,6 @@ namespace RayTracingPointLights
 		bool sceneReady = false;       // the shadow scene node exists
 		bool listOk = false;           // the light registry gave this frame's list
 		bool keepSlotlessLit = false;  // LightLimitFix::KeepSlotlessLitActive
-		bool mirror = false;           // the Light Registry Mirror Check runs this frame (its answers: legacy wins)
 		std::uint32_t classifyBudget = 0;  // ConsumerClassifyBudget (0 in new classify mode)
 		ClassifyFn classify = nullptr;     // old classify mode (null: the census answers are LightIn's)
 		std::vector<LightIn> lights;
@@ -124,9 +122,8 @@ namespace RayTracingPointLights
 		std::uint64_t (*stableId)(RE::BSLight*) = nullptr;
 	};
 
-	/// The registry / census reads Select made, in its order, for the adapter to repeat with their side effects after Select (the census
-	/// marks an entry asked; while the Mirror Check runs, the registry counts its disagreements). Repeating gives the same answers: nothing
-	/// between the reads changes what they read.
+	/// The census reads Select made, in its order, for the adapter to repeat with their side effect after Select (the census marks an entry
+	/// asked). Repeating gives the same answers: nothing between the reads changes what they read.
 	struct SelectorAsks
 	{
 		struct Classify
@@ -134,22 +131,8 @@ namespace RayTracingPointLights
 			RE::BSLight* light;
 			float radius;
 		};
-		struct History
-		{
-			const RE::BSLight* light;
-			const void* historyNiLight;
-			std::uint32_t historySerial;
-			const void* niLight;
-		};
-		std::vector<Classify> classify;              // new classify mode, every ask
-		std::vector<History> history;                // Mirror Check frames only
-		std::vector<const RE::BSLight*> presence;    // Mirror Check frames only
-		void Clear()
-		{
-			classify.clear();
-			history.clear();
-			presence.clear();
-		}
+		std::vector<Classify> classify;  // new classify mode, every ask
+		void Clear() { classify.clear(); }
 	};
 
 	/// (SelectorGather.h) The engine's source of FrameIn: Gather + the side effects around Select, then the asks repeated (SelectorEngine.cpp).
@@ -162,8 +145,4 @@ namespace RayTracingPointLights
 	/// the S2.2a-fix HEAD relative to every read and side effect).
 	std::uint32_t SelectOnEngine(Selector& a_selector, const Config& a_config, const double a_camera[3], const float a_viewProj[16], const float a_rect[4],
 		std::uint32_t a_frame, GpuSource* o_sources);
-	/// (54g) The last SelectOnEngine's run (its gathered inputs and the asks Select made), on this thread; and a fresh SEH read of one light (as
-	/// Gather reads it). For the Mirror Check's mismatch dump (SelectorMirror.cpp, TEMPORARY with it). Engine build only.
-	const SelectorRun& LastEngineRun();
-	bool FreshReadLight(RE::BSLight* a_light, LightRead* o_read);
 }
