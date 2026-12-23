@@ -133,26 +133,10 @@ static const uint kFlagVertexColor = 0x40000u;  // (53o) Shading Matches Screen:
 //    leaf's: canopies let the dappled sun through as the shadow map does.
 static const uint kFlagCharNormal = 0x80000u;
 static const uint kFlagSunAlphaAll = 0x100000u;
-// (R1 / R2, specs\spec-r1-r2.md) kFlagRayStart: every ray starts on the surface moved by the position's error bound, TMin 0 -- but the character query of a
-// land pixel inside a character's bounds (no receiver probe here: F1's). kFlagCharTable: characters shadow the sun at a hit on the scene; the hidden
-// third-person body is told by identity.
-// RT_NEW_RULES variants only (the Backend picks them by these flags). In the other variants the flags are 0 and the new code folds away: the DXIL is
-// batch54j's. A run-time test in one kernel moved 1 - 9 pixels of the old rules (the driver contracts the origin arithmetic differently).
-static const uint kFlagRayStart = 0x200000u;
-static const uint kFlagCharTable = 0x400000u;
-// (A2) "New Rules: Ray Start: One Start in Every Pass": a land pixel inside a character's bounds takes RayOrigin.hlsli's receiver start instead of the
-// old bias (spec-r1-r2 A5): the flat receiver probe (RTAO's: no surface records here, the Hanika start is for direct light only, A4) finds the
-// traced triangle at the pixel; the character ray starts on it (RayOriginProbeHit) with that triangle excluded by its id, TMin 0; a marked pixel the
-// probe misses keeps the mismatch TMin (RayOriginCharTMin); any other pixel is a world surface (the scene ray's start, TMin 0).
-static const uint kFlagOneStart = 0x1000000u;
-static const uint kFlagActorMarks = 0x800000u;  // DepthMask's two low bits are marks (RayOrigin.hlsli kRulesMarks)
+// (R1 / R2, specs\spec-r1-r2.md) Every ray starts on its surface moved by the position's error bound, TMin 0; characters shadow the sun at a hit on the
+// scene; the hidden third-person body is told by identity.
 #include "RayOrigin.hlsli"
 #include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
-/// The offset of a ray that starts at a hit (a_dist: the whole path).
-float HitOffset(float a_dist)
-{
-	return (asuint(C.Params.y) & kFlagRayStart) != 0u ? RayOriginTracedError(a_dist) : RayOriginOldBias(C.Bias.x, C.Bias.y, a_dist);
-}
 static const uint kRoughRecord = 0x2000u;
 static const uint kWaterRecord = 0x400u;  // (53f) ReflectOut bit 10: a water mirror ray
 #include "RayLibConstants.hlsli"  // (A2 r9) the shared kernel constants: one definition each
@@ -318,38 +302,6 @@ void CharacterSurfaceRecord(uint instanceIndex, uint geometryIndex, uint primiti
 	o_surf1 = (inst.z & 0xFFFFu) | (OctEncode8(-R) << 16);
 }
 
-// (48g) Is the sun visible from a hit point? One any-hit ray (accept the first hit, end the search), cut-outs solid (force opaque), the
-// scene and (when traced) the terrain as occluders; characters are not occluders here. (S1.3 C2) Row kReflectSun_Plain (RayLib.hlsli).
-#include "RayLib.hlsli"
-#define RL_ROW kReflectSun_Plain
-#define RL_SIGNATURE bool SunVisible(float3 hitPos, float3 n, float3 L, float dist, uint sceneMask)
-#define RL_ORIGIN RayOriginProbeHit(hitPos, n, HitOffset(dist))  // (A2) RayOriginTable.hlsli: a start at a traced hit
-#define RL_DIR L
-#define RL_TMIN 0.0
-#define RL_TMAX C.Params.z * 4.0
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK sceneMask
-#define RL_FOOTPRINT 0.0
-#define RL_EPILOGUE return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
-#include "RayLibTrace.inl"
-
-#if defined(RT_ALPHA)
-// (53o) Foliage: the sun ray of a cut-out hit with the cut-outs it passes tested against their alpha (a_budget candidates, then they
-// count as solid, as ClosestHit); n: the side the ray leaves from (the face normal, or minus it for the far side). (S1.3 C2) Row
-// kReflectSun_Alpha.
-#define RL_ROW kReflectSun_Alpha
-#define RL_SIGNATURE bool SunVisibleAlpha(float3 hitPos, float3 n, float3 L, float dist, uint sceneMask, float footprint, uint a_budget)
-#define RL_ORIGIN RayOriginProbeHit(hitPos, n, HitOffset(dist))  // (A2) RayOriginTable.hlsli: a start at a traced hit
-#define RL_DIR L
-#define RL_TMIN 0.0
-#define RL_TMAX C.Params.z * 4.0
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK sceneMask
-#define RL_FOOTPRINT footprint
-#define RL_EPILOGUE return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
-#include "RayLibTrace.inl"
-#endif
-
 // (53h) The strongest lamp at a hit (ReflectShadeCS uses the same score over the same list: raw luminance x fade x the 48g attenuation x
 // N.L) and whether it is worth a ray: its share of (all lamps + the sun at the hit + the ambient) reaches the gate. o_toLamp = from the hit.
 // (53k) Lamp grid (Lamps in Reflections: Nearest 16 Only). After the lamp list: G0 = (origin xyz, cell size) camera-relative, G1 = (cells x, y, z,
@@ -429,27 +381,6 @@ bool StrongestLamp(float3 hitPos, float3 n, float sunTerm, uint traceFlags, out 
 	return best > 0.0 && best >= asfloat(header.y) * (sum + sunTerm + asfloat(header.w));
 }
 
-// (53h) Is the lamp seen from the hit? Any-hit, cut-outs solid, the scene (+ terrain); the ray stops short of the lamp by its fixture's
-// clearance (lantern glass, sconce: 24 units + 3 %). (S1.3 C2) Row kReflectLamp (RayLib.hlsli).
-#define RL_ROW kReflectLamp
-#define RL_SIGNATURE bool LampVisible(float3 hitPos, float3 n, float3 toLamp, float lampDist, float dist, uint sceneMask)
-#define RL_ORIGIN RayOriginProbeHit(hitPos, n, HitOffset(dist))  // (A2) RayOriginTable.hlsli: a start at a traced hit
-#define RL_DIR toLamp / lampDist
-#define RL_TMIN 0.0
-#define RL_TMAX max(lampDist - (24.0 + 0.03 * lampDist), 0.0)
-#define RL_PRE_QUERY       \
-	if (ray.TMax <= 1.0)   \
-		return true;
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK sceneMask
-#define RL_FOOTPRINT 0.0
-#define RL_EPILOGUE return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
-#include "RayLibTrace.inl"
-
-// (S3.1a) The kernel's light-visibility entry (RayLibLight.inl): the reflection-hit rows.
-#define RL_LV_REFLECT_SUN
-#define RL_LV_REFLECT_LAMP
-#include "RayLibLight.inl"
 #endif
 
 // Karis, "Real Shading in Unreal Engine 4" (ssrt_common.hlsli ImportanceSampleGGX): a half vector around +z.
@@ -518,21 +449,7 @@ ByteAddressBuffer CharSurfaceTable : register(t11);
 // from neighbours on its surface only: package/Shaders/Common/NoAnswerFill.hlsli). RayCounter word [9]: such pixels (Backend reflectNoAnswerPerFrame).
 static const uint kReflectNoAnswer = 0x40u;
 static const uint kReflectNoAnswerWord = 9u;
-// (A2, kFlagOneStart) The flat receiver probe (RayLibFilters.inl RL_F_FLAT_RECEIVER, shared with TraceAOCS): of the character surfaces within a_tol
-// of the pixel along the probe, the one nearest to it; its triangle in g_roRecvId.
-// (contract E2) With the receiving surface's entry this is the switch-off arm of "New Rules: Character Table" alone.
-#define RL_ROW kChar
-#define RL_FILTER RL_F_FLAT_RECEIVER
-#define RL_SIGNATURE bool ReflectReceiverProbe(float3 origin, float3 dir, float a_tol, float a_footprint, uint a_mask, out uint o_owner, out bool o_front, out float3 o_hit)
-#define RL_ORIGIN origin
-#define RL_DIR dir
-#define RL_TMIN max(kRoProbeReach - a_tol, 0.0)
-#define RL_TMAX kRoProbeReach + a_tol
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK a_mask
-#include "RayLibTrace.inl"
-
-// (U2) The hit's sun and lamp rays of the segment's arm: the same rows, from a ray segment (RayOriginTable.hlsli RaySegmentOf: the reflection
+// (U2) The hit's sun and lamp rays: rows kReflectSun_Plain / kReflectSun_Alpha / kReflectLamp, from a ray segment (RayOriginTable.hlsli RaySegmentOf: the reflection
 // hit as a traced surface -- the hit, its record's normal, the traced bound of the whole path; a leaf card two-sided -- toward the sun to the
 // row's scene bound C.Params.z x 4, or toward the lamp's point with its fixture clearance 24 units + 3 % and its former "lit within 1 unit").
 #	define RL_ROW kReflectSun_Plain
@@ -706,7 +623,6 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 		const uint landClass = prep >> 30;
 		[branch] if (water || (landClass != 0u && hasSurface))
 		{
-			float3 origin;
 			float3 R;
 			float3 Ng;
 			float dist;
@@ -720,7 +636,6 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				Ng = float3(0.0, 0.0, 1.0);
 				dist = waterDist;
 				R = reflect(D, Ng);
-				origin = RayOriginScene(D * waterDist, Ng, (flags & kFlagRayStart) != 0u ? RayOriginDepthError(dist, length(PositionAt(p, 0.0))) : RayOriginOldBias(C.Bias.x, C.Bias.y, dist));
 				tMax = C.Params.z * 2.0;
 			}
 			else
@@ -761,7 +676,6 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 						R = Rg;
 				}
 				R = normalize(R);
-				origin = RayOriginScene(P, Ng, (flags & kFlagRayStart) != 0u ? RayOriginDepthError(dist, length(PositionAt(p, 0.0))) : RayOriginOldBias(C.Bias.x, C.Bias.y, dist));
 				// (48d) Rough Rays: Leaves Solid: the cut-out budget and the range fall smoothly with the roughness (no hard step).
 				[branch] if (flags & kFlagRoughSolid)
 				{
@@ -783,11 +697,10 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			}
 			const bool shortened = tMax < fullRange * 0.999 && (!water || (flags & kFlagRangeLimit));  // water: 53j never shortened
 			const float footprint = dist * 2.0 * C.RenderSize.w;
-			// (U1-2 / U1-3) The receiving surface's entry (SurfaceHitAt) is asked BEFORE any ray, where the character table's arm below takes its
-			// receiver (the same condition: One Start, the new start, a land pixel, characters, the table, inside a character's bounds; with the
-			// table on and no water "characters" is kFlagCharacters alone): a pixel without an answer traces nothing. (54r F2) No view model rule
+			// (U1-2 / U1-3) The receiving surface's entry (SurfaceHitAt) is asked BEFORE any ray, for a land pixel inside a
+			// character's bounds: a pixel without an answer traces nothing. (54r F2) No view model rule
 			// (as the sun): such a pixel is never a world one; the first-person view's marks are left out where they are made (PrepareCS).
-			const bool naAsked = (flags & kFlagOneStart) != 0u && (flags & kFlagRayStart) != 0u && !water && (flags & kFlagCharacters) != 0u && (flags & kFlagCharTable) != 0u &&
+			const bool naAsked = !water && (flags & kFlagCharacters) != 0u &&
 			                     (RayOriginInBounds(Pd, C.Spheres[0]) || RayOriginInBounds(Pd, C.Spheres[1]));
 			SurfaceHit naHit = SurfaceHitNone();
 			[branch] if (naAsked)
@@ -796,24 +709,19 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				uint recvRays = 0u;
 				naHit = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), (flags & kFlagFirstPerson) != 0u, 0.0, notes, recvRays);  // the pixel as every pass sees it (F2-D: no marks)
 			}
-			// (U2) The segment's arm (New Rules: Ray Start, One Start in Every Pass, Character Table): the pixel's receiving surface for the ray segment
+			// (U2) The pixel's receiving surface for the ray segment
 			// (RayOriginTable.hlsli RaySegmentOf) -- the water surface, a land pixel's depth point and normal, or the entry's record -- and NO ANSWER is its
 			// valid bit. The reflection ray and the character ray start from its segment (with their own direction and range: contract U2, the
 			// reflections take the receiving surface, the start and the TMin only).
-			const bool reflSegArm = (flags & (kFlagRayStart | kFlagOneStart | kFlagCharTable)) == (kFlagRayStart | kFlagOneStart | kFlagCharTable);
-			g_roSegArm = reflSegArm;
+			g_roSegArm = true;
 			const float reflDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 			RaySurface reflSurf = RaySurfaceOf(naHit, RaySurfaceKindOf(naHit, false), naHit.position, Pd, Ng, reflDepthErr);
 			if (water)
 				reflSurf = RaySurfaceMake(D * waterDist, float3(0.0, 0.0, 1.0), reflDepthErr, kRaySurfOpaque);  // the water surface
-			RaySegment reflSeg = (RaySegment)0;  // made in the segment's arm only (a switched-off arm makes no segment)
-			[branch] if (reflSegArm)
-			{
-				reflSeg = RaySegmentOf(reflSurf, RayTargetToward(R, tMax));
-				origin = reflSeg.origin;
-			}
+			const RaySegment reflSeg = RaySegmentOf(reflSurf, RayTargetToward(R, tMax));
+			const float3 origin = reflSeg.origin;
 			// (U2-3) No answer: no valid receiving surface, or no valid segment (a non-finite start or direction): no ray, the no-answer code.
-			reflectNoAnswer = reflSegArm && (!RaySurfaceValid(reflSurf) || reflSeg.state == kRaySegNone);
+			reflectNoAnswer = !RaySurfaceValid(reflSurf) || reflSeg.state == kRaySegNone;
 			[branch] if (!reflectNoAnswer)
 			{
 			uint type = kHitMiss;
@@ -821,62 +729,31 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			const uint sceneMask = kSceneMask | ((flags & kFlagTerrain) ? kTerrainMask : 0u);
 #if defined(RT_MATERIAL)
 			uint surf0 = 0u, surf1 = kMatNone, vertexColor = 0u;
-			ClosestHit(origin, R, reflSegArm ? reflSeg.tMin : 0.0, tMax, sceneMask, footprint, budget, type, tHit, surf0, surf1, vertexColor);  // (U2-2) the segment's TMin in its arm
+			ClosestHit(origin, R, reflSeg.tMin, tMax, sceneMask, footprint, budget, type, tHit, surf0, surf1, vertexColor);  // (U2-2) the segment's TMin
 #else
-			ClosestHit(origin, R, reflSegArm ? reflSeg.tMin : 0.0, tMax, sceneMask, footprint, budget, type, tHit);  // (U2-2) the segment's TMin in its arm
+			ClosestHit(origin, R, reflSeg.tMin, tMax, sceneMask, footprint, budget, type, tHit);  // (U2-2) the segment's TMin
 #endif
-			// Characters: (53f) the player only when allowed (first person: "Show Yourself"); in first person never for land pixels near the
-			// camera (it sits inside the body); water rays start on the water.
+			// Characters: (53f) the player only when allowed (first person: "Show Yourself").
 			const bool noPlayer = (flags & kFlagNoPlayer) != 0u;
-			const bool charTable = (flags & kFlagCharTable) != 0u;  // (R2)
-			const bool viewModel = false;  // (54r F2) no view model rule
-			const uint characterMask = (noPlayer || viewModel) ? kNpcMask : kCharacterMasks;
-			const bool characters = (flags & kFlagCharacters) && (water || charTable || !((flags & kFlagFirstPerson) && dist < kRoFirstPersonNear));
-			// (R1) A land pixel that may lie on a character keeps the old start and TMin for the character query.
-			const bool ownMesh = (flags & kFlagRayStart) != 0u && !water && (SphereOnSegment(origin, R, 0.0, C.Spheres[0]) || SphereOnSegment(origin, R, 0.0, C.Spheres[1]));
-			const float3 charOrigin = ownMesh ? RayOriginScene(Pd, Ng, RayOriginOldBias(C.Bias.x, C.Bias.y, dist)) : origin;
-			// (A2, kFlagOneStart) RayOrigin.hlsli's receiver start for the pixels the old start kept (ownMesh).
-			float3 charOriginA = charOrigin;
-			float charTMinA = ((flags & kFlagRayStart) != 0u && !ownMesh) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z);  // (A2) RayOriginTable.hlsli; Bias.z: the old rules' TMin (One Start off)
+			const uint characterMask = noPlayer ? kNpcMask : kCharacterMasks;
+			const bool characters = (flags & kFlagCharacters) != 0u;
 			uint3 recvId = 0xFFFFFFFFu;
-			// (U1-2) With the character table the receiver is the entry's (SurfaceHitAt, asked above before any ray): the same surface the sun and
+			// (U1-2) The receiver is the entry's (SurfaceHitAt, asked above before any ray): the same surface the sun and
 			// the lamps start from (asked inside the same bounds, with the receiver's own mask: the hidden first-person body is never one).
-			// (U1-3) A pixel without an answer never comes here (it traced nothing); the view model (R2) is a world pixel: no TMin stands in for a
-			// missing surface. Table off: the former probe below, as it was (contract E2).
+			// (U1-3) A pixel without an answer never comes here (it traced nothing): no TMin stands in for a missing surface.
 			[branch] if (naAsked)
 			{
 				g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 				const SurfaceHit h = naHit;
 				recvId = h.valid ? uint3(h.inst, h.geom, h.prim) : uint3(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
 			}
-			[branch] if (reflSegArm)
-			{
-				charOriginA = reflSeg.origin;  // (U2) the character ray from the same segment, its TMin
-				charTMinA = reflSeg.tMin;
-			}
-			[branch] if ((flags & kFlagOneStart) != 0u && ownMesh && characters && !charTable)
-			{
-				g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
-				const float err = RayOriginTracedError(dist);
-				const float tol = RayOriginReceiverTolerance(dist, charTable);
-				uint recvOwner;
-				bool recvFront;
-				float3 recvHit;
-				const bool found = ReflectReceiverProbe(RayOriginAlong(Pd, -D, kRoProbeReach), D, tol, footprint, characterMask, recvOwner, recvFront, recvHit) ||
-				                   ReflectReceiverProbe(RayOriginAlong(Pd, Ng, kRoProbeReach), -Ng, tol, footprint, characterMask, recvOwner, recvFront, recvHit);
-				const bool marked = (flags & kFlagActorMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u;
-				charOriginA = found ? RayOriginProbeHit(recvHit, Ng, err) : origin;
-				charTMinA = RayOriginCharTMin((!found && marked) ? kRoRecvMissed : (found ? kRoRecvFlat : kRoRecvWorld));
-				recvId = found ? g_roRecvId : uint3(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
-			}
 			[branch] if (characters && ((!noPlayer && SphereOnSegment(origin, R, tHit, C.Spheres[0])) || SphereOnSegment(origin, R, tHit, C.Spheres[1])))
 			{
-				// (A2) The new rules' character ray: the start and TMin above, the receiving triangle excluded by its id (none outside kFlagOneStart:
-				// then this is the old query's answer -- the same opaque closest hit).
+				// The character ray from the same segment, the receiving triangle excluded by its id.
 				uint3 cId;
 				float2 cBary;
 				float cT;
-				if (ReflectCharacterHit(charOriginA, R, charTMinA, tHit, characterMask, recvId, cId, cBary, cT)) {
+				if (ReflectCharacterHit(origin, R, reflSeg.tMin, tHit, characterMask, recvId, cId, cBary, cT)) {
 					type = kHitCharacter;
 					tHit = cT;
 #	if defined(RT_MATERIAL)
@@ -906,65 +783,35 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				const float3 n = OctDecodeUnorm8(surf1 >> 16);
 				const float3 L = C.Sun.xyz;
 				// (R2) Characters shadow the scene at a hit. A hit on a character: its record's normal is not its surface's (48g, 53p), so it stays as it was (F1).
-				const uint sunMask = sceneMask | ((charTable && (flags & kFlagCharacters) != 0u && type != kHitCharacter) ? (noPlayer ? kNpcMask : kCharacterMasks) : 0u);
+				const uint sunMask = sceneMask | (((flags & kFlagCharacters) != 0u && type != kHitCharacter) ? (noPlayer ? kNpcMask : kCharacterMasks) : 0u);
 				result |= kSunTested;
-				[branch] if (reflSegArm)  // (U2) the segment's arm: the hit's sun ray from its segment (the rules: as below)
-				{
+				// (U2) The hit's sun ray from its segment. (53o) Foliage: a leaf card's sun ray tests the cut-outs on the way (and leaves from either side); (53p)
+				// Sun Through Leaves: any other hit's sun ray sees the cut-outs with their holes.
 #		if defined(RT_ALPHA)
-					const bool leafSeg = (flags & kFlagSunAlpha) && type == kHitCutout;
-					const bool alphaSeg = leafSeg || (flags & kFlagSunAlphaAll) != 0u;
+				const bool leafSeg = (flags & kFlagSunAlpha) && type == kHitCutout;
+				const bool alphaSeg = leafSeg || (flags & kFlagSunAlphaAll) != 0u;
 #		else
-					const bool leafSeg = false, alphaSeg = false;
+				const bool leafSeg = false, alphaSeg = false;
 #		endif
-					[branch] if (leafSeg || dot(n, L) > 0.0)
+				[branch] if (leafSeg || dot(n, L) > 0.0)
+				{
+					const RaySegment sunSeg = RaySegmentOf(ReflectHitSurface(origin + R * tHit, n, dist + tHit, leafSeg), RayTargetToward(L, C.Params.z * 4.0));
+					bool sunLit = sunSeg.state == kRaySegLit;
+					[branch] if (sunSeg.state == kRaySegEmit)
 					{
-						const RaySegment sunSeg = RaySegmentOf(ReflectHitSurface(origin + R * tHit, n, dist + tHit, leafSeg), RayTargetToward(L, C.Params.z * 4.0));
-						bool sunLit = sunSeg.state == kRaySegLit;
-						[branch] if (sunSeg.state == kRaySegEmit)
-						{
 #		if defined(RT_ALPHA)
-							[branch] if (alphaSeg)
-								sunLit = SunVisibleAlphaSeg(sunSeg, sunMask, footprint + tHit * 0.002, leafSeg ? budget : max(budget, 8u));
-							else
-								sunLit = SunVisibleSeg(sunSeg, sunMask);
-#		else
+						[branch] if (alphaSeg)
+							sunLit = SunVisibleAlphaSeg(sunSeg, sunMask, footprint + tHit * 0.002, leafSeg ? budget : max(budget, 8u));
+						else
 							sunLit = SunVisibleSeg(sunSeg, sunMask);
+#		else
+						sunLit = SunVisibleSeg(sunSeg, sunMask);
 #		endif
-						}
-						if (sunSeg.state == kRaySegNone)
-							result &= ~kSunTested;  // (U2-3) no valid segment: the hit's sun has no answer (not tested)
-						if (sunLit)
-							result |= kSunLit;
 					}
-				}
-				else
-				{
-#	if defined(RT_ALPHA)
-				// (53o) Foliage: a leaf card's sun ray tests the cut-outs on the way (and traces from the far side when it faces away).
-				const bool leaf = (flags & kFlagSunAlpha) && type == kHitCutout;
-				[branch] if (leaf)
-				{
-					const float side = dot(n, L) > 0.0 ? 1.0 : -1.0;
-					if (LightVisibilityB(kLvReflectSun_Alpha)(origin + R * tHit, n * side, L, dist + tHit, sunMask, footprint + tHit * 0.002, budget))
+					if (sunSeg.state == kRaySegNone)
+						result &= ~kSunTested;  // (U2-3) no valid segment: the hit's sun has no answer (not tested)
+					if (sunLit)
 						result |= kSunLit;
-				}
-				else if (flags & kFlagSunAlphaAll)
-				{
-					// (53p) Sun Through Leaves: any other hit's sun ray sees the cut-outs with their holes.
-					if (dot(n, L) > 0.0 && LightVisibilityB(kLvReflectSun_Alpha)(origin + R * tHit, n, L, dist + tHit, sunMask, footprint + tHit * 0.002, max(budget, 8u)))
-						result |= kSunLit;
-				}
-				else
-				{
-#	endif
-				[branch] if (dot(n, L) > 0.0)
-				{
-					if (LightVisibilityB(kLvReflectSun)(origin + R * tHit, n, L, dist + tHit, sunMask))
-						result |= kSunLit;
-				}
-#	if defined(RT_ALPHA)
-				}
-#	endif
 				}
 			}
 			// (53h) Shadows for Off-screen Hits: one ray to the strongest lamp where it carries enough of the hit's light (bit 11 tested,
@@ -987,21 +834,16 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				[branch] if (StrongestLamp(hitPos, n, sunTerm, flags, toLamp, lampDist))
 				{
 					result |= kLampTested;
-					[branch] if (reflSegArm)  // (U2) the segment's arm: to the lamp's point, its fixture clearance (24 units + 3 % of the lamp's distance, as before)
+					// (U2) to the lamp's point, its fixture clearance (24 units + 3 % of the lamp's distance, as before)
+					const RaySegment lampSeg = RaySegmentOf(ReflectHitSurface(hitPos, n, dist + tHit, false), RayTargetLamp(hitPos + toLamp, 24.0 + 0.03 * lampDist, 1.0));
+					bool lampLit = lampSeg.state == kRaySegLit;
+					[branch] if (lampSeg.state == kRaySegEmit)
 					{
-						const RaySegment lampSeg = RaySegmentOf(ReflectHitSurface(hitPos, n, dist + tHit, false), RayTargetLamp(hitPos + toLamp, 24.0 + 0.03 * lampDist, 1.0));
-						bool lampLit = lampSeg.state == kRaySegLit;
-						[branch] if (lampSeg.state == kRaySegEmit)
-						{
-							lampLit = LampVisibleSeg(lampSeg, sceneMask);
-						}
-						if (lampSeg.state == kRaySegNone)
-							result &= ~kLampTested;  // (U2-3) no valid segment: the lamp has no answer (not tested)
-						if (lampLit)
-							result |= kLampLit;
+						lampLit = LampVisibleSeg(lampSeg, sceneMask);
 					}
-					else
-					if (LightVisibilityB(kLvReflectLamp)(hitPos, n, toLamp, lampDist, dist + tHit, sceneMask))
+					if (lampSeg.state == kRaySegNone)
+						result &= ~kLampTested;  // (U2-3) no valid segment: the lamp has no answer (not tested)
+					if (lampLit)
 						result |= kLampLit;
 				}
 #if defined(RL_UNANSWERED_ON)

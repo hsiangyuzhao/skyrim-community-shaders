@@ -32,9 +32,6 @@
 #define kLvHairSun 6u         // kSunForward                                       TraceHairCS
 #define kLvFroxelSun 7u       // kFroxel                                           TraceFogCS
 #define kLvFroxelLight 8u     // kFroxel                                           TraceFogCS
-#define kLvReflectSun 9u      // kReflectSun_Plain / _Alpha                        TraceReflectCS
-#define kLvReflectSun_Alpha 9u  // kLvReflectSun's cut-out form (RT_ALPHA kernels), as the ray rows kReflectSun_Plain / _Alpha
-#define kLvReflectLamp 10u    // kReflectLamp                                      TraceReflectCS
 
 // Estimators (LightVisResult.estimator).
 #define kEstNone 0u

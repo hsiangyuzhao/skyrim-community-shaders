@@ -52,25 +52,6 @@ struct LightVisResult
 // Form B rows: LightVisibilityB(row)(the generated function's own arguments), the alias of that function (its answer as it returns it).
 #define LightVisibilityB(row) LightVisibility_##row
 
-#if defined(RL_LV_REFLECT_SUN)
-// kLvReflectSun (E8), form B: the hit's sun ray, cut-outs solid: an alias of the generated SunVisible (kReflectSun_Plain), called with that
-// function's arguments (the hit, its normal, the unit direction to the sun, the path distance, the scene mask); true = lit.
-// kLvReflectSun_Alpha (RT_ALPHA kernels): the same row's cut-out form, SunVisibleAlpha (kReflectSun_Alpha; + footprint, budget).
-// Form A (a function, or a ReceiverCtx built at the call site) changed TraceReflectMat{,Alpha}'s DXIL: measured, rowcheck_s31 row2a.
-#	define LightVisibility_kLvReflectSun SunVisible
-#	if defined(RT_ALPHA)
-#		define LightVisibility_kLvReflectSun_Alpha SunVisibleAlpha
-#	endif
-#endif
-
-#if defined(RL_LV_REFLECT_LAMP)
-// kLvReflectLamp (E9), form B: one ray to the strongest lamp, an alias of the generated LampVisible (kReflectLamp), called with its arguments
-// (the hit, its normal, the full vector to the lamp, the lamp's distance, the path distance, the scene mask); true = lit. Form A (a function
-// with a ReceiverCtx / LightSample) kept the DXIL at row 1 alone (rowcheck_s31 row1a) but not beside row 2's entry (the declaration order of
-// the RayQuery intrinsics moved, row2b): moved to form B at row 2.
-#	define LightVisibility_kLvReflectLamp LampVisible
-#endif
-
 #if defined(RL_LV_FROXEL_LIGHT)
 // kLvFroxelLight (E7), form A: a froxel's ray to one of its top-4 lights (kFroxel through Blocked; mask 0x01, kBeamCull for beam-like
 // sources in rc.flags); l.L the unit direction, l.dist the ray's tMax. V = 0 when blocked.
