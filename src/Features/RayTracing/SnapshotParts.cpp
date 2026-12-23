@@ -226,7 +226,7 @@ namespace RayTracingScene
 			std::vector<std::uint8_t> arrays(0x4840);
 			if (RayTracingSnapshot::SafeCopy(arrays.data(), reinterpret_cast<const std::uint8_t*>(data) + 0x20, arrays.size()))
 				t["landArrays"] = json{ { "data", a_context.WriteBlob("geometry/meshes.bin", arrays.data(), arrays.size()) },
-					{ "layout", "TESObjectLAND::LoadedLandData from +0x20: float heights[4][289] (world z), int8 percents[4][289][6], int8 colors[4][289][3], CHAR_NORM normals[4][289] (3 bytes); 289 = 17 x 17 per quadrant, quadrant q covers x half q & 1, y half q >> 1" } };
+					{ "layout", "TESObjectLAND::LoadedLandData from +0x20: float heights[4][289] (relative to the middle of heightExtents), int8 percents[4][289][6], int8 colors[4][289][3], CHAR_NORM normals[4][289] (3 bytes); 289 = 17 x 17 per quadrant, quadrant q covers x half q & 1, y half q >> 1" } };
 			json quads = json::array();
 			for (int q = 0; q < 4; ++q) {
 				auto* shape = data->geom[q].get();

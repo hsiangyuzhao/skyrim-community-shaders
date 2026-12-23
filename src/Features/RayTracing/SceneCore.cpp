@@ -1,5 +1,6 @@
 #include "SceneCore.h"
 #include "ShapeClassify.h"
+#include "TerrainPlacement.h"
 #include "WorldSurfaceLayout.h"
 
 #include <DirectXPackedVector.h>
@@ -108,20 +109,36 @@ namespace RayTracingSceneCore
 		return MeshSkip::None;
 	}
 
+	namespace
+	{
+		/// A vertex position as stored: three floats, or three halves.
+		void DecodePosition(const std::uint8_t* a_vertex, bool a_full, float o_p[3])
+		{
+			if (a_full) {
+				std::memcpy(o_p, a_vertex, sizeof(float) * 3);
+				return;
+			}
+			DirectX::PackedVector::HALF h[3];
+			std::memcpy(h, a_vertex, sizeof(h));
+			o_p[0] = DirectX::PackedVector::XMConvertHalfToFloat(h[0]);
+			o_p[1] = DirectX::PackedVector::XMConvertHalfToFloat(h[1]);
+			o_p[2] = DirectX::PackedVector::XMConvertHalfToFloat(h[2]);
+		}
+
+		/// (45e) A world bound the placed vertices can be checked against, and how far from its centre they may lie.
+		bool BoundUsable(const Sphere& a_bound)
+		{
+			return std::isfinite(a_bound.radius) && a_bound.radius > 0.0f && a_bound.radius < 1.0e6f && std::isfinite(a_bound.center[0]) && std::isfinite(a_bound.center[1]) &&
+			       std::isfinite(a_bound.center[2]);
+		}
+		float BoundLimit(const Sphere& a_bound) { return a_bound.radius * 1.5f + 32.0f; }
+	}
+
 	bool PlaceVertices(const std::uint8_t* a_bytes, std::uint32_t a_count, std::uint32_t a_stride, std::uint32_t a_positionOffset, bool a_fullPrecision, const Xform& a_world,
 		const Sphere& a_bound, double a_originX, double a_originY, std::vector<float>& o_positions, bool a_local, PlaceResult& o_result)
 	{
 		auto decode = [&](std::uint32_t a_index, bool a_full, float o_p[3]) {
-			const std::uint8_t* vertex = a_bytes + static_cast<std::size_t>(a_index) * a_stride + a_positionOffset;
-			if (a_full) {
-				std::memcpy(o_p, vertex, sizeof(float) * 3);
-				return;
-			}
-			DirectX::PackedVector::HALF h[3];
-			std::memcpy(h, vertex, sizeof(h));
-			o_p[0] = DirectX::PackedVector::XMConvertHalfToFloat(h[0]);
-			o_p[1] = DirectX::PackedVector::XMConvertHalfToFloat(h[1]);
-			o_p[2] = DirectX::PackedVector::XMConvertHalfToFloat(h[2]);
+			DecodePosition(a_bytes + static_cast<std::size_t>(a_index) * a_stride + a_positionOffset, a_full, o_p);
 		};
 		const Sphere& bound = a_bound;
 
@@ -144,9 +161,8 @@ namespace RayTracingSceneCore
 			}
 			return std::sqrt(worst);
 		};
-		const bool checkable = std::isfinite(bound.radius) && bound.radius > 0.0f && bound.radius < 1.0e6f && std::isfinite(bound.center[0]) &&
-		                       std::isfinite(bound.center[1]) && std::isfinite(bound.center[2]);
-		const float limit = bound.radius * 1.5f + 32.0f;
+		const bool checkable = BoundUsable(bound);
+		const float limit = BoundLimit(bound);
 		bool full = a_fullPrecision;
 		o_result = PlaceResult{};
 		if (checkable) {
@@ -611,35 +627,49 @@ namespace RayTracingSceneCore
 			CloseChunk(*a_backend, a_cell, side);
 	}
 
-	TerrainQuadSource TerrainQuad(int a_quad, bool a_meshOk, const RawMesh& a_mesh, std::vector<float>& io_placed, const LandQuad& a_land, bool a_hasShape, const Sphere& a_bound,
-		double a_originX, double a_originY, bool a_materials, std::uint16_t a_material, RayTracingRT::ChunkGeometry& o_chunk)
+	TerrainQuadSource TerrainQuad(int a_quad, bool a_read, const RawMesh& a_mesh, const LandQuad& a_land, const Sphere& a_bound, double a_originX, double a_originY,
+		bool a_materials, std::uint16_t a_material, RayTracingRT::ChunkGeometry& o_chunk)
 	{
+		using namespace RayTracingTerrain;
 		const RawMesh& mesh = a_mesh;
-		std::vector<float>& placed = io_placed;
-		const bool ok = a_meshOk;
-		TerrainQuadSource source = TerrainQuadSource::Cpu;
-		if (!ok) {
-			placed.clear();
-			const float qx = static_cast<float>(a_quad & 1) * 2048.0f, qy = static_cast<float>(a_quad >> 1) * 2048.0f;
-			bool finite = true;
-			for (std::uint32_t i = 0; i < 289; ++i) {
-				const float z = a_land.heights[i];
-				finite = finite && std::isfinite(z) && std::abs(z) < 1.0e6f;
-				placed.push_back(qx + static_cast<float>(i % 17) * 128.0f);
-				placed.push_back(qy + static_cast<float>(i / 17) * 128.0f);
-				placed.push_back(z);
-			}
-			bool agrees = finite;
-			if (agrees && a_hasShape) {
-				const auto& b = a_bound;
-				if (std::isfinite(b.radius) && b.radius > 0.0f) {
-					const double cx = a_originX + qx + 1024.0, cy = a_originY + qy + 1024.0;
-					agrees = std::abs(cx - b.center[0]) < 1024.0 && std::abs(cy - b.center[1]) < 1024.0;
+		Transform transform;
+		if (!CellTransform(a_land.heights, a_land.extents, transform))
+			return TerrainQuadSource::FailedExtents;
+		// The vertices in the cell's local space: the engine's copy, which must be the height array's land vertex by vertex (in the position format its
+		// descriptor names, else in the other one); without a copy the height array's.
+		std::array<float, kVertices * 3> local;
+		for (std::uint32_t i = 0; i < kVertices; ++i)
+			HeightVertex(a_quad, i, a_land.heights[a_quad][i], local.data() + i * 3);
+		if (a_read) {
+			const auto matches = [&](bool a_full) {
+				if (mesh.positionOffset + (a_full ? 12u : 6u) > mesh.stride)
+					return false;
+				for (std::uint32_t i = 0; i < kVertices; ++i) {
+					float p[3];
+					DecodePosition(mesh.vertexBytes.data() + static_cast<std::size_t>(i) * mesh.stride + mesh.positionOffset, a_full, p);
+					if (!SameVertex(p, local.data() + i * 3))
+						return false;
 				}
+				return true;
+			};
+			const bool stated = matches(mesh.fullPrecision);
+			if (!stated && !matches(!mesh.fullPrecision))
+				return TerrainQuadSource::FailedVertices;
+			const bool full = stated ? mesh.fullPrecision : !mesh.fullPrecision;
+			for (std::uint32_t i = 0; i < kVertices; ++i)
+				DecodePosition(mesh.vertexBytes.data() + static_cast<std::size_t>(i) * mesh.stride + mesh.positionOffset, full, local.data() + i * 3);
+		}
+		std::array<float, kVertices * 3> placed;
+		for (std::uint32_t i = 0; i < kVertices; ++i)
+			transform.Place(local.data() + i * 3, placed.data() + i * 3);
+		// A shape with a world bound (the one in the scene graph) must hold them too. An empty bound says nothing: the checks above stand alone.
+		if (BoundUsable(a_bound)) {
+			const double limit = BoundLimit(a_bound);
+			for (std::uint32_t i = 0; i < kVertices; ++i) {
+				const double dx = placed[i * 3] + a_originX - a_bound.center[0], dy = placed[i * 3 + 1] + a_originY - a_bound.center[1], dz = placed[i * 3 + 2] - a_bound.center[2];
+				if (dx * dx + dy * dy + dz * dz > limit * limit)
+					return TerrainQuadSource::FailedBound;
 			}
-			if (!agrees)
-				return TerrainQuadSource::Failed;
-			source = TerrainQuadSource::Heights;
 		}
 		const std::uint32_t base = o_chunk.Vertices();
 		o_chunk.positions.insert(o_chunk.positions.end(), placed.begin(), placed.end());
@@ -652,12 +682,12 @@ namespace RayTracingSceneCore
 		if (a_materials) {
 			// (48f) Capture Materials: per triangle the three corners' layer weights (5 bits x 6) and the quadrant's material | face normal. The
 			// weights come from the vertex copy's landscape blend weights (what the Lighting shader blends with); without them (heights path,
-			// or all zero) from LoadedLandData::percents, read as 0..100 for the five blended layers over the base (an approximation).
+			// or all zero) from LoadedLandData::percents: the five blended layers in 0..255 over the base, the same bytes as the copy's.
 			std::array<std::uint32_t, 289> weights{};
 			for (std::uint32_t i = 0; i < 289; ++i) {
 				float w[6]{};
 				bool fromVertex = false;
-				if (ok && mesh.landOffset != UINT32_MAX) {
+				if (a_read && mesh.landOffset != UINT32_MAX) {
 					const std::uint8_t* bytes = mesh.vertexBytes.data() + static_cast<std::size_t>(i) * mesh.stride + mesh.landOffset;
 					float sum = 0.0f;
 					for (int k = 0; k < 6; ++k) {
@@ -669,10 +699,10 @@ namespace RayTracingSceneCore
 				if (!fromVertex) {
 					float layers = 0.0f;
 					for (int k = 0; k < 5; ++k) {
-						w[k + 1] = std::min(static_cast<float>(static_cast<std::uint8_t>(a_land.percents[i][k])), 100.0f);
+						w[k + 1] = static_cast<float>(static_cast<std::uint8_t>(a_land.percents[i][k]));
 						layers += w[k + 1];
 					}
-					w[0] = std::max(100.0f - layers, 0.0f);
+					w[0] = std::max(255.0f - layers, 0.0f);
 				}
 				weights[i] = RayTracingRT::Attributes::PackTerrainWeights(w);
 			}
@@ -691,7 +721,7 @@ namespace RayTracingSceneCore
 						positions + static_cast<std::size_t>(c2) * 3));
 			}
 		}
-		return source;
+		return a_read ? TerrainQuadSource::Cpu : TerrainQuadSource::Heights;
 	}
 
 	bool BuildWindGeometry(const RawMesh& a_mesh, const std::vector<float>& a_local, bool a_opaque, RayTracingRT::WindGeometry& o_geometry)

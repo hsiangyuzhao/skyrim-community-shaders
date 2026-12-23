@@ -501,25 +501,19 @@ namespace RayTracingScene
 	bool Scene::ReadTerrainQuad(Cell& a_cell, int a_quad, RE::BSTriShape* a_shape, const RE::TESObjectLAND::LoadedLandData& a_land, RayTracingRT::ChunkGeometry& o_chunk,
 		std::uint16_t a_material)
 	{
-		// (48a) One landscape quadrant (17 x 17 vertices, 16 x 16 quads) into the cell's terrain chunk, positions relative to the cell's
-		// origin (as its static chunks). First the engine's CPU vertex copy (the 45e path, placed with the shape's world transform); without
-		// it the quadrant is rebuilt from LoadedLandData::heights (world heights; quadrant q covers x half q & 1, y half q >> 1, 128 units per
-		// vertex), accepted only where that agrees with the shape's own world bound. (S1.1a) The quadrant itself: SceneCore::TerrainQuad.
-		const double originX = static_cast<double>(a_cell.x) * kCellUnits;
-		const double originY = static_cast<double>(a_cell.y) * kCellUnits;
+		// (48a) One landscape quadrant (17 x 17 vertices, 16 x 16 quads) into the cell's terrain chunk, positions relative to the cell's origin (as its
+		// static chunks): SceneCore::TerrainQuad, from the engine's CPU vertex copy, without one from LoadedLandData::heights.
 		static thread_local RawMesh mesh;
-		static thread_local std::vector<float> placed;
-		placed.clear();
-		bool ok = false;
+		bool read = false;
 		if (a_shape) {
 			const SkipCounts savedSkips = stats_.skipped;  // this is not a capture of a caster: its skips do not count there
-			ok = ReadMesh(a_shape, true, mesh) && mesh.vertexCount == 289 &&
-			     PlaceVertices(a_shape, mesh.vertexBytes.data(), mesh.vertexCount, mesh.stride, mesh.positionOffset, mesh.fullPrecision, originX, originY, placed, false);
+			read = ReadMesh(a_shape, true, mesh) && mesh.vertexCount == 289;
 			stats_.skipped = savedSkips;
 		}
-		const RayTracingSceneCore::LandQuad land{ a_land.heights[a_quad], a_land.percents[a_quad] };
-		const auto source = RayTracingSceneCore::TerrainQuad(a_quad, ok, mesh, placed, land, a_shape != nullptr,
-			a_shape ? RayTracingSceneCore::ToSphere(a_shape->worldBound) : RayTracingSceneCore::Sphere{}, originX, originY, config_.materials, a_material, o_chunk);
+		const RayTracingSceneCore::LandQuad land{ a_land.heights, a_land.percents[a_quad], { a_land.heightExtents.x, a_land.heightExtents.y } };
+		const auto source = RayTracingSceneCore::TerrainQuad(a_quad, read, mesh, land, a_shape ? RayTracingSceneCore::ToSphere(a_shape->worldBound) : RayTracingSceneCore::Sphere{},
+			static_cast<double>(a_cell.x) * kCellUnits, static_cast<double>(a_cell.y) * kCellUnits, config_.materials, a_material, o_chunk);
+		const char* reason = nullptr;
 		switch (source) {
 		case RayTracingSceneCore::TerrainQuadSource::Cpu:
 			++stats_.terrainQuadsCpu;
@@ -527,10 +521,19 @@ namespace RayTracingScene
 		case RayTracingSceneCore::TerrainQuadSource::Heights:
 			++stats_.terrainQuadsHeights;
 			return true;
-		default:
-			++stats_.terrainQuadsFailed;
-			return false;
+		case RayTracingSceneCore::TerrainQuadSource::FailedExtents:
+			reason = "the cell's height extents do not describe its heights";
+			break;
+		case RayTracingSceneCore::TerrainQuadSource::FailedVertices:
+			reason = "its vertex copy differs from the cell's heights";
+			break;
+		case RayTracingSceneCore::TerrainQuadSource::FailedBound:
+			reason = "it lies outside its shape's world bound";
+			break;
 		}
+		if (++stats_.terrainQuadsFailed <= 24)
+			logger::warn("[RayTracing] Terrain for reflections: cell ({}, {}) quadrant {} left out: {}", a_cell.x, a_cell.y, a_quad, reason);
+		return false;
 	}
 
 	void Scene::UpdateTerrain(RayTracingRT::Backend& a_backend, std::int64_t a_deadline)

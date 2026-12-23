@@ -252,7 +252,7 @@ namespace RayTracingScene
 		std::uint64_t terrainBytes = 0;            // the built ones' BLAS memory
 		std::uint32_t terrainQuadsCpu = 0;         // quadrants read from the engine's CPU vertex copy (total since the scene was reset)
 		std::uint32_t terrainQuadsHeights = 0;     // ... rebuilt from LoadedLandData::heights (no CPU copy)
-		std::uint32_t terrainQuadsFailed = 0;      // ... neither
+		std::uint32_t terrainQuadsFailed = 0;      // ... left out: a check failed (TerrainQuadSource; logged)
 		float terrainMs = 0.0f;                    // CPU of this frame's terrain capture
 		// (46c) The captured interior cell (Ray Tracing's point lights indoors).
 		bool interior = false;                     // an interior cell is captured / being captured

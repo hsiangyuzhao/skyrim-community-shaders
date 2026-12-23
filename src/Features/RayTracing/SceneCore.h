@@ -403,21 +403,25 @@ namespace RayTracingSceneCore
 
 	// ---- Terrain (Scene::ReadTerrainQuad) ----
 
-	/// The land arrays a quadrant falls back to (TESObjectLAND::LoadedLandData): heights[289], percents[289][6] (5 read), for this quadrant.
+	/// The land of a cell (TESObjectLAND::LoadedLandData): heights[4][289] and heightExtents of the whole cell, percents[289][6] (5 read) of this quadrant.
 	struct LandQuad
 	{
-		const float* heights = nullptr;
+		const float (*heights)[289] = nullptr;
 		const std::int8_t (*percents)[6] = nullptr;
+		float extents[2]{};
 	};
 	enum class TerrainQuadSource : std::uint8_t
 	{
-		Cpu,
-		Heights,
-		Failed
+		Cpu,             // the vertex copy, placed
+		Heights,         // no vertex copy: the height array, placed (the same positions)
+		FailedExtents,   // left out: the height extents do not describe the cell's heights
+		FailedVertices,  // left out: the vertex copy is not the height array's land
+		FailedBound      // left out: outside the shape's world bound
 	};
-	/// (48a) One landscape quadrant into the cell's terrain chunk: a_meshOk = the CPU vertex copy read and placed into a_placed (289 vertices).
-	TerrainQuadSource TerrainQuad(int a_quad, bool a_meshOk, const RawMesh& a_mesh, std::vector<float>& io_placed, const LandQuad& a_land, bool a_hasShape, const Sphere& a_bound,
-		double a_originX, double a_originY, bool a_materials, std::uint16_t a_material, RayTracingRT::ChunkGeometry& o_chunk);
+	/// (48a) One landscape quadrant into the cell's terrain chunk, relative to the cell's origin: a_read = a_mesh is the engine's vertex copy (289
+	/// vertices). Placed by the cell's one transform (TerrainPlacement.h), never by the shape's own; a_bound: the shape's world bound, checked when it is usable.
+	TerrainQuadSource TerrainQuad(int a_quad, bool a_read, const RawMesh& a_mesh, const LandQuad& a_land, const Sphere& a_bound, double a_originX, double a_originY,
+		bool a_materials, std::uint16_t a_material, RayTracingRT::ChunkGeometry& o_chunk);
 
 	// ---- Wind (Scene::AcquireWind) ----
 
