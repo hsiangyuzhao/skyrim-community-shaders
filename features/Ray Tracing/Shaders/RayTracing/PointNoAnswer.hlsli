@@ -4,10 +4,10 @@
 // search of every pass that reads them (PointDenoiseV2FastCS, PointDenoiseV2CS, PointDenoiseV2StabCS, PointDenoiseV2FixCS, PointResolveCS,
 // PointRemainderCS), so that no two passes can take a different donor for the same pixel.
 //
-// TracePointLightsCS (the RO_SURFACE_HIT variants) traces nothing from a pixel whose receiving surface its entry could not tell, and writes it
+// TracePointLightsCS traces nothing from a pixel whose receiving surface its entry could not tell, and writes it
 // with the existing "no ray-traced answer" codes -- no slot (PLIdx 0), no remainder sample -- marked in fields those codes leave unread:
 // PLVis 0 (an empty pixel has 1: an empty slot's value is never read, its id is 0) and, with the remainder, PLRem.z 1 (a pixel without a
-// remainder sample has z 0: z is read only with a sample). An old-rule frame never writes either marker.
+// remainder sample has z 0: z is read only with a sample).
 //
 // Such a pixel is a missing sample: it takes the WHOLE raw input of the nearest valid donor on its surface (package/Shaders/Common/
 // NoAnswerFill.hlsli: (F2-D) the same surface identity, depth continuity by kHRPlane, the D3D11 consumers' row; rings 1 .. kNaFillRings, then the smallest

@@ -16,7 +16,7 @@
 // the entry reads nothing but the pixel (SURFACE_PIXEL_AT: the depth buffer's point, normal and bounds) and one fact of the frame the C++ gives
 // every pass alike (first person); no pass, route, variant or caller policy selects another rule. (F2-D) The pixel's identity is this frame's
 // geometry alone: a traced character surface found along the view ray within the error interval makes it a character pixel, none a world one;
-// last frame's raster marks (PrepareCS) take no part (they stay the old rules' and the table-off arm's, E1 / E2). In
+// last frame's raster marks (PrepareCS) take no part. In
 // particular no alpha test: a cut-out candidate counts as an opaque one, whether it is the pixel's surface rests on the error interval alone
 // (the variants without RT_ALPHA have no alpha data, the 256 x 256 copies cannot resolve the raster's mip, and a pass that tests where another
 // cannot gives the pixel another receiver: the contract's blocking condition), and no hair-layer rule (a dropped draw copy is its kept copy's

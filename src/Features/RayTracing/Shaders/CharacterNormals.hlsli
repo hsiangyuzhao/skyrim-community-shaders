@@ -4,50 +4,25 @@
 //
 // The includer declares before including: ByteAddressBuffer CharSurface (the records) and CharSurfaceTable (the table), bound at the
 // Backend's staged slots kDynPointCharSurf / kDynPointCharTable in its own descriptor table (null views when the frame did not make them:
-// the table reads 0 characters). The code below is SmoothStartAt's / VisSmoothNormalAt's, moved unchanged (53v).
+// the table reads 0 characters).
 
 #ifndef CHARACTER_NORMALS_HLSLI
 #define CHARACTER_NORMALS_HLSLI
 #include "CharVersionRule.hlsli"  // (54r F1 / F3) the version entry's rule, one text with the C++ (macros only)
 
 // (53v) An octahedral snorm16 x 2 normal (SkinCharactersCS OctEncode).
-// (A2) The decoder is Common/OctNormal.hlsli OctDecodeSnorm16 (one per storage format), included here: where the old OctDecode stood (dxc declares
-// intrinsics in first-use order, so the kernels keep their DXIL).
+// (A2) The decoder is Common/OctNormal.hlsli OctDecodeSnorm16 (one per storage format).
 #include "../../../../package/Shaders/Common/OctNormal.hlsli"
 
-/// The table walk: the record of a character hit (TLAS instance, geometry, primitive), expanded in the reader. It returns false from the
-/// reader when there is no record (not a character instance of this frame's table, an instance without member entries, a member without
-/// records); otherwise CHAR_SURFACE_RECORD_BYTE(rec, prim) is the record's byte offset. Macros, not functions: dxc emits a helper after
-/// its caller and a returned flag adds a merge point, either of which changes the readers' DXIL (S1.2 keeps it identical; checked per shader).
-#define CHAR_SURFACE_WALK_OR_RETURN(a_inst, a_geom, a_prim, rec) \
-	const uint2 rec##Head = CharSurfaceTable.Load2(0u); \
-	if ((a_inst) < rec##Head.x || (a_inst) - rec##Head.x >= rec##Head.y) \
-		return false; \
-	const uint2 rec##Entry = CharSurfaceTable.Load2((1u + (a_inst) - rec##Head.x) * 8u); \
-	if (rec##Entry.x == 0xFFFFFFFFu || (a_geom) >= rec##Entry.y) \
-		return false; \
-	const uint2 rec##Member = CharSurfaceTable.Load2((rec##Entry.x + (a_geom)) * 8u); \
-	if ((a_prim) >= rec##Member.y) \
-		return false
-#define CHAR_SURFACE_RECORD_BYTE(rec, a_prim) ((rec##Member.x + (a_prim)) * 32u)
-
-/// One record, expanded in the reader: declares the corners' skinned vertex normals n0, n1, n2 (decoded) and the corner tangent-plane
-/// heights e0 = (e01, e02), e1 = (e10, e12), e2 = (e20, e21) with eij = dot(p_j - p_i, n_i) (Hanika 2021), from the record at byte a_base.
-/// A macro for the same reason as the walk. CHAR_SURFACE_DECODE: the same from the record's words already read (its normal and its height words).
+/// One record's words, expanded in the reader: declares the corners' skinned vertex normals n0, n1, n2 (decoded) and the corner tangent-plane
+/// heights e0 = (e01, e02), e1 = (e10, e12), e2 = (e20, e21) with eij = dot(p_j - p_i, n_i) (Hanika 2021).
 #define CHAR_SURFACE_DECODE(a_normalWords, a_heightWords, n0, n1, n2, e0, e1, e2) \
 	const float3 n0 = OctDecodeSnorm16(a_normalWords.x), n1 = OctDecodeSnorm16(a_normalWords.y), n2 = OctDecodeSnorm16(a_normalWords.z); \
 	const float2 e0 = f16tof32(uint2(a_heightWords.x, a_heightWords.x >> 16u)), e1 = f16tof32(uint2(a_heightWords.y, a_heightWords.y >> 16u)), \
 	             e2 = f16tof32(uint2(a_heightWords.z, a_heightWords.z >> 16u))
-#define CHAR_SURFACE_LOAD(a_base, n0, n1, n2, e0, e1, e2) \
-	const uint3 n0##n1##Words = CharSurface.Load3(a_base); \
-	const uint3 e0##e1##Words = CharSurface.Load3((a_base) + 16u); \
-	CHAR_SURFACE_DECODE(n0##n1##Words, e0##e1##Words, n0, n1, n2, e0, e1, e2)
-
-/// The corner normals' words (uint3) of the record at byte a_base; decode each with OctDecode. A macro too (as above).
-#define CHAR_SURFACE_NORMAL_WORDS(a_base) CharSurface.Load3(a_base)
 
 // (U1-1) The deformation version of a character hit's geometry as the traced BLAS holds it (CharacterNormalsLayout.h, "Deformation versions").
-// The only reader of the version entries; never called by an old-rule variant (an unused function leaves their DXIL as it is).
+// The only reader of the version entries.
 struct CharVersion
 {
 	bool known;       // the table describes this geometry and this frame's producer frame is known
@@ -96,10 +71,10 @@ CharVersion CharVersionAt(uint a_inst, uint a_geom)
 	return v;
 }
 
-/// (U1-2) The byte offset of a character triangle's surface record: a merged character's member (its member entry, as CHAR_SURFACE_WALK_OR_RETURN),
+/// (U1-2) The byte offset of a character triangle's surface record: a merged character's member (its member entry),
 /// else a cut-out shape with a BLAS of its own (its version entry's fourth word: first record + 1). False: no record. Only the receiving
 /// surface's entry reads a cut-out's record (SurfaceHit.hlsli); the smooth start's readers keep the member walk and never meet one.
-/// o_member: it is a merged character's member (what CHAR_SURFACE_WALK_OR_RETURN finds, by the same tests).
+/// o_member: it is a merged character's member (the table has its records).
 bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte, out bool o_member)
 {
 	o_byte = 0u;
@@ -128,7 +103,7 @@ bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte,
 #		define VIS_DBG_SMOOTH(lift, hitP, n0, n1, n2, bary, ns)  // the point trace's debug variants define it (the probe's record of the smooth start)
 #	endif
 /// (U2-1) The lifted point itself (no start offset: the ray segment moves the start, RayOriginTable.hlsli RaySegmentOf) and Ns, from the words of the
-/// triangle's record (the receiving surface's entry has read it; SmoothLiftAt below looks it up). False as SmoothStartAt.
+/// triangle's record (the receiving surface's entry has read it). False: no usable normal, or one facing away from the side the probe met.
 bool SmoothLiftOf(uint3 a_normalWords, uint3 a_heightWords, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_lifted, out float3 o_ns)
 {
 	o_lifted = 0.0;
@@ -150,16 +125,6 @@ bool SmoothLiftOf(uint3 a_normalWords, uint3 a_heightWords, float2 a_bary, float
 	o_lifted = lifted;
 	return true;
 }
-/// The same of a character hit whose record is not read yet (the switch-off arm's probe, Visibility.hlsli SmoothStartAt: contract E2).
-bool SmoothLiftAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_lifted, out float3 o_ns)
-{
-	o_lifted = 0.0;
-	o_ns = 0.0;
-	CHAR_SURFACE_WALK_OR_RETURN(a_inst, a_geom, a_prim, rec);  // (S1.2) CharacterNormals.hlsli
-	const uint base = CHAR_SURFACE_RECORD_BYTE(rec, a_prim);
-	return SmoothLiftOf(CharSurface.Load3(base), CharSurface.Load3(base + 16u), a_bary, a_hitP, a_probeDir, o_lifted, o_ns);
-}
-
 /// (U1-1) The largest deformation bound of this frame's character geometry (0: every traced character geometry is this frame's, or none is bounded).
 float CharVersionBoundMax()
 {

@@ -312,7 +312,6 @@ float Rank(PLSource src, float3 P)
 			const float3 target = (src.Info.x & kSourceAim) ? src.Spot.xyz : src.PosRadius.xyz;
 			// (U2) The water point's segment to the lamp's point (its fixture clearance, its former "lit within 1 unit", an interior
 			// beam's box exit; RayOriginTable.hlsli RaySegmentOf).
-			g_roSegArm = true;
 			const RaySegment seg = RaySegmentOf(RaySurfaceMake(W, N, RayOriginDepthError(waterDist, rNear), kRaySurfOpaque),
 				RayTargetInBox(RayTargetLamp(target, max(asfloat(src.Info.y), 0.0), 1.0), beamLike && interior, float3(C.Rect.x, C.Rect.y, C.Bounds.x),
 					float3(C.Rect.z, C.Rect.w, C.Bounds.y), C.Lights.w));
@@ -463,7 +462,6 @@ float Rank(PLSource src, float3 P)
 				const float3 target = (src.Info.x & kSourceAim) ? src.Spot.xyz : src.PosRadius.xyz;
 				// (U2) The froxel point (a point in air: no offset) to the lamp's point, its fixture clearance, its former "lit within
 				// 1 unit", an interior beam's box exit (RayOriginTable.hlsli RaySegmentOf).
-				g_roSegArm = true;
 				const RaySegment seg = RaySegmentOf(RaySurfaceMake(P, 0.0, 0.0, kRaySurfAir),
 					RayTargetInBox(RayTargetLamp(target, max(asfloat(src.Info.y), 0.0), 1.0), beamLike && interior, float3(C.Rect.x, C.Rect.y, C.Bounds.x),
 						float3(C.Rect.z, C.Rect.w, C.Bounds.y), C.Lights.w));
@@ -543,7 +541,6 @@ float Rank(PLSource src, float3 P)
 			LightSample sun = (LightSample)0;
 			ReceiverCtx rc = (ReceiverCtx)0;
 			// (U2) The froxel point (in air) toward the sun, to the scene bound C.ToSun.w (RayOriginTable.hlsli RaySegmentOf).
-			g_roSegArm = true;
 			const RaySegment seg = RaySegmentOf(RaySurfaceMake(P, 0.0, 0.0, kRaySurfAir), RayTargetToward(toSun, C.ToSun.w));
 			if (seg.state == kRaySegNone)
 				continue;  // (U2-3) no valid segment: no sample in this cell (its trust stays 0: no data)

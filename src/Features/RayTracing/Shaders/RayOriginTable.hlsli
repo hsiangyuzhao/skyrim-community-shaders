@@ -91,10 +91,9 @@ static const float kRoMateT = 0.25;            // (R3) a hair receiver's own fro
 #define RayOriginOwnerClearance(a_clearance) max((a_clearance), 0.0)
 #define RayOriginOwnerTMaxFrom(a_len, a_clear) max((a_len) - (a_clear), 0.0)  // a_clear: RayOriginOwnerClearance, computed once
 
-// ---- (U2, refout contract "character RT shadow" U2-1 / U2-2 / U2-3) THE ray segment: the ONE place where a visibility ray of the new rules gets its
+// ---- (U2, refout contract "character RT shadow" U2-1 / U2-2 / U2-3) THE ray segment: the ONE place where a visibility ray gets its
 // start, direction, TMin and TMax (the sun, the lamps' slots and remainder, the direct fills, the hair pass, AO, the reflections' rays and their
-// sun and lamp rays, the fog's lamps and sun, the lamps on water). Its callers use it only in the arm whose switches are on (New Rules: Ray
-// Start, Character Table and, where the pass has it, One Start); a switched-off arm keeps its former start (contract E2).
+// sun and lamp rays, the fog's lamps and sun, the lamps on water).
 // The receiving surface as the segment takes it (U2-1: the surface position of the receiving surface's record, its unit geometric normal Ng to the
 // side it was seen from, its position error bound per axis). A character receiver: SurfaceHit.hlsli RaySurfaceOf (the entry's record; (contract S)
 // an opaque one with its outer side, the reference normal); a world pixel: its depth-buffer point, the depth
@@ -125,9 +124,7 @@ RaySurface RaySurfaceMake(float3 a_p, float3 a_ng, float3 a_err, uint a_kind)
 }
 /// U2-3: the receiving surface is valid (the channels' one test before any ray: no answer = kRaySurfNone).
 #	define RaySurfaceValid(a_s) ((a_s).kind != kRaySurfNone)
-// The kernel is in the segment's arm for this pixel (set by the kernel once its switches are known; RayOrigin.hlsli WorldRestart reads it), and the
-// world restart's surface (WorldRestart / RoSmoothStart: the traced point a blocked world ray starts again from; the caller builds its segment).
-static bool g_roSegArm = false;
+// The world restart's surface (WorldRestart / RoSmoothStart: the traced point a blocked world ray starts again from; the caller builds its segment).
 static RaySurface g_roRestart;
 
 // What the segment goes to: a point on a light (a_point: the light's sampled point; a_clear: the lamp end's clearance, a property of the lamp --
@@ -195,7 +192,7 @@ static const uint kRaySegEmit = 0u;
 static const uint kRaySegLit = 1u;
 static const uint kRaySegNone = 2u;
 /// U2-2: the segment's TMin, the same for every ray (the receiving triangle is excluded by its identity, never by a distance). The character
-/// queries of the segment's arm read it (Visibility.hlsli CharacterTable, TraceHairCS HairCharBlocked).
+/// queries read it (Visibility.hlsli CharacterTable, TraceHairCS HairCharBlocked).
 static const float kRaySegTMin = 0.0;
 struct RaySegment
 {
@@ -230,7 +227,6 @@ static float3 g_roSegNg = 0.0;
 // blocked, no weight -- and, with no valid sample left at the pixel, writes the channel's no-answer code (B2 of the U2 review: one rule).
 static bool g_roSegVoid = false;
 #	define RO_SEG_SELF_HIT(a_dir)                                                                   \
-		[branch] if (g_roSegArm)                                                                           \
 		{                                                                                                   \
 			if (!g_roSegBody)                                                                             \
 				g_roSegSelf += 1u;                                                                          \
@@ -286,14 +282,14 @@ RaySegment RaySegmentOf(RaySurface a_s, RayTarget a_t)
 	// (the start on the light's sampled point) lies inside its clearance: lit by the clearance rule.
 	[branch] if (!(len < 1e30) || !all(abs(g.origin) < 1e30) || !(len > 0.0 || a_t.toPoint))
 	{
-		g_roSegEmpty += g_roSegArm ? 1u : 0u;
+		g_roSegEmpty += 1u;
 		return g;
 	}
 	[branch] if (!(len > 0.0))
 	{
 		g.lampDist = 0.0;
 		g.state = kRaySegLit;
-		g_roSegEmpty += g_roSegArm ? 1u : 0u;
+		g_roSegEmpty += 1u;
 		return g;
 	}
 	g.dir = L / len;
@@ -311,7 +307,7 @@ RaySegment RaySegmentOf(RaySurface a_s, RayTarget a_t)
 	}
 	g.tMax = tMax;
 	g.state = tMax > a_t.litWithin ? kRaySegEmit : kRaySegLit;
-	g_roSegEmpty += (g_roSegArm && g.state == kRaySegLit) ? 1u : 0u;  // the segment's arm only (a switched-off arm makes no segment)
+	g_roSegEmpty += g.state == kRaySegLit ? 1u : 0u;
 	return g;
 }
 
@@ -357,8 +353,8 @@ void RaySegCountHit(RaySegment a_g, bool a_blocked, float a_tHit)
 			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 4u, g_roSegEmpty)                                          \
 		}
 
-// The flat receiver probe's answer (RayLibFilters.inl RL_F_FLAT_RECEIVER: TraceAOCS ReceiverProbe, TraceReflectCS ReflectReceiverProbe; the passes
-// without the surface records): the receiving triangle (instance, geometry, primitive), excluded from its own rays by id, and whether it is a cut-out.
+// The receiving triangle of the RTAO pass (instance, geometry, primitive; TraceAOCS, from the receiving surface's entry), excluded from its own rays by
+// id, and whether it is a cut-out.
 static uint3 g_roRecvId = 0xFFFFFFFFu;
 static bool g_roRecvCard = false;
 
@@ -367,13 +363,8 @@ static bool g_roRecvCard = false;
 #define RAY_ORIGIN_SMOOTH_HEIGHTS(d0, d1, d2, b0, b1, b2, e0, e1, e2) \
 	const float d0 = b1 * e0.x + b2 * e0.y, d1 = b0 * e1.x + b2 * e1.y, d2 = b0 * e2.x + b1 * e2.y
 
-// The character smooth start's lift is clamped (Remix calcShadowTerminatorOffset maxLength, 2 cm): the records hold no triangle area to fade a large
-// triangle's lift by (spec-r1-r2 A3). The world records' lift is not clamped (F4: those triangles' records bound it by their own heights).
-static const float kRoSmoothMaxLift = 1.4;
-
 /// The point lifted onto the smooth surface (Hanika 2021, RTG II ch. 4: P' = P - sum_i b_i min(0, d_i) n_i; Cycles shadow_ray_smooth_surface_offset;
-/// RTX Remix calcShadowTerminatorOffset). The one smooth start of characters (Visibility.hlsli SmoothStartAt) and world surfaces (RoSmoothStart).
-/// A macro: as a function it reordered the point kernel's DXIL (spec-r1-r2 A13: the old variants must stay byte-identical).
+/// RTX Remix calcShadowTerminatorOffset). The one smooth start of characters (CharacterNormals.hlsli SmoothLiftOf) and world surfaces (RoSmoothStart).
 #define RAY_ORIGIN_SMOOTH_LIFT(p, b0, b1, b2, n0, n1, n2, d0, d1, d2) \
 	((p) - ((b0) * min((d0), 0.0) * (n0) + (b1) * min((d1), 0.0) * (n1) + (b2) * min((d2), 0.0) * (n2)))
 

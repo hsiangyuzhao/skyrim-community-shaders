@@ -89,34 +89,8 @@ bool VisTransmitThrough(float a_block)
 	return g_visTrans < kVisTransOpaque;
 }
 static float g_visPixelFootprint = 0.0;  // (53al) the sun: the pixel's footprint at the receiver (the points pass theirs)
-// (53ay) "Own Body Shadows: 53ay Rules" (one master switch; each bit its own sub-switch; 0 = 53ax exactly). Set once per pixel by the includer's
-// main (the point trace and the sun: Params.y >> 10). Precedents per rule:
-//   kVisAyHorizon     Smooth Surface Decides Near the Skin (Hanika): the receiver's own body is judged against the smooth surface the shading uses
-//                     (the interpolated vertex normal Ns at the Hanika-lifted start, Hanika 2021 / RTG II ch. 4). A sample below the smooth tangent
-//                     plane (Ns . dir < 0) is blocked by the smooth body itself, with no ray -- the horizon clip of an area light (Heitz et al. 2016
-//                     LTC: the polygon clipped to the horizon; per emitter sample here, so the denoisers see the fraction of the disc above the
-//                     horizon): the terminator follows Ns, a smooth line, instead of the coarse facets' columns (the comb on vertical limbs under a
-//                     grazing light). Above it the own-body ray runs from the smooth start as 53v (TMin 0, the receiving triangle skipped by its
-//                     id), facet-scale same-sheet hits released as 53ai (the near release, now sound because of kVisAyExit). Replaces the 53ac
-//                     "below the smooth surface, tested anyway" gate (callers treat every sample as tested).
-//   kVisAyExit        Exit Hits Always Shadow: an own-body hit met from inside (leaving a part of the body) blocks like an entry when it lies past
-//                     the facet scale (kRoNearReleaseT) -- any opaque crossing blocks, there is no facing-weighted discount (53r / 53t, which let
-//                     the PL_Embers / under-breast light through after the entry was released). Inside the facet scale it is the receiver's own
-//                     sheet (a start inside an overlapping mesh: the feet over the body) and does not count.
-//   kVisAySelfId      Self by Triangle, Not Distance: a receiver whose probe found its triangle but no smooth record gets a flat start (the probe
-//                     hit + the depth normal x kBodySmoothEps, smooth = 2) instead of the character TMin, so its own body is tested like
-//                     everyone else's from the surface with only the receiving triangle excluded (Waechter & Binder, RTG ch. 6: a small
-//                     scale-aware offset plus self-exclusion by primitive id).
-//   kVisAyProbeWindow Body Probe: Only at the Pixel: the receiver probe's query covers [kBodyProbe - tol, kBodyProbe + tol] only, so a nearer part
-//                     (the breast above a fold) cannot be the closest hit and fail the probe (the probe then fell back to the old rules).
-//   kVisAyThisFrame   Receiver Found This Frame: inside a character's bounds the probe decides who the receiver is this frame where last frame's
-//                     reprojected skin mark is missing (movement start, fast turns, hair edges) -- a same-frame visibility identity (UE5's
-//                     visibility buffer / Frostbite's stencil ids), not a one-frame-old mask. Callers: TracePointLightsCS / TraceShadowsCS main.
-static const uint kVisAyHorizon = 1u;
-static const uint kVisAyExit = 2u;
-static const uint kVisAySelfId = 4u;
-static const uint kVisAyProbeWindow = 8u;
-static const uint kVisAyThisFrame = 16u;
+// The rules word (Params.y >> 10; RayTracing::Settings::RulesWord), set once per pixel by the includer's main. Read here: bits 5 - 6 (kVisAz*); bits
+// 0 - 4 (the 53ay own-body rules) are sent, read by no trace.
 static uint g_visAy = 0u;
 
 #if defined(RT_ALPHA)
@@ -450,7 +424,7 @@ struct BodyRecv
 	uint geom;
 	uint prim;
 	uint smooth;
-	float3 origin;  // P' + Ns x kBodySmoothEps
+	float3 origin;  // P' (the smooth surface's point)
 	float3 ns;
 };
 
@@ -587,7 +561,7 @@ RWTexture2D<unorm float4> RefNormalOut : register(VIS_REF_NORMAL_REGISTER);
 /// Soft Terminator on (g_roFix kRoFixSoftTerm: it asks for Lighting's term). Nothing for any other pixel (the cleared 0: Lighting's term is 1 there). xyz = n / 2 + 1/2, w = 1.
 void ReferenceNormalStore(int2 a_p, BodyRecv r)
 {
-	[branch] if (g_roSegArm && (g_roFix & kRoFixSoftTerm) != 0u && RecvHasHorizon(r) && any(r.ns != 0.0))
+	[branch] if ((g_roFix & kRoFixSoftTerm) != 0u && RecvHasHorizon(r) && any(r.ns != 0.0))
 	{
 		RefNormalOut[a_p] = float4(r.ns * 0.5 + 0.5, 1.0);
 	}
@@ -603,7 +577,7 @@ RWTexture2D<uint> SurfIdOut : register(VIS_SURF_ID_REGISTER);
 /// THE write of the identity: the entry's own (SurfaceHit::identity, made by SurfaceIdentityOf from this frame's geometry) at pixel a_p, for a pixel the entry was asked at. Nothing for any other pixel (the cleared 0).
 void SurfaceIdentityStore(int2 a_p)
 {
-	[branch] if (g_roSegArm && g_surfHit.identity != 0u)
+	[branch] if (g_surfHit.identity != 0u)
 	{
 		SurfIdOut[a_p] = g_surfHit.identity;
 	}

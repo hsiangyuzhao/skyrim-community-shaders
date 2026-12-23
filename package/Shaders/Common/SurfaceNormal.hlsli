@@ -8,9 +8,8 @@
 //   kRtNormalFlip | Zero       the point trace's 2-pixel ranking normal (no normal: none to average in);
 //   0                          the denoisers' plane normal (they use only |distance to the plane|; fallback a_view, not re-oriented).
 //   kRtNormalForward | Flip | Zero  AONormalPrepCS's ring samples (47k: forward differences; 0 = no surface there).
-// Users: the D3D12 traces' new-rules variants and their diagnostic twins (RayOriginTable.hlsli RO_NEW_PATH): TraceShadowsCS, TracePointLightsCS
-// (the pixel normal, FitNormal, the 2-pixel ranking normal), TraceAOCS, TraceHairCS, TraceReflectCS. Their old-rule production variants keep the
-// former literal lines under #if !RO_NEW_PATH (spec-r1-r2 A13: any rewrite moves their DXIL), to be deleted with the old arm. Not included by Lighting.
+// Users: the D3D12 traces: TraceShadowsCS, TracePointLightsCS
+// (the pixel normal, FitNormal, the 2-pixel ranking normal), TraceAOCS, TraceHairCS, TraceReflectCS. Not included by Lighting.
 static const uint kRtNormalUnit = 0u;  // unit, a_view where none, not re-oriented (the denoisers' plane normal)
 static const uint kRtNormalFlip = 1u;
 static const uint kRtNormalZero = 2u;

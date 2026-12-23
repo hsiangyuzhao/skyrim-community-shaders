@@ -17,11 +17,8 @@
 //
 // (45i) And twice more with RT_CHARACTERS (with and without RT_ALPHA): skinned characters are
 // instances with mask kCharacterMask only (every other instance keeps mask 0xFF), so the scene
-// ray skips them (mask kSceneMask) and a second ray (mask kCharacterMask, TMin = Bias.w) tests
-// them alone: hits closer than Bias.w are ignored, which keeps a character's own coarse polygons
-// from shadowing the smooth surface the game draws (terminator acne). In first person the
-// character ray is not traced for pixels nearer than kRoFirstPersonNear (the arms and weapon sit
-// inside the player's third-person body). Without RT_CHARACTERS the source is exactly 45h's.
+// ray skips them (mask kSceneMask) and a second ray (mask kCharacterMask) tests them alone. Both start on the
+// receiving surface (RayOriginTable.hlsli RaySegmentOf).
 
 struct TraceConstants
 {
@@ -67,7 +64,7 @@ static const uint kFlagCharNearest = 32768u;
 // rays (interiors and Sun Shadows Off: the pass runs for this view alone and nothing reads its .x).
 static const uint kFlagCharDebug = 65536u;
 static const uint kFlagSunOff = 131072u;
-// (fix54m F4) "New Rules: Ray Start: Smooth Start on World Surfaces" (RayOrigin.hlsli RoSmoothStart): the world surface records and this frame's
+// (fix54m F4) "Smooth Start on World Surfaces" (RayOrigin.hlsli RoSmoothStart): the world surface records and this frame's
 // per-instance index (WorldSurfaceLayout.h; Backend kDynWorldSurf / kDynWorldSurfIndex, null views read 0: no record).
 ByteAddressBuffer WorldSurf : register(t8);
 ByteAddressBuffer WorldSurfIndex : register(t9);
@@ -105,10 +102,6 @@ static const uint kAllCharacters = 0x06u;
 #	define DBG_PIXEL_REG u1
 #	define DBG_PROBE_REG u2
 #	include "DebugTools.hlsli"
-#	define VIS_RULE_OWNTRI_INSIDE kRuleOwnTriInside  // (53ac) Visibility.hlsli
-#	define VIS_RULE_NEAR kRuleNear  // (53ai) Visibility.hlsli
-#	define VIS_RULE_SKIN_MAP kRuleSkinMap  // (54p item 5) Visibility.hlsli
-#	define VIS_RULE_SKIN_FADE kRuleSkinFade  // (V1 F2) Visibility.hlsli
 static bool g_dbgProbePx = false;
 static bool g_dbgSegStored = false;  // (U2) the first segment is on the probe record (words 33 - 37)
 void DbgSunStore(uint a_word, uint a_value)
@@ -293,49 +286,24 @@ SamplerState AlphaSampler : register(s0);
 
 
 #if defined(RT_CHARACTERS)
-// (53ac) "Sun: Own Body From the Smooth Surface" (kFlagSunOwnBody; audit #2 / #3): a pixel on an opaque traced character (the shared receiver
-// probe, Visibility.hlsli BodyKeyAt with the on-body tolerance) tests its OWN body from the smooth start (Hanika 2021) with the shared own-body
-// verdict -- the outer side blocks from t = 0, the receiving triangle by its side (kFlagSunOwnTriSide), own hair / cut-outs as ordinary
-// casters (kFlagSunHairCaster) -- instead of the 6-unit character TMin, which let every own-body hit nearer than 6 units through (lit stripes
-// along the dark-side terminator, seen through skin's soft / transmission light; bangs 2 - 6 units from the forehead cast nothing). Other actors
-// keep the character ray (TMin Bias.w). An own inner side met with no entry (an open garment's underside, a skinning mismatch) blocks only past
-// Bias.w, as before. No receiver, no surface record or the flag off: exactly 53aa. Bindings: the scene's character surface records / table
-// (t6 / t7: the point trace's t12 / t13 descriptors, more ranges of the sun table, no root DWORD).
+// (53ac) "Sun: Own Body From the Smooth Surface": here only the ray probe's note. Bits 19 - 22, 24, 25 and 28 (RayTracing.cpp kFlagSunOwnTriSide, HairCaster, HairOnCard, HairOnly, NearRelease, ShadeOffset, OtherTMin0): sent, read by no trace.
 static const uint kFlagSunOwnBody = 262144u;
-static const uint kFlagSunOwnTriSide = 524288u;
-static const uint kFlagSunHairCaster = 1048576u;
-// (53af) Under kFlagSunHairCaster (each off = 53ae): A. a receiver probed kVisRecvOnCard behind the pixel
-// (a card over the skin) takes no hair-caster rule; B. hair class only (other own cut-outs: the character ray from its TMin, 53aa);
-// C. stochastic alpha on own hair hits.
-static const uint kFlagSunHairOnCard = 2097152u;
-static const uint kFlagSunHairOnly = 4194304u;
+// (53af) Stochastic alpha on own hair hits.
 static const uint kFlagSunHairStoch = 8388608u;
-// (53ai) Under the master Reference Rules (Debug), skin receivers with a smooth start (g_sunRecv; each off = 53af): Own Body: Facet-Scale
-// Hits Ignored (kVisNearRelease in OwnBodySmooth); Own Body: Shading Offset (Visibility.hlsli VisShadingOffset of Ns . L times this
-// pixel's visibility at the output; C++ sets it only without SIGMA, whose penumbra input reads the visibility as lit / shadowed).
-static const uint kFlagSunNearRelease = 16777216u;
-static const uint kFlagSunShadeOffset = 33554432u;
 // (53al) Hair Shadow Density (density: World.w) and Own Clothing Cut-outs: Average Coverage (Visibility.hlsli g_visHairDensity / g_visClothCov;
 // RayTracing.cpp kFlagSunHairDensity / kFlagSunClothCov). Each off = a16af90db. Stochastic per ray: the SIGMA route reads 0 / 1 visibility.
 static const uint kFlagSunHairDensity = 67108864u;
 static const uint kFlagSunClothCov = 134217728u;
-// (53ao) "Other Actors: No Character TMin" (audit #4; under the master Reference Rules, off = 53al2): the character ray skips every character
-// for its first Bias.w units from its offset origin, so another actor that near -- a hug, a hand on a shoulder, a body against a wall, feet on
-// the floor -- cast no sun shadow. g_sunTMinKey (main, from the receiver probe): the receiving character's key (its own instances keep the
-// TMin), 0 = a world surface, kSunTMinAll = unknown (the old rule). SunRayBlocked then tests that skipped range against the other characters
-// from the receiving surface (Visibility.hlsli VisNearOthers). TracePointLightsCS kParamOtherTMin0 is the point lights' half.
-static const uint kFlagSunOtherTMin0 = 268435456u;
 // (R3 / R4, decision D-10) Moded alpha records (character cut-outs of a family on) multiply the ray's light (Visibility.hlsli VisLayerT): set on the
 // Penumbra and RR routes only (the output is a fraction); SIGMA keeps the old coin flips for every record (its input is lit / shadowed).
 static const uint kFlagSunLayers = 536870912u;
-// (A2 / R3-R4 start, plan-unification "头发降噪" item 1) "New Rules: Hair: Sun Through Hair Without Coin Flip": the sun's character query takes the
+// (A2 / R3-R4 start, plan-unification "头发降噪" item 1) The sun's character query takes the
 // coverage candidates (hair under Hair Shadow Density, own hair under Partial Transmission, own clothing under Average Coverage) by their expected
 // value, as the lamps and the hair pass already do (Visibility.hlsli g_visTransmit, 53ax: DXR any-hit translucent shadows, Cycles transparent
 // shadows): the ray's light is scaled by 1 - coverage x density and goes on, instead of a per-ray 0 / 1 coin flip. Penumbra and RR routes only (the
 // output is a fraction there; RayTracing.cpp never sets it on the SIGMA route, whose input is lit / shadowed until NRD SIGMA_SHADOW_TRANSLUCENCY).
 // New rules only (CharacterTable); the light it lets through is summed into g_sunPartial like the moded records'.
 static const uint kFlagSunTransmit = 0x40000000u;
-static const uint kSunTMinAll = 0xFFFFFFFFu;
 static const float kSunBodyMargin = 8.0;  // the character spheres grown by this much for the receiver probe (TracePointLightsCS kClothBoundsMargin)
 ByteAddressBuffer CharSurface : register(t6);
 ByteAddressBuffer CharSurfaceTable : register(t7);
@@ -363,9 +331,8 @@ static BodyRecv g_sunRecv;  // this pixel's receiving character (code 0 = none):
 
 #endif
 
-// (U2) The pixel's receiving surface for the ray segment (RayOriginTable.hlsli RaySegmentOf: every sun ray of the new rules, the scene and the
-// character query from the same segment), set by SunOrigin in the arm whose switches are on (New Rules: Ray Start and Character Table); g_roSegArm
-// false: a switched-off arm, its former starts (contract E2).
+// (U2) The pixel's receiving surface for the ray segment (RayOriginTable.hlsli RaySegmentOf: every sun ray, the scene and the character
+// query from the same segment), set by SunOrigin, in the character variants by main from the receiver.
 static RaySurface g_sunSurf;
 static uint g_sunVoids = 0u;       // (U2-3) this pixel's rays without a valid segment (left out of its estimate)
 static uint g_sunVoidsTaken = 0u;  // ... of them already taken off its ray count
@@ -377,7 +344,6 @@ float3 SunOrigin(float3 P, float3 N, float3 L)
 	g_ownN = N;
 #	if !defined(RT_CHARACTERS)
 	g_sunSurf = RaySurfaceMake(P, N, g_roDepthErr, kRaySurfOpaque);  // a world pixel (the character variants made it in main, from the receiver)
-	g_roSegArm = true;
 #	endif
 	return RaySegmentOf(g_sunSurf, RayTargetToward(L, C.Params.w)).origin;
 }
@@ -439,9 +405,9 @@ bool SunSceneSeg(RaySegment a_g, float footprint, bool closest, inout uint outFl
 #	endif
 }
 
-// (U2) One sun ray of the segment's arm: its start, direction and interval are the ray segment's (RayOriginTable.hlsli RaySegmentOf: the pixel's
+// (U2) One sun ray: its start, direction and interval are the ray segment's (RayOriginTable.hlsli RaySegmentOf: the pixel's
 // receiving surface g_sunSurf toward the jittered sun direction, to the scene bound C.Params.w); the scene query, the world restart's segment and the
-// one character query all from it. The rules around the rays (the restart's dark side, the character table) as they were; (contract S) no horizon: the rays decide.
+// one character query all from it. (contract S) No horizon: the rays decide.
 bool SunRaySeg(float3 a_dir, float footprint, uint charMask, bool closest, inout uint outFlags, out float tHit)
 {
 	tHit = 0.0;
@@ -828,7 +794,6 @@ static const uint kSunSegWord = 3u;
 			// (U2-3) The receiving surface for the ray segment, and NO ANSWER is its valid bit (the
 			// segment makes no ray from it: RayOriginTable.hlsli RaySegmentOf).
 			g_sunSurf = RecvSurface(g_sunRecv, P, N, g_roDepthErr);
-			g_roSegArm = true;
 			noAnswer = !RaySurfaceValid(g_sunSurf);
 			ReferenceNormalStore(p, g_sunRecv);  // (U3-3) the reference normal for Lighting's terminator term (Visibility.hlsli; null view unless the sun writes it)
 			SurfaceIdentityStore(p);  // (F2-D) the pixel's surface identity for the D3D11 no-answer fills (Visibility.hlsli; null view unless the sun writes it)

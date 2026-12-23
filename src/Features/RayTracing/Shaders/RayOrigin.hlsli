@@ -68,7 +68,7 @@ float RoSheetGap(uint a_byte)
 // smooth surface is its plane: the shadow stays).
 #if defined(RO_WORLD_SURF)
 // The includer declares ByteAddressBuffer WorldSurf (the records) and WorldSurfIndex (one uint per TLAS instance: block + 1, 0 = none).
-// (A2) The decoder is Common/OctNormal.hlsli OctDecodeSnorm16 (one per storage format), included here where RoOctDecode stood.
+// (A2) The decoder is Common/OctNormal.hlsli OctDecodeSnorm16 (one per storage format).
 #include "../../../../package/Shaders/Common/OctNormal.hlsli"
 /// 0: no record (a flat triangle, no normals): the caller's rules decide. 1: the smooth surface faces away too: the shadow stays. 2: restart from
 /// o_origin, with o_skip the own plane's crossing window on the ray (x <= 0: no first segment, y <= 0: no crossing, one trace).

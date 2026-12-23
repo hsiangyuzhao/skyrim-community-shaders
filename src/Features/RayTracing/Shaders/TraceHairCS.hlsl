@@ -14,8 +14,8 @@
 //      camera ray passes a character's bounds (the traces' spheres) and inside the traced rect are probed; nothing else is written.
 //   2. From that point, per slot of the pixel's point trace (PLIdx: the same sources, the same slots Lighting looks the lights up in), one
 //      ray toward the source's emitter disc as the point trace's (clearance, beams, spots, the carrier's own light rule), and one sun ray in
-//      the sun's cone. The scene ray is the point trace's Blocked(); the character ray (HairCharBlocked) counts every character hit from
-//      kRoOldHairTMin on, except the receiving triangle itself (a ray never starts inside the card it leaves: the own-primitive exclusion) and
+//      the sun's cone. The scene ray is the point trace's Blocked(); the character ray (HairCharBlocked) counts every character hit
+//      except the receiving triangle itself (a ray never starts inside the card it leaves: the own-primitive exclusion) and
 //      except what the carrier / player's-own-light rules leave out; the wearer's own hair cards are tested like the 53af own-hair rule
 //      (Partial Transmission with kHairStoch), every other cut-out at its ray-tracing alpha test. Other hair cards of the same head do block:
 //      hair-on-hair shadow (depth) stays.
@@ -343,7 +343,6 @@ groupshared float gsHairDist[64];
 		const float startTracedErr = RayOriginTracedError(tRecv);
 		// (U2) A hair receiver's surface: the card the camera probe met (its hit on the view ray, its record's geometric normal -- without a record the view ray's
 		// direction is the only side known --, the traced bound of the probe's path); a two-sided card. The skin receiver's: made with its entry.
-		g_roSegArm = true;
 		[branch] if (hair)
 		{
 			float3 cardNg, cardNs;

@@ -51,12 +51,10 @@
 #define RL_F_EXT_CHAR_BLOCKED 9
 #define RL_F_AO_CHARACTER_VISIBILITY_SELF 10
 #define RL_F_AO_CHARACTER_CLOSEST_SELF 11
-#define RL_F_AO_PROBE_CHARACTER 14
 #define RL_F_HAIR_PROBE 15
 #define RL_F_CHARACTER_CLOSEST_HIT 17
 // (R1 / R2) 18 - 20 are coverage counters of other queries (TraceAOCS, TraceReflectCS).
 #define RL_F_CHARACTER_TABLE 21
-#define RL_F_FLAT_RECEIVER 23
 #define RL_F_SURFACE 24  // (U1-2) SurfaceHitProbe (Visibility.hlsli): the receiving surface's one probe
 
 // ---- kSunPrepass: the sun prepass's scene ray (TraceShadowsCS). Mask 0x01 (character variants) / 0xF7; the cut-out test is the sun's

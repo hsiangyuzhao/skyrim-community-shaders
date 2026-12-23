@@ -15,7 +15,7 @@
 // No reference normal at the pixel (a world surface, a card, a frame without one, the texture unbound: w = 0) or a fragment that is not the traced
 // depth surface (forward fragments, reflections): G = 1. The halves where the term has no meaning: Nsh . L <= 0 (the BRDF's own dark side) 1;
 // Nr . L <= 0 (the reference surface faces away) 0; Nr . Nsh <= 0 (the denominator has no valid sign: normals more than 90 degrees apart) 1.
-// The switch is "New Rules: Ray Start: Soft Terminator on Characters": off, the texture is not bound (G = 1).
+// The switch is "Soft Terminator on Characters (Chiang 2019)" (Diagnostics > Debug Options): off, the texture is not bound (G = 1).
 namespace RTTerminator
 {
 	Texture2D<unorm float4> ReferenceNormal : register(t67);  // RayTracing::kRefNormalSlot (Backend refNormal_): xyz = n / 2 + 1/2, w 1 (0 = none)

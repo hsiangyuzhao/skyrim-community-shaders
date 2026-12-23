@@ -524,7 +524,6 @@ uint2 SwizzledGroup(uint2 a_group)
 			bool aoNoAnswer = false;
 			// (U2) Every AO ray from the ray segment of the pixel's receiving surface
 			// (RayOriginTable.hlsli RaySegmentOf): a world pixel's depth point, else the entry's record (SurfaceHit.hlsli RaySurfaceOf). NO ANSWER is its valid bit.
-			g_roSegArm = true;
 			g_aoSurf = RaySurfaceMake(P, N, depthErr, kRaySurfOpaque);
 			SurfaceHit aoHit = SurfaceHitNone();
 			[branch] if (characters)

@@ -360,10 +360,10 @@ add_custom_command(
     OUTPUT "${CS_RT_HAIR_RULES_SHADER_HEADER}"
     COMMAND
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
-        RT_ALPHA=1 -DRT_NEW_RULES=1 -Fh "${CS_RT_HAIR_RULES_SHADER_HEADER}" -Vn g_TraceHairRulesCS
+        RT_ALPHA=1 -Fh "${CS_RT_HAIR_RULES_SHADER_HEADER}" -Vn g_TraceHairRulesCS
         "${CS_RT_HAIR_SHADER_SOURCE}"
     DEPENDS "${CS_RT_HAIR_SHADER_SOURCE}" "${CS_RT_POINT_SHADER_SOURCE}" ${CS_RT_VISIBILITY_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TraceHairCS RT_NEW_RULES, cs_6_5)"
+    COMMENT "Compiling Ray Tracing DXIL (TraceHairCS, cs_6_5)"
     VERBATIM
 )
 list(APPEND CS_RT_RULES_SHADER_HEADERS "${CS_RT_HAIR_RULES_SHADER_HEADER}")
@@ -410,7 +410,7 @@ set(CS_RT_AO_SHADER_SOURCE
 set(CS_RT_REFLECT_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/TraceReflectCS.hlsl"
 )
-# The production variants of the reflection kernel (RT_NEW_RULES).
+# The production variants of the reflection kernel.
 foreach(_cs_rules_variant "Rules;" "AlphaRules;-DRT_ALPHA=1" "MatRules;-DRT_MATERIAL=1" "MatAlphaRules;-DRT_MATERIAL=1;-DRT_ALPHA=1")
     list(GET _cs_rules_variant 0 _cs_rules_name)
     list(SUBLIST _cs_rules_variant 1 -1 _cs_rules_defines)
@@ -419,7 +419,7 @@ foreach(_cs_rules_variant "Rules;" "AlphaRules;-DRT_ALPHA=1" "MatRules;-DRT_MATE
     add_custom_command(
         OUTPUT "${_cs_rules_header}"
         COMMAND
-            "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect ${_cs_rules_defines} -DRT_NEW_RULES=1 -Fh
+            "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect ${_cs_rules_defines} -Fh
             "${_cs_rules_header}" -Vn g_TraceReflect${_cs_rules_name}CS "${CS_RT_REFLECT_SHADER_SOURCE}"
         DEPENDS "${CS_RT_REFLECT_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
                 "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayOrigin.hlsli"
@@ -428,7 +428,7 @@ foreach(_cs_rules_variant "Rules;" "AlphaRules;-DRT_ALPHA=1" "MatRules;-DRT_MATE
     )
     list(APPEND CS_RT_RULES_SHADER_HEADERS "${_cs_rules_header}")
 endforeach()
-# The production variants of the sun, RTAO and point-light kernels (RT_NEW_RULES).
+# The production variants of the sun, RTAO and point-light kernels.
 foreach(_cs_rules_variant "ShadowsRules;Shadows;" "ShadowsAlphaRules;Shadows;-DRT_ALPHA=1" "ShadowsCharRules;Shadows;-DRT_CHARACTERS=1"
         "ShadowsCharAlphaRules;Shadows;-DRT_CHARACTERS=1;-DRT_ALPHA=1" "AORules;AO;" "AOAlphaRules;AO;-DRT_ALPHA=1"
         "PointLightsRules;Point;" "PointLightsAlphaRules;Point;-DRT_ALPHA=1")
@@ -447,7 +447,7 @@ foreach(_cs_rules_variant "ShadowsRules;Shadows;" "ShadowsAlphaRules;Shadows;-DR
     add_custom_command(
         OUTPUT "${_cs_rules_header}"
         COMMAND
-            "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect ${_cs_rules_defines} -DRT_NEW_RULES=1 -Fh
+            "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect ${_cs_rules_defines} -Fh
             "${_cs_rules_header}" -Vn g_Trace${_cs_rules_name}CS "${_cs_rules_source}"
         DEPENDS "${_cs_rules_source}" ${CS_RT_VISIBILITY_INCLUDE}
         COMMENT "Compiling Ray Tracing DXIL (Trace${_cs_rules_name}CS, cs_6_5)"
@@ -484,8 +484,8 @@ foreach(_cs_count_variant
     "TracePointLightsNearSkipCountCS;POINT;-DPL_NEARSKIP=1"
     "TracePointLightsNearSkipAlphaCountCS;POINT;-DRT_ALPHA=1;-DPL_NEARSKIP=1"
     "TraceHairCountCS;HAIR;-DRT_ALPHA=1"
-    "TraceReflectMatRulesCountCS;REFLECT;-DRT_MATERIAL=1;-DRT_NEW_RULES=1"
-    "TraceReflectMatAlphaRulesCountCS;REFLECT;-DRT_MATERIAL=1;-DRT_ALPHA=1;-DRT_NEW_RULES=1")
+    "TraceReflectMatRulesCountCS;REFLECT;-DRT_MATERIAL=1"
+    "TraceReflectMatAlphaRulesCountCS;REFLECT;-DRT_MATERIAL=1;-DRT_ALPHA=1")
     list(GET _cs_count_variant 0 _cs_count_name)
     list(GET _cs_count_variant 1 _cs_count_kind)
     list(SUBLIST _cs_count_variant 2 -1 _cs_count_defines)

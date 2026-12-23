@@ -32,17 +32,12 @@ static const uint kFamFogThisFrame = 8u;     // R8 (4.2)
 static const uint kFamWaterThisFrame = 16u;  // R8 (4.3)
 static const uint kFamSplitRemainder = 32u;  // speculative (2.5)
 static const uint kFamExtraNoCrowd = 64u;    // R6 A/B (D9-55): extra ranks past K without the crowding test
-// (fix54m) The new rules' world-receiver fixes for the point kernel (RayOrigin.hlsli g_roFix = (bits >> kFamRoFixShift) & 3: kRoFixSheet,
-// kRoFixTrust). Set with the R1 ray start only (RayTracing::FamilyBits); the sun and the AO carry the same switches in their own words.
+// (fix54m) The point kernel's copy of RayOrigin.hlsli's switches: g_roFix = (bits >> kFamRoFixShift) & (kRoFixSmooth | kRoFixSoftTerm). Bits 12, 13 and
+// 16 - 19 (older recordings carry them): not read.
 static const uint kFamRoFixShift = 12u;
-static const uint kFamRoSheet = 1u << 12u;   // "New Rules: Ray Start: Own Reversed Sheet"
-static const uint kFamRoTrust = 1u << 13u;   // "New Rules: Ray Start: Trust the Traced Triangle"
-static const uint kFamRoSmooth = 1u << 14u;  // (F4) "New Rules: Ray Start: Smooth Start on World Surfaces"
+static const uint kFamRoSmooth = 1u << 14u;  // (F4) "Smooth Start on World Surfaces"
 static const uint kFamSoftTerm = 1u << 15u;  // (54n D1) "Soft Terminator on Characters (Chiang 2019)" (g_roFix kRoFixSoftTerm)
-static const uint kFamOneStart = 1u << 17u;  // (54p merge: bit 16 is kFamSkinMap) (A2) "New Rules: Ray Start: One Start in Every Pass": the water rays' character TMin is RayOrigin.hlsli's (0: a water point is a world receiver)
-static const uint kFamSkinMap = 1u << 16u;   // (54p item 5) "New Rules: Ray Start: Skin Facing From the Normal Map" (g_roFix kRoFixSkinMap)
-static const uint kFamSkinFade = 1u << 18u;  // (V1 F2) "New Rules: Ray Start: Skin Facing: Fade Near Own Bumps" (g_roFix kRoFixSkinFade, mapped by name: bit 17 is kFamOneStart)
-static const uint kFamSkinReliefShift = 20u;  // (contract T) bits 20 - 27: "Skin: Shallow Relief Tolerance" in thousandths of a unit (SurfaceHit.hlsli g_skinRelief); bit 19 was the former Smooth Start on Characters (older recordings): not read
+static const uint kFamSkinReliefShift = 20u;  // (contract T) bits 20 - 27: "Skin: Shallow Relief Tolerance" in thousandths of a unit (SurfaceHit.hlsli g_skinRelief); bits 16 - 19 (older recordings carry them): not read
 static const uint kFamShadingWeights = 128u; // R6 fix (54m): group weights = the shading term N.L x attenuation (Heitz 2018), not the ranking value
 static const uint kFamFadeFloor = 256u;      // R6 fix (54m): the shared estimate fades to lit toward the floor instead of a hard cut
 static const uint kFamStableShared = 512u;   // R6 fix (54m): PLRem.z = the pixel's group weight (log2), for the S / U filter of PointRemainderCS

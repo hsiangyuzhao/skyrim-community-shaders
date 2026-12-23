@@ -24,11 +24,10 @@ static const uint kDbgViewNone = 0u, kDbgViewBlockers = 1u, kDbgViewGeometry = 2
 // (Visibility.hlsli SurfaceHitAt), searched kDbgRecvSearch to either side of the pixel so that a surface the tolerance refuses is still measured.
 //   x: bits 0 - 3 the part class of the receiving surface (not valid: of the nearest drawn character surface; kPartUnknown none);
 //      bits 4 - 6 why: the entry's own reason (kSurf*: 0 valid, 1 a world surface, 2 no answer -- missed --, 3 ambiguous, 4 version; F2-D);
-//      bit 7 skin mark, 8 actor mark, 9 inside a character's bounds (asked), 10 found along the depth normal, 11 has a surface record, 12 version
+//      bit 9 inside a character's bounds (asked), 10 found along the depth normal, 11 has a surface record, 12 version
 //      assumed (a recording before the versions), 13 an older pose accepted by its bound, 14 a drawn surface was met within the search;
 //      bits 15 - 16 the candidates accepted (3 = more);
-//      bits 17 - 19 the FORMER receiver probe's kind at this pixel (kRoRecv*: 0 world, 1 smooth, 2 flat, 3 card, 4 missed, 5 hair) with the sun's
-//      former footprint, bit 20 its triangle is the entry's; bits 21 - 23 and bit 24 the same with the lamps' former footprint;
+//      bits 7, 8 and 17 - 24 unused;
 //      bit 25 the receiving surface is a cut-out; bits 26 - 31 (F2-D) the production search's window (SurfaceProbeNotes::reach) in quarter
 //      octaves from 1/256, rounded up: reach <= 2^(code / 4 - 8) (0: at most 1/256; 63 = more).
 //   y: float bits of the traced surface's distance from the drawn point along the probe (valid: the receiver's; else the nearest drawn surface's).
@@ -74,7 +73,7 @@ static const uint kRuleFacing = 7u;       // (53r) an own-body hit weighed by th
 static const uint kRuleBelowSmooth = 8u;  // (53v) the sample lies below the smooth surface: the own body is not tested from the smooth start
 static const uint kRuleNotOwn = 9u;       // a candidate this query ignores by design (another actor / a cut-out in the own-body-only query)
 static const uint kRuleOwnTriInside = 10u;  // (53ac) the receiving triangle met from inside (the light above its plane: Cycles skips it then)
-static const uint kRuleNear = 11u;  // (53ai) an own hit nearer than kRoNearReleaseT on the same sheet (Own Body: Facet-Scale Hits Ignored)
+static const uint kRuleNear = 11u;  // (53ai) an own hit within the facet scale on the same sheet (Own Body: Facet-Scale Hits Ignored)
 static const uint kRuleSkinMap = 12u;  // (54p item 5) the receiver's own skin shape within the normal-map disagreement's release distance (Skin Facing From the Normal Map)
 static const uint kRuleSkinFade = 13u;  // (V1 F2) the receiver's own skin shape: a near bump on the same stretch of skin faded by the normal-map disagreement (Skin Facing: Fade Near Own Bumps)
 
@@ -330,34 +329,6 @@ void DbgListRay(float3 a_origin, float3 a_dir, float a_tMin, float a_tMax, uint 
 	g_dbgRay = ray;
 }
 
-/// Pixel record only: the nearest surface of the mask in [0, a_tEnd) the production ray did not look at (its TMin skipped it): released by
-/// kRuleTMin. a_skipKey: a receiver whose own rules report its own parts (0 = none). a_owner / a_ownerTMax: the carrier rule (its own parts past ownerTMax are not candidates of the production ray either).
-void DbgNearSkip(float3 a_origin, float3 a_dir, float a_tEnd, uint a_mask, uint a_owner, float a_ownerTMax, uint a_skipKey)
-{
-	if (!g_dbgPix || !(a_tEnd > 0.0))
-		return;
-	RayDesc r;
-	r.Origin = a_origin;
-	r.Direction = a_dir;
-	r.TMin = 0.0;
-	r.TMax = a_tEnd;
-	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, a_mask, r);
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		if (a_owner != 0u && q.CandidateInstanceContributionToHitGroupIndex() == a_owner && q.CandidateTriangleRayT() >= a_ownerTMax)
-			continue;
-		if (a_skipKey != 0u && (q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu) == a_skipKey)
-			continue;  // the receiver's own body: its own rules (the smooth start, item 1) report it
-		if (q.CandidateInstanceID() == 0u)
-			q.CommitNonOpaqueTriangleHit();  // closest opaque one (cut-outs are not judged here)
-	}
-	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
-		DbgRelease(kRuleTMin,
-			DbgBlockerClass(q.CommittedInstanceIndex(), q.CommittedGeometryIndex(), q.CommittedInstanceContributionToHitGroupIndex(), g_dbgRecvKey),
-			q.CommittedRayT());
-}
 
 /// The Shadow Blockers record. state: 0 no traced light, 1 lit, 2 blocked, 3 inside the fixture clearance (lit, no ray).
 uint2 DbgPixelRecord(uint a_state, uint a_slot, float a_shadow)

@@ -2,7 +2,7 @@
 #define CHAR_VERSION_RULE_HLSLI
 // (54r F1 / F3) THE rule of a character geometry's version entry (CharacterNormalsLayout.h "Deformation versions"), ONE text for both readers:
 // the shaders (CharacterNormals.hlsli CharVersionAt) and the C++ counts (BackendNormals.cpp NormalsVersion) include this file. Plain macros only
-// (valid HLSL and C++; no declaration, so an old-rule kernel that includes it keeps its DXIL).
+// (valid HLSL and C++; no declaration).
 //
 // The entry's words: pose frame, morph frame, the deformation bound as float bits (Backend::PublishedVersion, the one version function: the pose's
 // part plus the morph's part, 0 where this frame's; CHAR_VERSION_NO_BOUND: none), the fourth word = the cut-out shape's first record + 1 (low 23

@@ -169,8 +169,7 @@ Texture2D<float4> AlphaTextures[kAlphaTextureSlots] : register(t0, space1);
 SamplerState AlphaSampler : register(s0);
 
 // (S1.3 C1) The cut-out test is RayLib's (RayLibAlpha.hlsli), with the reflection rule: no texel floor, the copy layers at mip 0.
-// (R3, spec-r3-r5 section 1.5) The dropped hair draw copy and duplicate sheets never block here; new-rules variants only (spec-r1-r2 A13: the
-// old variants keep their DXIL).
+// (R3, spec-r3-r5 section 1.5) The dropped hair draw copy and duplicate sheets never block here.
 #	define RL_ALPHA_SKIP_COPIES
 #include "RayLibAlpha.hlsli"
 #endif
@@ -713,7 +712,6 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			// (RayOriginTable.hlsli RaySegmentOf) -- the water surface, a land pixel's depth point and normal, or the entry's record -- and NO ANSWER is its
 			// valid bit. The reflection ray and the character ray start from its segment (with their own direction and range: contract U2, the
 			// reflections take the receiving surface, the start and the TMin only).
-			g_roSegArm = true;
 			const float reflDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 			RaySurface reflSurf = RaySurfaceOf(naHit, RaySurfaceKindOf(naHit, false), naHit.position, Pd, Ng, reflDepthErr);
 			if (water)
