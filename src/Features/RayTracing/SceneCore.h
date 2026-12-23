@@ -495,7 +495,7 @@ namespace RayTracingSceneCore
 		bool treeVertexColors = false;
 		// (53p) "Leaf Colour Without Gaps": cut-out shapes ask for an alpha-weighted texture copy. Only with materials.
 		bool leafCopy = false;
-		// (fix54m F4) "New Rules: Ray Start: Smooth Start on World Surfaces": opaque shapes carry their vertex normals to CreateBlas (the world
+		// (fix54m F4) "Smooth Start on World Surfaces": opaque shapes carry their vertex normals to CreateBlas (the world
 		// surface records). Off: none captured, no records, no buffer. A change re-captures the scene.
 		bool vertexNormals = false;
 		bool operator==(const SceneConfig&) const = default;

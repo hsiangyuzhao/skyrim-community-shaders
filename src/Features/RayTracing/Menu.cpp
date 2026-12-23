@@ -547,6 +547,8 @@ void RayTracing::DrawObjectRows()
 		RtErrorLine("Ray-traced foliage / cut-outs were switched off automatically", alphaOffReason);
 	if (!charactersOffReason.empty())
 		RtErrorLine("Characters was switched off automatically", charactersOffReason);
+	if (const std::string refused = backend.RefusedVariants(); !refused.empty())
+		RtErrorLine("The GPU driver did not accept some ray-tracing shaders", refused);
 	const char* twoModes[] = { "Shadow map", "Ray traced" };
 	auto row = [&](const char* a_label, bool& a_value, const char* a_tip1, const char* a_tip2) {
 		int value = a_value ? 1 : 0;
@@ -560,6 +562,18 @@ void RayTracing::DrawObjectRows()
 	};
 	row("Buildings", settings.Buildings, "Statics, furniture, containers, rocks, walls (default: Ray traced).",
 		"Also big one-sided shapes whose cut-out only trims their edges (roof tiles, plank ends), taken as solid.");
+	// (fix54m F4) Buildings' own option.
+	ImGui::Indent();
+	ImGui::Checkbox("Smooth Start on World Surfaces", &settings.NewRuleSmoothWorld);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("On: a rounded but low-poly world surface (stones, pillars, barrels) gets a soft edge between its lit and shadowed side: where a flat");
+		ImGui::Text("  facet faces away from the sun or lamp but the rounded surface the lighting shades faces it, the shadow ray starts on that rounded");
+		ImGui::Text("  surface and passes the facet itself. Off (default): the facet decides (hard, faceted edge).");
+		ImGui::Text("  Cost: video memory, about 10 MB indoors and 100 - 160 MB outdoors. Switching it re-captures the scene.");
+	}
+	if (settings.NewRuleSmoothWorld)
+		ImGui::TextDisabled("Status: %s", backend.WorldSurfStatus().c_str());
+	ImGui::Unindent();
 	row("Objects", settings.Objects, "Doors, activators, movable objects, lights and loose items (default: Ray traced).", nullptr);
 	{
 		// (50b) Trees + Foliage merged: Shadow map (Trees off, Foliage 0) / Trunks only (on, 0) / Trunks and leaves (on, 1) / Both (on, 2).
@@ -1013,18 +1027,14 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("A debug comparison, off by default; the normal picture does not use it.");
 			ImGui::Text("On: on skin and other character surfaces near a low sun or lamp, the lit side fades into the shadowed side (Chiang, Li & Burley");
 			ImGui::Text("  2019, \"Taming the Shadow Terminator\"). On low-poly faces it also darkens skin that is really lit (dark patches on cheeks).");
-			ImGui::Text("Off: nothing is traced, written or bound for it, and its texture does not exist. Takes effect at once; needs Ray Start (R1).");
+			ImGui::Text("Off: nothing is traced, written or bound for it, and its texture does not exist. Takes effect at once.");
 		}
 		if (settings.DebugSoftTerminator) {
 			if (const char* why = SoftTerminatorWhyNot())
 				ImGui::TextDisabled("Status (Soft Terminator on Characters): not running: %s.", why);
-			else if (SoftTerminatorInLighting())  // (U3-3)
+			else  // (U3-3)
 				ImGui::TextDisabled("Status (Soft Terminator on Characters): running in Lighting (sun and lamps); reference normal %s this frame (%llu frames bound).",
 					refNormalBound ? "bound" : "not traced", static_cast<unsigned long long>(refNormalFrames));
-			else
-				ImGui::TextDisabled("Status (Soft Terminator on Characters): running; shading normals this frame: %s (%llu frames with, %llu without)%s.",
-					softNormalsThisFrame ? "yes" : "no (hard edge this frame)", static_cast<unsigned long long>(softNormalsFrames),
-					static_cast<unsigned long long>(softNormalsMissed), EffectiveDenoiser() == DenoiserMode::Sigma ? "; the sun keeps the hard edge on the SIGMA route" : "");
 		}
 		// (54e) S0.4 flight recorder (alphabetical: after Debug View, before Ray Probe). Not saved. (54e review) Its own header, so it does not
 		// read as part of the debug view's controls above.
@@ -1071,7 +1081,7 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  History Reset (A/B). The camera check must stay at 0 mismatches; \"old rules disagreed\" counts frames where DLSS's or ray tracing's");
 			ImGui::Text("  own rule decided differently (each is in the log with both reasons). F7 columns vh_*.");
 		}
-		// (S2.2) Status only (alphabetical: after History Reset (last), before Merged Skin Dispatch): whether each new light-registry
+		// (S2.2) Status only (alphabetical: after History Reset (last), before Merged Skinning Status): whether each new light-registry
 		// path runs, and why not.
 		ImGui::SeparatorText("Light Registry Status");
 		{
@@ -1081,42 +1091,27 @@ void RayTracing::DrawDiagnostics()
 			ImGui::TextWrapped("GPU light table: %s", registry.GpuTableStatus().c_str());
 			ImGui::TextWrapped("Sun and moon entries: %s", registry.DirectionalStatus().c_str());
 		}
-		// (S1.4a C4) A/B (alphabetical: after Light Registry Status, before Ray Probe). Not saved.
-		ImGui::SeparatorText("Merged Skin Dispatch");
-		ImGui::Checkbox("Merged Skin Dispatch", &mergedSkinDispatch);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Not saved. On (new, default): the ray-traced characters' vertices are posed for the frame by one GPU job for all");
-			ImGui::Text("  characters, and their smooth-surface records by one more. Off (old): one GPU job per body part, as before 54-S1.4a.");
-			ImGui::Text("  The picture must be identical either way (the offline check compares every posed vertex); On saves CPU time in");
-			ImGui::Text("  Ray Tracing's frame work (F7 trace: rt_e_skin_ms) when many characters are around.");
-		}
-		// (S1.4a fix SF3) The Backend's own state line (off / not running / idle / partly / running), so a reason never outlives its frame.
+		ImGui::SeparatorText("Merged Skinning Status");
+		// (S1.4a fix SF3) The Backend's own state line (not running / idle / partly / running), so a reason never outlives its frame.
 		{
 			using State = RayTracingRT::Backend::MergedSkinState;
-			const State state = !mergedSkinDispatch ? State::Off : backend.GetMergedSkinState();
-			const std::string skinStatus = !mergedSkinDispatch ? std::string("off (switch): one dispatch per shape") : backend.MergedSkinStatus();
+			const State state = backend.GetMergedSkinState();
+			const std::string skinStatus = backend.MergedSkinStatus();
 			if (state == State::NotRunning || state == State::Partly)
 				ImGui::TextColored({ 1.0f, 0.5f, 0.3f, 1.0f }, "Status: %s", skinStatus.c_str());
 			else
 				ImGui::TextDisabled("Status: %s", skinStatus.c_str());
 		}
-		// (R1 / R2) The new rules' families (alphabetical: after Merged Skin Dispatch, before Ray Probe). Saved.
+		// (R3 - R8) The new rules' families (alphabetical: after Merged Skinning Status, before Ray Probe). Saved.
 		ImGui::SeparatorText("New Rules");
-		ImGui::Checkbox("New Rules: Character Table (R2)", &settings.NewRuleCharacterTable);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On: who shadows whom on and around characters is told by identity, not by distance. In first person your body's shadow no longer");
-			ImGui::Text("  stops 1.4 m around the camera and people next to you keep theirs; your arms are never shadowed by the hidden body. A carried");
-			ImGui::Text("  torch is not blocked by the hand and the torch, but by the rest of its carrier. Characters also shadow the light of lamps in");
-			ImGui::Text("  the fog and the sun on things seen in reflections. Off: the old distances. Needs New Rules: Ray Start.");
-		}
-		// (R6 - R8) alphabetical with R1 - R4 (Families.cpp)
+		// (R6 - R8) alphabetical with R3 / R4 (Families.cpp)
 		DrawFamilyItem(Family::kBeyondLimit);
 		ImGui::Checkbox("New Rules: Clothing (R4)", &settings.NewRuleClothing);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: see-through clothing (nets, lace, blended fabric) of every character -- you, followers and NPCs -- lets light through by");
 			ImGui::Text("  exactly what the game draws of it: the alpha test's holes pass, blended cloth passes its transparency, several layers multiply.");
 			ImGui::Text("  Its strength is Own Clothing Cut-outs: Shadow Strength, for everybody. A garment never shadows its own triangle.");
-			ImGui::Text("  Point lights and the sun (Penumbra / DLSS RR; SIGMA keeps the old rule). Off: the old rules. Needs Character Table and Ray Start.");
+			ImGui::Text("  Point lights and the sun (Penumbra / DLSS RR; SIGMA keeps the old rule). Off: the old rules.");
 		}
 		DrawExtraRanksItem();  // (R6, D9-55) alphabetical: after Clothing, before Fog This Frame
 		DrawFamilyItem(Family::kFogThisFrame);
@@ -1127,29 +1122,19 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("On: each hair card counts once in a shadow, however the hairstyle is built (a card drawn twice, or made of a front and a");
 			ImGui::Text("  back sheet, used to count two to four times), and light is multiplied through the cards by what the game draws of them.");
 			ImGui::Text("  Hair Shadow Density stays your setting: the same value now gives lighter hair shadows than before (compare it with 1).");
-			ImGui::Text("  Point lights and the sun (Penumbra / DLSS RR; SIGMA keeps the old rule). Off: the old rules. Needs Character Table and Ray Start.");
+			ImGui::Text("  Point lights and the sun (Penumbra / DLSS RR; SIGMA keeps the old rule). Off: the old rules.");
 		}
 		DrawFamilyItem(Family::kLightSelection);
 		DrawLightSelectionFixItems();  // (R6 fix 54m) "New Rules: Light Selection: ..." (alphabetical: after "Light Selection (R6)")
-		ImGui::Checkbox("New Rules: Ray Start (R1)", &settings.NewRuleRayStart);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On: every shadow, ambient occlusion and reflection ray starts on the surface itself, so shadows touch what casts them (feet, cups,");
-			ImGui::Text("  clothes on skin, fingers). Off: rays start a few units away, as before.");
-		}
 		{
-			const std::uint32_t bits = NewRuleBits();
-			const char* why = bits == 3u                         ? "both families run" :
-			                  bits == 1u                         ? "ray start runs; character table is switched off" :
-			                                                       "off: New Rules: Ray Start is switched off (the character table needs it)";
-			const char* detail = !bits                  ? "" :
-			                    !ContractInBuild()     ? " Light Limit Fix is not loaded, so lit surfaces read no ray-traced lamp or hair shadows (the visibility contract needs it); only the ray-side rules apply." :  // (54o, unification audit)
-			                    !activeThisFrame       ? " Ray Tracing does not run this frame." :
-			                    skinDraws.empty()      ? " No ray-traced characters this frame: only the ray start applies." :
-			                    !ActorMarks()          ? " The character marks could not be made: your body may shadow your own arms in first person." :
-			                    bits != 3u             ? "" :
-			                    characters.PlayerHoldsLight() ? " You hold a light: your hand and the item are told by identity." :
-			                                             " You hold no light: other lights on you keep the old distance rule.";
-			ImGui::TextWrapped("Status: %s.%s", why, detail);
+			// (R1 / R2) The one rule set of every ray: whether anything of it is missing this frame.
+			const char* state = !ContractInBuild()            ? "Light Limit Fix is not loaded, so lit surfaces read no ray-traced lamp or hair shadows (the visibility contract needs it)." :  // (54o, unification audit)
+			                    !activeThisFrame              ? "Ray Tracing does not run this frame." :
+			                    skinDraws.empty()             ? "no ray-traced characters this frame." :
+			                    !ActorMarks()                 ? "running; the character marks could not be made this frame." :
+			                    characters.PlayerHoldsLight() ? "running; you hold a light: your hand and the item are told by identity." :
+			                                                    "running.";
+			ImGui::TextWrapped("Shadow rays: %s", state);
 		}
 		{
 			// (R3 / R4) The alpha material rule: which families run, and why not.
@@ -1159,8 +1144,6 @@ void RayTracing::DrawDiagnostics()
 			const bool sigmaRoute = settings.SunShadows && EffectiveDenoiser() == DenoiserMode::Sigma;
 			if (!asked)
 				ImGui::TextWrapped("Hair / Clothing: off (switches). Sheet pairing: %s.", backend.SheetPairingWanted() ? "computed (Hair or Clothing ran earlier this session)" : "not computed until Hair or Clothing runs (no CPU time spent)");
-			else if (!alpha)
-				ImGui::TextWrapped("Hair / Clothing: not running: %s.", NewRuleBits() == 0u ? "the new rules are off (see the line above)" : "they need New Rules: Character Table");
 			else
 				ImGui::TextWrapped("Hair / Clothing: %s%s%s. %u hair and %u clothing cut-outs follow the rule (%u test only, %u blended, %u test + blend%s); hair draw copies "
 								   "folded: %u (%u with the tested copy's threshold), left separate: %u; hair sheets paired: %.0f %%, duplicates never counted: %.0f %%.%s%s",
@@ -1172,55 +1155,16 @@ void RayTracing::DrawDiagnostics()
 					st.densityUnknown ? std::format(" {} cut-outs without a texel density (128 u per texture).", st.densityUnknown).c_str() : "",
 					" The ray-traced AO, fog and reflections keep the old rules; blend-only hair and garments are not traced yet.");
 		}
-		// (fix54m) The R1 fixes, alphabetical after "Ray Start (R1)" ('(' sorts before ':'). Saved; each acts only while the new ray start runs.
-		ImGui::Checkbox("New Rules: Ray Start: AO Through Own Sheer Clothing", &settings.NewRuleAOOwnSheer);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On: the ray-traced AO of skin under the character's own see-through clothing (a sheer bodysuit, stockings, nets) lets");
-			ImGui::Text("  the ambient light through by the cloth's coverage x Own Clothing Cut-outs: Shadow Strength, as the sun and the lamps");
-			ImGui::Text("  already do. Off: the cloth counts as solid for the AO, so the skin under it goes black (54l). Needs Ray Start (R1).");
-		}
-		ImGui::Checkbox("New Rules: Ray Start: One Start in Every Pass", &settings.NewRuleOneStart);  // (A2)
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On: the passes that still started their rays on characters their own way now use the same start as the sun and the lamps:");
-			ImGui::Text("  a character seen in a reflection of its own body (the reflection ray starts on the traced body, skipping only the triangle it");
-			ImGui::Text("  starts on, instead of a few units off), hair's own shadow rays (from the hair card itself, 0.02 units nearer), and lamp");
-			ImGui::Text("  shadows on water (characters touching the water shadow it right up to the contact). Off: as 54o. Needs Ray Start (R1).");
-		}
-		if (settings.NewRuleOneStart) {
-			// (A2) Per pass: "running" only for a pass that ran with the table's starts within the last frame (stamped where its flag is set).
-			const std::uint32_t frame = globals::state->frameCount;
-			auto ran = [frame](std::uint32_t a_stamp) { return a_stamp != UINT32_MAX && frame - a_stamp <= 1u; };
-			if (NewRuleBits() == 0u) {
-				ImGui::TextDisabled("Status (One Start in Every Pass): not running: Ray Start (R1) does not run (see its status).");
-			} else {
-				const char* reflect = ran(oneStartReflectFrame) ? "running" :
-				                      settings.ReflectionsMode == 0          ? "not running: RT reflections are off" :
-				                                                              "not running: no reflection trace this frame";
-				const char* hair = ran(oneStartHairFrame) ? "running" :
-				                                                   "not running: no hair pass this frame (Hair: Own Shadow Rays off, or no character near)";
-				const char* water = ran(oneStartWaterFrame) ? "running (where lamps light water in view)" :
-				                    !pointWaterOn            ? "not running: Point Light Shadows on Water is unavailable" :
-				                                               "not running: no point-light trace this frame";
-				ImGui::TextDisabled("Status (One Start in Every Pass): reflections %s; hair %s; water %s.", reflect, hair, water);
-			}
-		}
-		ImGui::Checkbox("New Rules: Ray Start: Own Reversed Sheet", &settings.NewRuleOwnSheet);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On: a double-sided cloth made of two copies of one sheet (market canopies, banners, tents) no longer shadows itself where");
-			ImGui::Text("  its hidden inner copy pokes through the visible one (black patches stuck on the cloth). Sun, lamps and AO.");
-			ImGui::Text("  Off: the hidden copy blocks (54l). Needs Ray Start (R1).");
-		}
-		// (U3-1) With New Rules: Character Table on, geometric visibility no longer reads the normal map: these two switches have no reader there and are
-		// shown greyed with a note (their saved values are kept; only the Character Table switch-off arm still reads them until they are removed).
-		const bool skinFacingIdle = NewCharacterTable();
-		ImGui::BeginDisabled(skinFacingIdle);
+		// (U3-1) Geometric visibility does not read the normal map: these two switches have no reader and are shown greyed with a note (their saved
+		// values are kept until they are removed).
+		ImGui::BeginDisabled();
 		ImGui::Checkbox("New Rules: Ray Start: Skin Facing From the Normal Map", &settings.NewRuleSkinNormalMap);  // (54p item 5)
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: on character skin, which way the skin faces a light is taken from its normal map (the detailed face you see), not");
 			ImGui::Text("  from the low-poly mesh the rays hit. The skin is dark without a ray only where both say it faces away; where they");
 			ImGui::Text("  disagree the ray decides. The mesh's own skin no longer shadows itself within a short distance set by how far the");
 			ImGui::Text("  two disagree (none where they agree, at most 1 unit); hair, brows, helmets and other parts always cast. The Soft");
-			ImGui::Text("  Terminator is not applied to such skin. Sun and lamps; needs Ray Start (R1). Off: the 54o rules.");
+			ImGui::Text("  Terminator is not applied to such skin. Sun and lamps. Off: the 54o rules.");
 			ImGui::Text("  Also (always with it): where the ray starts under the low-poly skin and only leaves the head further on, with no skin");
 			ImGui::Text("  surface met before, the head no longer shadows that skin (the dark patches on side-lit cheeks and lips).");
 		}
@@ -1236,81 +1180,16 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Unindent();
 		}
 		ImGui::EndDisabled();
-		if (skinFacingIdle)
-			ImGui::TextDisabled("  (no effect with Character Table on: shadows no longer read the normal map; the setting is kept)");
-		ImGui::Checkbox("New Rules: Ray Start: Smooth Start on World Surfaces", &settings.NewRuleSmoothWorld);  // (fix54m F4)
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On: a rounded but low-poly world surface (stones, pillars, barrels) gets a soft sun and lamp terminator: where a flat facet faces");
-			ImGui::Text("  away from the light but the surface the lighting shades (its vertex normals) faces it, the shadow ray starts on that smooth");
-			ImGui::Text("  surface (Hanika 2021) and passes its own facet. Off: the facet decides (hard, faceted edge, 54l). Needs Ray Start (R1).");
-			ImGui::Text("  Switching it re-captures the scene (vertex normals are read only while it is on: about 10 MB indoors, 100 - 160 MB outdoors).");
-		}
-		ImGui::Checkbox("New Rules: Ray Start: Trust the Traced Triangle", &settings.NewRuleTrustTriangle);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On: whether a surface faces away from a light is told by its own traced triangle, not by the screen's one-pixel normal,");
-			ImGui::Text("  so a ray never restarts behind a floor or wall and light cannot leak through plank seams. Sun, lamps and AO.");
-			ImGui::Text("  Off: the screen normal decides first (54l). Needs Ray Start (R1).");
-		}
-		if (NewRuleBits() == 0u && (settings.NewRuleAOOwnSheer || settings.NewRuleOwnSheet || settings.NewRuleSmoothWorld ||
-		                             settings.NewRuleTrustTriangle || settings.NewRuleSkinNormalMap))
-			ImGui::TextDisabled("Status: the Ray Start fixes above do nothing: Ray Start (R1) does not run (see its status).");
-		else {
-			if (settings.NewRuleOwnSheet)
-				ImGui::TextDisabled("Status (Own Reversed Sheet): %s", backend.WorldSheetStatus().c_str());
-			if (settings.NewRuleSkinNormalMap) {  // (54p item 5): running only when this frame's traces got the rule with its inputs
-				const std::uint32_t frame = globals::state->frameCount;
-				const bool sent = skinMapSentFrame != UINT32_MAX && frame - skinMapSentFrame <= 1u;
-				if (const char* why = SkinMapWhyNot())
-					ImGui::TextDisabled("Status (Skin Facing From the Normal Map): not running: %s.", why);
-				else if (!sent)
-					ImGui::TextDisabled("Status (Skin Facing From the Normal Map): not running: no sun or lamp trace this frame.");
-				else if (!bodyMarkMade)
-					ImGui::TextDisabled("Status (Skin Facing From the Normal Map): not running: no skin mark this frame (no traced character, or Subsurface Scattering off).");
-				else if (!softNormalsThisFrame)
-					ImGui::TextDisabled("Status (Skin Facing From the Normal Map): not running this frame: no shading normals (first frame after a cut or resize).");
-				else
-					ImGui::TextDisabled("Status (Skin Facing From the Normal Map): running (sun and lamps; skin pixels with a shading normal). Ray Probe: per pixel.");
-				if (const char* why = SkinFadeWhyNot())  // (V1 F2)
-					ImGui::TextDisabled("Status (Fade Near Own Bumps): not running: %s.", why);
-				else if (settings.SunShadows && EffectiveDenoiser() == DenoiserMode::Sigma)
-					ImGui::TextDisabled("Status (Fade Near Own Bumps): with the rule above, lamps only (the sun is denoised by SIGMA, whose input is lit or shadowed).");
-				else
-					ImGui::TextDisabled("Status (Fade Near Own Bumps): with the rule above (sun and lamps).");
-			}
-			if (settings.NewRuleSmoothWorld)
-				ImGui::TextDisabled("Status (Smooth Start on World Surfaces): %s", backend.WorldSurfStatus().c_str());
-		}
-		// (A2) "New Rules: Skin Marks ..." (alphabetical: after "Ray Start", before "Sun").
-		ImGui::Checkbox("New Rules: Skin Marks Without Subsurface Scattering", &settings.NewRuleSkinMarkNoSss);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On: with Subsurface Scattering not loaded, skin still tells Ray Tracing it is skin (the same mark SSS writes), so its shadow");
-			ImGui::Text("  rules (no patches on bodies, own-body shadows, skin transmission) treat it as skin, not as clothing. Off: as 54o (without SSS");
-			ImGui::Text("  skin is taken for clothing). With SSS loaded nothing changes. Takes effect after the Lighting recompile of this package.");
-		}
-		if (settings.NewRuleSkinMarkNoSss) {
-			ImGui::TextDisabled("Status (Skin Marks Without Subsurface Scattering): %s",
-				globals::features::subsurfaceScattering.loaded ? "not running: Subsurface Scattering is loaded (it writes the skin mark itself)." :
-				!ActorMasksMark()                               ? "not running: Ray Tracing asks for no character marks this session (see Ray Start (R1))." :
-				!globals::features::lightLimitFix.loaded        ? "not running: Light Limit Fix is not loaded (the flag travels in its constants)." :
-				                                                  "running.");
-		}
-		// (A2) "New Rules: Sun: ..." (alphabetical: after "Ray Start", before "Water").
-		ImGui::Checkbox("New Rules: Sun: Hair and Sheer Cloth Without Coin Flip", &settings.NewRuleSunTransmit);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On: sunlight through hair (Hair Shadow Density) and through a character's own see-through clothing is dimmed by how much");
-			ImGui::Text("  the strands or the cloth cover, on every ray, as the lamps already do. Off: each sun ray is either fully blocked or fully");
-			ImGui::Text("  free by chance (a coin flip weighted by the coverage), which leaves grain on faces under hair that the denoiser cannot");
-			ImGui::Text("  smooth (54o). Not with the SIGMA denoiser (it needs lit-or-shadowed input); needs Ray Start (R1).");
-		}
-		if (settings.NewRuleSunTransmit) {
-			if (const char* why = SunTransmitWhyNot())
-				ImGui::TextDisabled("Status (Sun: Hair and Sheer Cloth Without Coin Flip): not running: %s.", why);
-			else if (!backend.SunTransmitRead())
-				ImGui::TextDisabled("Status (Sun: Hair and Sheer Cloth Without Coin Flip): not running: the sun ran without characters with cut-outs this frame (the only variant that reads it).");
-			else
-				ImGui::TextDisabled("Status (Sun: Hair and Sheer Cloth Without Coin Flip): running.");
-		}
-		DrawFamilyItem(Family::kWaterThisFrame);  // (R8) after Ray Start (alphabetical)
+		ImGui::TextDisabled("  (no effect: shadows do not read the normal map; the setting is kept)");
+		// (fix54m F2) Own Reversed Sheet; (A2) the sun's transmittance through hair and sheer cloth.
+		ImGui::TextDisabled("Double-sided cloths (their hidden copy does not shadow them): %s", backend.WorldSheetStatus().c_str());
+		if (const char* why = SunTransmitWhyNot())
+			ImGui::TextDisabled("Sun through hair and sheer cloth: lit or shadowed by chance per ray: %s.", why);
+		else if (!backend.SunTransmitRead())
+			ImGui::TextDisabled("Sun through hair and sheer cloth: not in use (no sun-lit character with cut-outs this frame).");
+		else
+			ImGui::TextDisabled("Sun through hair and sheer cloth: dimmed by what they cover.");
+		DrawFamilyItem(Family::kWaterThisFrame);  // (R8)
 		ImGui::SeparatorText("Ray Probe");
 		ImGui::Checkbox("Ray Probe (Key, Menu Closed)", &rayProbeEnabled);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -1598,9 +1477,8 @@ void RayTracing::DrawDiagnostics()
 					}
 				}
 				{
-					// (U2-3) The ray segment's counters (RayOriginTable.hlsli RaySegmentOf: the one start, direction and interval of every visibility ray
-					// of the new rules), per frame, by pass; "?" = not known yet (the pass did not run, or the arm with New Rules: Ray Start / Character
-					// Table off). Expected 0 for the first two and the hits behind the light.
+					// (U2-3) The ray segment's counters (RayOriginTable.hlsli RaySegmentOf: the one start, direction and interval of every visibility ray),
+					// per frame, by pass; "?" = not known yet (the pass did not run). Expected 0 for the first two and the hits behind the light.
 					auto num = [](std::int64_t a_v) { return a_v >= 0 ? std::to_string(a_v) : std::string("?"); };
 					static const char* const kPass[RayTracingRT::Stats::kSegPasses] = { "sun", "point lights", "hair pass", "RTAO", "reflections", "fog (per read-back)" };
 					constexpr std::size_t kN = RayTracingRT::Stats::kSegCounters;

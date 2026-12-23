@@ -417,8 +417,8 @@ void RayTracing::PrewarmPointPlans(const Prewarm::View& a_view, std::uint32_t& i
 	// ladder run on a failure (Prewarm::RunPointLadder, the loop tools/schedule_test.cpp (D) runs too; PointV2ApplyFailure, the rungs
 	// FinishPointLightsV2 takes), the settled plan and its shaders left in pointV2Plans: the visible frame only looks them up.
 	const Prewarm::Modes modes = Prewarm::PointModes(a_view);
-	// (R9 review 4) The G7 counters (PL_TEL) follow New Rules: Ray Start, a menu switch: both values are planned, so switching it in the session
-	// finds its variants ready (no compile on an F11 / visible frame).
+	// (R9 review 4) The G7 counters (PL_TEL) run while F7 records: both values are planned, so starting a trace finds its variants ready (no compile
+	// on a visible frame).
 	constexpr std::uint32_t telCount = 2u;
 	// (S3.3 review N4) Room for this run before it starts: the cache is never cleared in the middle of a run (it would drop its own entries).
 	if (pointV2Plans.size() + modes.count * Prewarm::kPointRuntimeCombos * telCount > kPointV2PlanCap)

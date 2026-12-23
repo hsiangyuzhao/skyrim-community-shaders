@@ -1,5 +1,5 @@
 // (R6 / R7 / R8, specs\spec-r6-r8.md 0.1) The rule stage D2 families: whether each runs this frame and why not, their header bits, and their
-// Diagnostics items (New Rules group, Speculative group). Each family runs alone and only under the new rules (NewRuleBits() != 0).
+// Diagnostics items (New Rules group, Speculative group). Each family runs alone.
 #include "Features/RayTracing.h"
 
 #include "Features/RayTracing/FamilyBits.h"
@@ -26,8 +26,6 @@ const char* RayTracing::FamilyWhyNot(Family a_family) const
 		settings.NewRuleWaterThisFrame, settings.NewRuleFoliage };
 	if (!on[f])
 		return a_family == Family::kFogThisFrame ? "switched off (off by default until its in-game F7 check: fog_sync_gpu_ms and frame pacing)" : "switched off";
-	if (NewRuleBits() == 0u)
-		return "New Rules: Ray Start is switched off (every family needs it)";
 	if (!kBuilt[f])
 		return a_family == Family::kBeyondLimit ? "not enabled: the capsule stand-ins (spec step 6) are not in this build" : "not in this build yet";
 	// (R8) What the producer needs at run time.

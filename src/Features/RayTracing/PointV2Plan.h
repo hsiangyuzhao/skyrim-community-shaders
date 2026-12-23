@@ -126,7 +126,7 @@ namespace PointV2Plan
 		bool ringFix = true, ringFixFailed = false;
 		bool followOpening = true, beamOpening = false;
 		bool history = false, wideHistoryValid = false, lenValid = false;
-		bool tel = false, telFailed = false;  // (R9) the G7 counters (PL_TEL in the main pass and Stab; New Rules only) + their session latch
+		bool tel = false, telFailed = false;  // (R9) the G7 counters (PL_TEL in the main pass and Stab) + their session latch
 	};
 
 	/// (S3.2 N5) The plan depends on nothing but In: its bits as a cache key (RayTracing keeps the built plans and their shaders by it, so a

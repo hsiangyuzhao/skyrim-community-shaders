@@ -43,15 +43,11 @@ namespace RayTracingRT
 		// (53v) This frame's table starts at the first character instance; the records are wanted only when the frame asks and the pass exists.
 		auto& n = normals_;
 		// (U1-1) The table carries the deformation versions, so it is made whenever the frame asks, also without the record pass (then no geometry
-		// has a record). Under the new rules the frame always asks while a character is drawn (RayTracing: NewRayStart), no setting involved.
+		// has a record). The frame always asks while a character is drawn, no setting involved.
 		n.wanted = a_input.characterNormals && SkinAvailable();
-		// (U1-2) The cut-out shapes' records have one reader, the receiving surface's entry (SurfaceHit.hlsli): compiled into the new rules' twins and
-		// asked only while the rules word (Params.y >> 10 of the sun and the point trace) carries kRulesRayStart and kRulesCharTable
-		// (RayOriginTable.hlsli bits 10 / 11). Under the old rules, or with the character table off, nothing reads them: not made.
-		constexpr std::uint32_t kEntryRules = (1u << 10u) | (1u << 11u);
-		const auto entryAsked = [&](float a_paramsY) { return ((static_cast<std::uint32_t>(a_paramsY) >> 10u) & kEntryRules) == kEntryRules; };
-		n.cutoutRecords = n.wanted && (((a_input.sun || a_input.charProbe) && entryAsked(a_input.constants.params[1])) ||
-		                                  (a_input.pointLights && entryAsked(a_input.pointLights->constants.params[1])));
+		// (U1-2) The cut-out shapes' records have one reader, the receiving surface's entry (SurfaceHit.hlsli), asked by the
+		// sun and the point trace.
+		n.cutoutRecords = n.wanted && (a_input.sun || a_input.charProbe || a_input.pointLights);
 		n.jobs.clear();
 		n.table.clear();
 		n.charBase = a_charBase;
@@ -241,10 +237,10 @@ namespace RayTracingRT
 		auto toUav = SkinTransition(normals_.records.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		a_list->ResourceBarrier(1, &toUav);
 		const D3D12_GPU_VIRTUAL_ADDRESS surface = normals_.records->GetGPUVirtualAddress();
-		// (S1.4a C4) Merged Skin Dispatch: one row per job, one dispatch (per 65 535 groups; SkinMergedCS.hlsl SKIN_SURFACE). The per-shape path
-		// below for the switch and as the fallback.
+		// (S1.4a C4) Merged skinning: one row per job, one dispatch (per 65 535 groups; SkinMergedCS.hlsl SKIN_SURFACE). The per-shape path
+		// below as the fallback.
 		bool merged = false;
-		if (mergedSkin_ && surfaceMergedPipeline_) {
+		if (surfaceMergedPipeline_) {
 			std::uint32_t groups = 0;
 			for (const auto& job : normals_.jobs)
 				groups += (skins_[job.shape].TracedTriangles() + kSkinGroupSize - 1) / kSkinGroupSize;
@@ -363,7 +359,7 @@ namespace RayTracingRT
 }
 
 // ---------------------------------------------------------------------------------------------
-// (fix54m F4) The world surface records (WorldSurfaceLayout.h): "New Rules: Ray Start: Smooth Start on World Surfaces" (RayOrigin.hlsli
+// (fix54m F4) The world surface records (WorldSurfaceLayout.h): "Smooth Start on World Surfaces" (RayOrigin.hlsli
 // RoSmoothStart). One default-heap buffer, created on first use; a block per opaque BLAS with curved triangles, allocated at CreateBlas, uploaded
 // with its build (Backend::BuildQueued), freed behind the fence at ReleaseBlas. Per frame a uint per TLAS instance (the block + 1, 0 = none).
 

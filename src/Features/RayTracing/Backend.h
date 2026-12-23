@@ -1,7 +1,5 @@
 #pragma once
 
-// (S1.4a C4) Merged skinning exists (screplay's --switch mergedSkin tests for it); 2 = with the fix-SF3 state (MergedSkinStatus).
-#define RT_BACKEND_MERGED_SKIN 2
 // (S3.1a C5) Count Unanswered Lights exists (SetCountUnanswered; screplay's --switch countUnanswered tests for it).
 #define RT_BACKEND_COUNT_UNANSWERED 1
 
@@ -594,13 +592,11 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kHairFlagStoch = 16u;
 	inline constexpr std::uint32_t kHairFlagOwn = 32u;       // TraceHairCS kHairOwn: hair receivers (Hair: Own Shadow Rays)
 	inline constexpr std::uint32_t kHairFlagTrans = 64u;     // kHairTrans: skin receivers, transmission visibility (Advanced Skin B5)
-	inline constexpr std::uint32_t kHairFlagSkinMark = 128u; // kHairSkinMark: DepthMask bit 0 is this frame's skin mark
 	// (53al2) Hair Shadow Density: TraceHairCS kHairDensity, the density x 255 in bits 8 - 15 of the same word (Params.x is a bit pattern).
 	inline constexpr std::uint32_t kHairFlagDensity = 0x10000u;  // (53ap) bit 16 (32 - 128: Own / Trans / SkinMark; 8 - 15: the density)
 	inline constexpr std::uint32_t kHairDensityShift = 8u;
 	inline constexpr std::uint32_t kHairFlagTransmit = 0x20000u;  // (53ax) TraceHairCS kHairTransmit: coverage candidates by transmittance
 	inline constexpr std::uint32_t kHairSkinReliefShift = 19u;    // (contract T) TraceHairCS bits 19 - 26: SkinReliefCode, thousandths of a unit
-	inline constexpr std::uint32_t kHairFlagOneStart = 0x40000u;  // (A2) TraceHairCS kHairOneStart: RayOriginTable starts (One Start in Every Pass; the twin reads it)
 	inline constexpr std::uint32_t kPointReprojectRecord = 64;  // (47z) TracePointLightsCS kReprojectRecord (after the 64 sources)
 	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the reprojection record)
 	inline constexpr std::uint32_t kPointPairs = 64;            // (53s) TracePointLightsCS kPairRecords (= RayTracingPointLights::kPairRays)
@@ -645,7 +641,6 @@ namespace RayTracingRT
 	};
 	static_assert(sizeof(FogTraceConstants) == 48 * 4, "FogTraceConstants must match TraceFogCS.hlsl");
 	inline constexpr std::uint32_t kFogFlagInterior = 1u;  // TraceFogCS kFlagInterior
-	inline constexpr std::uint32_t kFogFlagRayStart = 2u, kFogFlagCharTable = 4u;  // (R1 / R2) TraceFogCS
 	inline constexpr std::uint32_t kFogFlagRest = 8u;  // (R8) TraceFogCS kFlagRest: three lights + the rest ratio (Fog This Frame)
 
 	/// (49b) RT fog this frame: the sun pass (exteriors) and / or the point-light pass (needs this frame's point-light sources). Recorded in
@@ -1559,24 +1554,11 @@ namespace RayTracingRT
 		void SetCountUnanswered(bool a_on) { countWanted_ = a_on; }
 		/// Whether the count variants ran in the last point / hair / reflection submission, and why not.
 		[[nodiscard]] std::string CountUnansweredStatus() const;
-		/// (S1.4a C4) Diagnostics > Merged Skin Dispatch: on = one skinning dispatch (and one surface-record dispatch) per frame, off = one per
-		/// shape (the old path). The same outputs either way (screplay compares them byte for byte).
-		void SetMergedSkin(bool a_on)
-		{
-			RecScope rec(recorder_, RecOp::SetMergedSkin, a_on);
-			if (a_on != mergedSkin_) {  // (fix SF3) the status starts over: nothing of the other path's frames is reported
-				skinningFrames_ = 0;
-				mergedDispatchesLastFrame_ = 0;
-				mergedSkinOff_.clear();
-				mergedSurfaceOff_.clear();
-			}
-			mergedSkin_ = a_on;
-		}
-		/// (S1.4a C4; fix SF3) The merged path's state for the menu and the F7 header: off (switch), not running (pipelines, or the last skinning
+		// (S1.4a C4) Merged skinning: one skinning dispatch (and one surface-record dispatch) per frame; one per shape where the merged path cannot run.
+		/// (S1.4a C4; fix SF3) The merged path's state for the menu and the F7 header: not running (pipelines, or the last skinning
 		/// frame fell back: reason), idle (nothing skinned since Ray Tracing started), partly (the last surface pass fell back: reason), running.
 		enum class MergedSkinState
 		{
-			Off,
 			NotRunning,
 			Idle,
 			Partly,
@@ -1585,14 +1567,13 @@ namespace RayTracingRT
 		[[nodiscard]] MergedSkinState GetMergedSkinState() const;
 		/// The reason that goes with NotRunning / Partly (empty otherwise).
 		[[nodiscard]] const std::string& MergedSkinReason() const;
-		/// One line: "off (switch)", "not running: <reason>", "idle (no character skinned yet)", "partly: surface pass on the per-shape path
+		/// One line: "not running: <reason>", "idle (no character skinned yet)", "partly: surface pass on the per-shape path
 		/// (<reason>)", "running (<n> merged dispatch(es) on the last skinning frame)".
 		[[nodiscard]] std::string MergedSkinStatus() const;
 		/// (fix54m F2) One line for the menu: live world cut-out shapes that are two-sheet cloths, the largest gap measured.
 		[[nodiscard]] std::string WorldSheetStatus() const;
-		/// (fix54m F4) "New Rules: Ray Start: Smooth Start on World Surfaces": the world surface records' state (BackendNormals.cpp).
+		/// (fix54m F4) "Smooth Start on World Surfaces": the world surface records' state (BackendNormals.cpp).
 		[[nodiscard]] std::string WorldSurfStatus() const;
-		[[nodiscard]] bool MergedSkinWanted() const { return mergedSkin_; }
 		[[nodiscard]] std::uint32_t MergedDispatchesLastFrame() const { return mergedDispatchesLastFrame_; }
 		static constexpr std::uint32_t kSkinHoldMaxFrames = 4;
 		/// (50p) D1: a character group traced on the last recorded frame without an instance now (or held by F1), with the reason.
@@ -1986,6 +1967,9 @@ namespace RayTracingRT
 		/// The RT_MATERIAL variants of the reflection shader exist.
 		/// (A2) The last sun trace ran a variant that reads kFlagSunTransmit (characters with cut-outs; or its SUN_DEBUG twin).
 		[[nodiscard]] bool SunTransmitRead() const { return sunTransmitRead_; }
+		/// The cut-out / material / hair variants the driver refused, each with what is off without it ("" = none, or not ready). The plain variants
+		/// have their feature's own reason (its status line).
+		[[nodiscard]] std::string RefusedVariants() const;
 		[[nodiscard]] bool MaterialTraceAvailable() const { return ReflectAvailable() && reflectMatPipeline_ != nullptr; }
 		/// A material for one shape: its diffuse texture (copied once into a 128x128 RGBA8 page layer, shared by every material using it) and
 		/// texcoord transform (offset xy, scale zw). kNoMaterial when not enabled / refused (counted). Counted per user (ReleaseMaterial).
@@ -3191,10 +3175,10 @@ namespace RayTracingRT
 		ComPtr<ID3D12RootSignature> skinRootSignature_;
 		ComPtr<ID3D12PipelineState> skinPipeline_;       // SkinCharactersCS
 		// (S1.4a C4) Merged skinning (SkinMergedCS; specs/spec-s14.md §3): one dispatch per frame for the skinning and one for the surface records
-		// (more only past 65 535 groups). mergedSkin_ = the Diagnostics switch (Merged Skin Dispatch; default on). (fix SF3) Why it is not running
-		// though wanted, each empty when fine: mergedPipelineOff_ its pipelines could not be made (until the next device); mergedSkinOff_ the last
+		// (more only past 65 535 groups). (fix SF3) Why it is not running,
+		// each empty when fine: mergedPipelineOff_ its pipelines could not be made (until the next device); mergedSkinOff_ the last
 		// skinning frame fell back (set / cleared on every skinning frame); mergedSurfaceOff_ the last surface pass fell back (set / cleared on every
-		// surface pass). skinningFrames_ = skinning frames recorded since the device or the last switch change (0 = idle).
+		// surface pass). skinningFrames_ = skinning frames recorded since the device (0 = idle).
 		ComPtr<ID3D12RootSignature> skinMergedRootSignature_;
 		ComPtr<ID3D12PipelineState> skinMergedPipeline_;
 		ComPtr<ID3D12PipelineState> surfaceMergedPipeline_;
@@ -3202,7 +3186,6 @@ namespace RayTracingRT
 		ComPtr<ID3D12PipelineState> skinTessPipeline_;
 		ComPtr<ID3D12PipelineState> skinTessNormalsPipeline_;
 		static constexpr float kSkinTessMinMedianEdge = 0.45f;  // a head finer than this (High Poly Head: 0.32 u) is not tessellated
-		bool mergedSkin_ = true;
 		std::string mergedSkinOff_;
 		std::string mergedPipelineOff_;
 		std::string mergedSurfaceOff_;
@@ -3228,7 +3211,7 @@ namespace RayTracingRT
 		bool EnsureSkinTable(ComPtr<ID3D12Resource>& io_buffer, void*& io_mapped, std::uint64_t& io_capacity, std::uint64_t a_bytes, const wchar_t* a_name);
 		// (53v; S1.2 owner unit) The published skinned-normals buffer ("character normals"; layout CharacterNormalsLayout.h and spec-batch53v.md
 		// "Scene: skinned normals buffer"): one owner, this struct, and one file, BackendNormals.cpp. Made in a frame only when
-		// FrameInput::characterNormals asks (RayTracing::CharacterNormalsWanted). Readers bind the records and the table as two ranges of their
+		// FrameInput::characterNormals asks. Readers bind the records and the table as two ranges of their
 		// descriptor table (kDynPointCharSurf / kDynPointCharTable) and read them through Shaders/CharacterNormals.hlsli. Its counters stay in
 		// SkinStats (surface*: the menu and the F7 trace read them there); the per-context table upload buffers stay in CommandContext.
 		struct SurfaceJob
@@ -3506,7 +3489,7 @@ namespace RayTracingRT
 		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointDepthPrev = 30, kDynPointRemainder = 31,
 		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynDbgTable = 36, kDynDbgPixel = 37, kDynDbgProbe = 38, kDynPointHair = 39, kDynFogWater = 40, kDynFogCount = 42, kDynPointBand = 47, kDynWorldSurf = 48, kDynWorldSurfIndex = 49, kDynSunRefNormal = 50, kDynPointRefNormal = 51, kDynTraceShadeNormal = 52,
 		                               kDynSunSurfId = 53, kDynPointSurfId = 54,  // (F2-D) the surface identity's UAV in the sun table (u5) and the point table (u11)
-		                               kDynamicDescriptors = 55;  // (U3-1 / U3-3) + the trace tables' own view of the shading normal (sun t10, point t17): RTAO's normal prep texture only while ShadeNormalsRead (the switch-off arm of Character Table, contract E2), else null (StageTraceShadeNormal); RTAO keeps kDynAONormal. (U3-3) + the reference normal's UAV in the sun table (u4) and in the point table (u10): the writing pass's, null for the other. (fix54m F4) + the world surface records (raw SRV) and this frame's per-instance index (raw SRV): ranges of the sun table (t8 / t9) and the point table (t15 / t16). (merge refactor-d2) R6 band at slot 47 = point table offset 45 (after R8 fog slots 40-46; R6 had 40 on its own branch). (R6) + the band weights UAV (point table offset 45, u9: New Rules: Light Selection). (R8) + the fog tables' water ranges (table offsets 19 / 20: surface SRV t6, own lights UAV u3), slots 40 / 41 for set 0 and 44 / 45 for set 1, and (R8 telemetry) the counter UAV u4 (table offset 21: slots 42 / 46; 43 unused). (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
+		                               kDynamicDescriptors = 55;  // (U3-1 / U3-3) + a reserved view of the trace tables (sun t10, point t17): always null, no shader reads it. (U3-3) + the reference normal's UAV in the sun table (u4) and in the point table (u10): the writing pass's, null for the other. (fix54m F4) + the world surface records (raw SRV) and this frame's per-instance index (raw SRV): ranges of the sun table (t8 / t9) and the point table (t15 / t16). (merge refactor-d2) R6 band at slot 47 = point table offset 45 (after R8 fog slots 40-46; R6 had 40 on its own branch). (R6) + the band weights UAV (point table offset 45, u9: New Rules: Light Selection). (R8) + the fog tables' water ranges (table offsets 19 / 20: surface SRV t6, own lights UAV u3), slots 40 / 41 for set 0 and 44 / 45 for set 1, and (R8 telemetry) the counter UAV u4 (table offset 21: slots 42 / 46; 43 unused). (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
 		static constexpr std::uint32_t kDynamicBase = kPointDescriptorBase + kPointDescriptors;  // after the (unused) 46b point slots
 		ComPtr<ID3D12DescriptorHeap> stagingHeap_;
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE StagingCpu(std::uint32_t a_slot) const;
@@ -3534,13 +3517,7 @@ namespace RayTracingRT
 		void WriteAOBentDescriptor();
 		std::uint32_t aoNormalWidth_ = 0, aoNormalHeight_ = 0;
 		void WriteAONormalDescriptor();
-		/// (54n D1) This frame's sun or point trace reads the shading normal (RTAO's normal prep texture: the sun pattern word's bit 11 or the point
-		/// family header's kFamSoftTerm) and the texture exists. The plugin sets those bits only under the new rules with Soft Terminator on Characters on.
-		/// (54p item 5) Also Skin Facing From the Normal Map: sun bit 12, point kFamSkinMap.
-		/// (U3-1 / U3-3) Only in the switch-off arm of New Rules: Character Table (contract E2): a pass whose rules word has Ray Start and Character Table
-		/// (the segment's arm) reads no shading normal, whatever its bits say (there bit 11 / kFamSoftTerm asks for the reference normal instead).
-		[[nodiscard]] bool ShadeNormalsRead(const FrameInput& a_input) const;
-		/// (U3-3) This frame's reference normal: which trace pass writes it (RefNormalWriter), from its constants: the segment's arm with Soft Terminator.
+		/// (U3-3) This frame's reference normal: which trace pass writes it (RefNormalWriter), from its constants: Soft Terminator on Characters.
 		enum class RefNormalWriter : std::uint8_t { kNone, kSun, kPoint };
 		[[nodiscard]] RefNormalWriter RefNormalWriterOf(const FrameInput& a_input, bool a_sunDispatch, bool a_pointInTraceList) const;
 		/// (contract S) The reference normal's texture follows the frame's request: made when a_wanted names a writer, released when the writer pass runs
@@ -3550,13 +3527,10 @@ namespace RayTracingRT
 		bool refNormalFailed_ = false;                              // its creation failed at this size: not tried again until the next one
 		/// (U3-3) The two views of the reference normal (Backend kDynSunRefNormal / kDynPointRefNormal): the writer's UAV, null for the other pass.
 		void StageRefNormal(RefNormalWriter a_writer);
-		/// (F2-D) This frame's surface identity writer: the reference normal's rule without its switch (the sun in the segment's arm, else the point
-		/// trace there); its two views (kDynSunSurfId / kDynPointSurfId): the writer's UAV, null for the other pass.
+		/// (F2-D) This frame's surface identity writer: the reference normal's rule without its switch (the sun trace, else the point
+		/// trace); its two views (kDynSunSurfId / kDynPointSurfId): the writer's UAV, null for the other pass.
 		[[nodiscard]] RefNormalWriter SurfIdWriterOf(const FrameInput& a_input, bool a_sunDispatch, bool a_pointInTraceList) const;
 		void StageSurfId(RefNormalWriter a_writer);
-		/// (U3-1 / U3-3) The sun / point tables' shading-normal view (kDynTraceShadeNormal, t10 / t17): RTAO's normal prep texture when a_read (ShadeNormalsRead:
-		/// the switch-off arm of Character Table), else null -- in the segment's arm no trace can read the normal map or last frame's shading normal.
-		void StageTraceShadeNormal(bool a_read);
 		std::uint32_t aoWidth_ = 0, aoHeight_ = 0;
 		ComPtr<ID3D12Resource> aoCounter_;          // default heap, UAV: rays traced (monotonic, wraps)
 		ComPtr<ID3D12Resource> aoCounterReadback_;  // per context kAOReadWords uint32 copies of it
@@ -3567,7 +3541,7 @@ namespace RayTracingRT
 		std::uint64_t aoCounterLastFrame_ = 0;
 		bool aoCounterValid_ = false;
 		std::uint64_t aoFrame_ = 0;
-		// (U1-3) The sun trace's counter (TraceShadowsCS u3, a root UAV: RO_SURFACE_HIT variants count their pixels without an answer, filled,
+		// (U1-3) The sun trace's counter (TraceShadowsCS u3, a root UAV: every variant counts its pixels without an answer, filled,
 		// fallen back), monotonic, read back per context as the RTAO counter.
 		ComPtr<ID3D12Resource> sunCounter_, sunCounterReadback_;
 		const std::uint32_t* sunCounterMapped_ = nullptr;

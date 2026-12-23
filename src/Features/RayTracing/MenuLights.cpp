@@ -456,7 +456,7 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  ray that meets the same stretch of skin again within about a unit is now let through. Real folds (under the breasts,");
 			ImGui::Text("  the jaw over the neck, an arm against the body) still shadow: there the skin met faces back toward the pixel.");
 			ImGui::Text("  Also used by the sun. In Characters: Shadow Blockers the let-through hits show as light-green stripes.");
-			ImGui::Text("Off: 53af. Not used while New Rules: Ray Start (R1) is on.");
+			ImGui::Text("Off: 53af. Not used: the shadow rays start on the skin itself.");
 		}
 		ImGui::Checkbox("Own Body: Shading Offset", &settings.VisShadingOffset);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -570,8 +570,6 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("Higher: more likely to leak light in creases (neck, under the breasts, ankles) and to thin the shadows of single hair strands.");
 			ImGui::Text("Works at once. Clothes, hair, lace, the world, ambient occlusion and reflections are not affected.");
 		}
-		if (settings.SkinReliefTolerance > 0.0f && SkinReliefCode() == 0u)
-			ImGui::TextDisabled("  (no effect: New Rules: Ray Start (R1) or Character Table is not in effect)");
 		ImGui::BeginDisabled(!settings.PointLights);
 		ImGui::Checkbox("Hair and See-through Surfaces: Own RT Shadow Only", &settings.PointOwnRtOnly);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

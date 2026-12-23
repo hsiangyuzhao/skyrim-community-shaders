@@ -93,8 +93,8 @@ std::string RayTracing::DescribeForProfile() const
 		settings.PointV2TileClass ? (pointTileClassFailed ? "failed" : "on") : "off", settings.PointV2Entry ? "on" : "off");  // (S3.2) one chain (53aa Fast Path)
 	text += std::format(", v2 history fix performance mode {}", settings.PointV2FixPerf ? "on" : "off");  // (53ak)
 	text += std::format(", v2 anti-lag {}", settings.PointV2AntiLag ? "on" : "off");  // (53an)
-	text += std::format(", (R9) {}: 53bc front end not in this build, telemetry pv2_* {}", R9Running() ? "running" : "not running (old rules or not Penumbra v2)",
-		pointV2TelFailed ? "failed" : "on under New Rules");  // (R9 revision 1 fallback)
+	text += std::format(", (R9) {}: 53bc front end not in this build, telemetry pv2_* {}", R9Running() ? "running" : "not running (not Penumbra v2)",
+		pointV2TelFailed ? "failed" : "on");  // (R9 revision 1 fallback)
 	text += std::format(", v2 smaller sparkle check {}", settings.PointV2RingFix ? (pointV2RingFixFailed ? "failed" : "on") : "off");  // (53aw)
 	text += std::format(", window beams no soft hand-off {}", settings.PointBeamNoSoftCut ? "on" : "off");  // (50k)
 	text += std::format(", steady light selection {}, memoryless per-pixel choice {}, remainder ray {}", settings.PointSteadySelection ? "on" : "off",
@@ -160,8 +160,8 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", sway in RT shadows {}{}", settings.FoliageSway ? "on" : "off",
 		settings.FoliageSway && !scene.SwayActive() ? " (not in effect: Foliage is shadow map or the wind shader is unavailable)" : "");
 	text += std::format(", point shadows on water {}", pointWaterOn ? "on" : "off (resources failed)");
-	// (S1.4a fix SF3) Diagnostics > Merged Skin Dispatch (A/B, not saved): which skinning path the trace was taken with.
-	text += std::format(", merged skin dispatch {}", mergedSkinDispatch ? backend.MergedSkinStatus() : std::string("off (switch): one dispatch per shape"));
+	// (S1.4a fix SF3) Merged skinning: which skinning path the trace was taken with.
+	text += std::format(", merged skin dispatch {}", backend.MergedSkinStatus());
 	// (54j) Diagnostics > Character Bones: As the Game Reads Them (A/B, not saved).
 	text += std::format(", character bones {}", CharacterBonesStatus());
 	// (S2.1) The light registry's cost and list sizes when the trace started.

@@ -448,10 +448,6 @@ public:
 		// and 2-pixel neighbours and a wrapped facing term (N.L > -0.4), so faceted skin / hair pixels whose depth normal turns just away
 		// still trace the lights their shading normal is lit by. The 47w coverage count takes the same contribution.
 		static constexpr bool PointCurvedRanking = true;  // (48o) fixed (no switch, key ignored)
-		// PointCloseContact "Close-Contact Shadows on Characters": the point lights' character ray starts 2 units out instead of 6 (6 kept
-		// where the light grazes or faces away from the depth normal: the terminator). The sun's character ray is unchanged.
-		// (49h) Re-exposed (Point Light Shadows > Point Lights > Advanced), default on (= 48o-49g). Off: the 6-unit start, as the sun.
-		static constexpr bool PointCloseContact = true;  // (50b) retired, fixed on (key ignored)
 		// (49i) Outside the settings macro (keys PointSmoothHardEdges / PointSteadyEdges), Point Light Shadows > Point Lights > Advanced, each
 		// default on, off = 49h. PointDenoiseCS (PL_FIX variant, Stable Penumbra's slots, not on a moving receiver), on pixels whose 3x3
 		// disagrees or whose history is partial:
@@ -460,13 +456,6 @@ public:
 		// PointSteadyEdges "Steady Edges": the history clamp on edge pixels = the 5x5 Gaussian mean +- max(2 sigma, 0.25), static weight 0.1.
 		// (50b) Both retired, fixed on (keys ignored); they act in the old Penumbra denoiser only (Penumbra v2 has its own rules).
 		// (49m) Outside the settings macro, Point Light Shadows > Point Lights > Advanced (TracePointLightsCS; each "old" choice = 49j exactly):
-		// PointDarkSideTest "Dark Side Test": 0 Off (no test, as before 48k), 1 Original (48k: blocked without a ray where the 1- / 2-pixel
-		// depth normal faces away, N.L <= 0), 2 Tolerant (default: the mean of the 1- to 8-pixel fits, blocked only below N.L = -margin, the
-		// margin growing with the fits' spread; kFlagDarkTolerant).
-		static constexpr int PointDarkSideTest = 2;  // (50b) retired, fixed Tolerant (key ignored)
-		// PointGrazingOffset "Grazing-Angle Offset": the scene ray starts up to 2x farther out where the light grazes the surface, and the
-		// close-contact character ray's TMin is 2 / N.L (within 2 .. 6) instead of the 47x ramp (kFlagGrazeOffset).
-		static constexpr bool PointGrazingOffset = true;  // (50b) retired, fixed on (key ignored)
 		// PointEdgeRays "Smooth Shadow Edges (extra rays)": slots 0 - 3 whose ray disagrees with a neighbour's trace 3 more rays from sub-pixel
 		// positions and store the lit fraction (kFlagEdgeRays; the denoiser reads the fractional encoding).
 		// (50b) Retired and deleted (the trace's edge-ray loop is gone); the key is ignored.
@@ -922,16 +911,11 @@ public:
 		// (Utils/Dred.h). Read straight from SettingsUser.json before the first D3D12 device is made: takes effect at the next start.
 		// Default off (user 2026-12-08): off = no DRED call and no object names at all.
 		bool CrashDiagnostics = false;
-		// (R1 / R2, specs\spec-r1-r2.md) The new rules' families (RayTracing::NewRuleBits). Diagnostics:
-		//   NewRuleRayStart "New Rules: Ray Start (R1)", NewRuleCharacterTable "New Rules: Character Table (R2)" (needs R1).
-		bool NewRuleRayStart = true;
-		bool NewRuleCharacterTable = true;
 		// (R3 / R4, specs\spec-r3-r5.md) "New Rules: Hair (R3)" / "New Rules: Clothing (R4)": the alpha material rule for hair / the other character
-		//   cut-outs (RayTracing::AlphaRuleBits; need R1 and R2). Default off until their gates pass.
+		//   cut-outs (RayTracing::AlphaRuleBits). Default off until their gates pass.
 		bool NewRuleHair = false;
 		bool NewRuleClothing = false;
-		// (R6 / R7 / R8, specs\spec-r6-r8.md 0.1) The rule stage D2 families, each only while NewRuleBits() != 0 (New
-		//   Rules: Ray Start on). Diagnostics > New Rules: NewRuleLightSelection "New Rules: Light Selection (R6)", NewRuleFoliage "New Rules:
+		// (R6 / R7 / R8, specs\spec-r6-r8.md 0.1) The rule stage D2 families. Diagnostics > New Rules: NewRuleLightSelection "New Rules: Light Selection (R6)", NewRuleFoliage "New Rules:
 		//   Foliage (R7)" (default off, D9-49: until the 1024 copies pass the picture gate), NewRuleFur "New Rules: Fur Shells (R7)", NewRuleCharactersBeyond "New Rules: Characters Beyond the Limit (R7)", NewRuleFogThisFrame "New Rules: Fog This
 		//   Frame (R8)", NewRuleWaterThisFrame "New Rules: Water This Frame (R8)". Diagnostics > Speculative (off): SpeculativeLeafCoverage "Speculative:
 		//   Keep Leaf Coverage at Distance" (3.1, Castano), SpeculativeSplitRemainder "Speculative: Split Bright and Dim Remainder" (2.5).
@@ -947,46 +931,20 @@ public:
 		// (R6, D9-55) NewRuleExtraRanksNoCrowd "New Rules: Extra Ranks Without Crowding Test (R6)" (Diagnostics > New Rules, A/B): the extra
 		//   ranks past K are traced without the crowding test (kFamExtraNoCrowd). Off (default): they keep it (cheaper; uncapped measured +8 - 34 % point pass).
 		bool NewRuleExtraRanksNoCrowd = false;
-		// (fix54m, reviews\fix54m-a-report.md) The R1 world-receiver and AO fixes, each a new / old A/B (Diagnostics > New Rules, alphabetical after
-		//   "Ray Start (R1)"). They act only while the new ray start runs (NewRayStart). Off = the 54l rules exactly.
-		//   NewRuleAOOwnSheer "New Rules: Ray Start: AO Through Own Sheer Clothing": the AO ray of a skin pixel passes the character's own non-hair
-		//     cut-out garment with transmittance 1 - coverage x Own Clothing Cut-outs: Shadow Strength (the 53al rule of the sun and the points)
-		//     instead of the binary alpha test (TraceAOCS kFlagOwnSheer).
-		//   NewRuleOwnSheet "New Rules: Ray Start: Own Reversed Sheet": a restarted world ray passes its own cut-out shape's flipped twin sheet
-		//     within the shape's measured gap (RayOrigin.hlsli RO_SHEET_SKIP).
-		//   NewRuleTrustTriangle "New Rules: Ray Start: Trust the Traced Triangle": the found own triangle's facing alone decides the dark side.
-		bool NewRuleAOOwnSheer = true;
-		bool NewRuleOwnSheet = true;
-		bool NewRuleTrustTriangle = true;
-		//   (F4) NewRuleSmoothWorld "New Rules: Ray Start: Smooth Start on World Surfaces": an opaque world triangle facing away from the light starts
+		// (fix54m F4) NewRuleSmoothWorld "Smooth Start on World Surfaces" (Ray Tracing page, Objects in Ray Tracing): an opaque world triangle facing away from the light starts
 		//     its ray on the smooth surface its vertex normals describe (Hanika 2021; RayOrigin.hlsli RoSmoothStart), the own triangle left out; it
 		//     keeps its shadow when that surface faces away too. Sun and lamps.
 		bool NewRuleSmoothWorld = false;  // (fix54m F4) off: ref-v2 grading better against the Hanika reference, worse against the geometric one
 		// (contract T) SkinReliefTolerance "Skin: Shallow Relief Tolerance" (Point Light Shadows page): opaque skin's direct light rays (the sun, the
 		//   lamps, the hair pass's skin) start this many units farther out along the reference normal (SurfaceHit.hlsli ReceiverLightStart). 0 = off.
-		//   Default 0.10: the engine's shadow map tolerates about 0.05 - 0.1 units on a face (measured). Needs Ray Start (R1) and Character Table.
+		//   Default 0.10: the engine's shadow map tolerates about 0.05 - 0.1 units on a face (measured).
 		static constexpr float kSkinReliefMax = 0.20f;
 		float SkinReliefTolerance = 0.10f;
 		// (contract S: a DEBUG item, default off; its own key -- the former NewRuleSoftTerminator is neither read nor written) DebugSoftTerminator
 		//   "Soft Terminator on Characters (Chiang 2019)" (Diagnostics > Debug Options): the bump-terminator shadowing term of Chiang, Li & Burley 2019
-		//   on opaque characters. Character Table on: Lighting's term (RayTracing/ShadingTerminator.hlsli) with the traces' reference normal; off
-		//   (contract E2): the former trace-side term, sun not on the SIGMA route. Off: no trace writes, clears or binds a reference normal, the
+		//   on opaque characters: Lighting's term (RayTracing/ShadingTerminator.hlsli) with the traces' reference normal. Off: no trace writes, clears or binds a reference normal, the
 		//   texture does not exist, Lighting's term is 1.
 		bool DebugSoftTerminator = false;
-		// (A2, reviews\a2-definitions-report.md) NewRuleOneStart "New Rules: Ray Start: One Start in Every Pass": the passes that still kept their own
-		//   character start under the new rules take RayOrigin.hlsli's table (the receiver kinds, their starts and character TMin): reflections of
-		//   land pixels on a character (the flat receiver probe, own triangle by id; was the old bias, spec-r1-r2 A5) and the point water rays
-		//   (character TMin 0; was 6 u) and the hair pass (its new-rules twin TraceHairRulesCS: card start, TMin 0; was the point itself + 0.02 u). Off: 54o.
-		//   Needs Ray Start (R1).
-		bool NewRuleOneStart = true;
-		// (A2, R3 / R4 start) NewRuleSunTransmit "New Rules: Sun: Hair and Sheer Cloth Without Coin Flip": the sun's character query takes hair (Hair Shadow
-		//   Density), own hair (Partial Transmission) and own clothing (Average Coverage) by their expected value (TraceShadowsCS kFlagSunTransmit), as the
-		//   lamps and the hair pass do with Clothing and Hair Shadows: Stochastic (Old) off; not on the SIGMA route. Off: the per-ray coin flip (54o).
-		bool NewRuleSunTransmit = true;
-		// (A2, contract item 3) NewRuleSkinMarkNoSss "New Rules: Skin Marks Without Subsurface Scattering": Lighting writes the skin mark (Masks.y = 1) for
-		//   SKIN draws while Ray Tracing asks for the actor mark, also when SSS is not loaded (LightLimitFix StrictFlags bit 22). Off: those draws write the
-		//   actor mark 0.5 as before, so RT takes skin for clothing without SSS. Needs the Lighting recompile of the A1 batch.
-		bool NewRuleSkinMarkNoSss = false;
 		// (54p item 5, specs\contracts\face-normalmap-facing.zh.md) NewRuleSkinNormalMap "New Rules: Ray Start: Skin Facing From the Normal Map":
 		//   on character skin with a normal map (this frame's skin mark, an opaque traced receiver with a surface record, a shading normal within 87
 		//   degrees of its smooth normal) the normal map decides the facing (no ray only where both normals face away; Chiang's term not applied) and
@@ -1211,8 +1169,6 @@ public:
 	bool selfTestPendingLoad = false;  // (54e review F5) Ray Tracing came up outside a loading screen: the automatic run waits for the next one
 	std::string selfTestTime;
 	void RunSelfTestIfDue();
-	// (S1.4a C4) Diagnostics > Merged Skin Dispatch (A/B, not saved): on = one skinning dispatch per frame, off = one per shape.
-	bool mergedSkinDispatch = true;
 	// (54j) Diagnostics > Character Bones: As the Game Reads Them (A/B, not saved): the characters' stored bone indices name the skin's bones
 	// directly (CharacterCore::SkinConfig::skinWideBones); off = through the partition's bone list first, as before 54j.
 	bool charSkinWideBones = true;
@@ -1532,9 +1488,6 @@ public:
 	[[nodiscard]] bool OwnRtNearby() const { return settings.PointOwnRtOnly && settings.PointOwnRtNearby && RtWanted(); }
 	// (53aj) Hair: Own Shadow Rays: Light Limit Fix strict-flag bits (kStrictFlagHairOwn | tag << 24) while this frame's hair layer is bound, else 0.
 	[[nodiscard]] std::uint32_t HairOwnStrictBits() const;
-	/// (A2) "New Rules: Skin Marks Without Subsurface Scattering": LightLimitFix StrictFlags bit 22 (Lighting.hlsl writes the skin mark for SKIN draws
-	/// without SSS); 0 when the switch is off or Ray Tracing asks for no actor mark.
-	[[nodiscard]] std::uint32_t SkinMarkStrictBits() const { return loaded && settings.NewRuleSkinMarkNoSss && ActorMasksMark() ? (1u << 22) : 0u; }
 	/// (S4 review S3) Lighting is compiled with the visibility contract (VisibilityContract.hlsli): Ray Tracing and Light Limit Fix are loaded.
 	[[nodiscard]] bool ContractInBuild() const;
 	/// (S4 review S4) ContractForwardCS or the records failed: the screen reader answers alone for the session (ContractStrictBits returns 0).
@@ -1542,14 +1495,7 @@ public:
 	/// (S4) Light Limit Fix strict-flag bits 5 - 16 of the contract (0 when it is not in the build). Runs the D1 record translation (ContractForwardCS) and
 	/// binds records A / B (t54 / t58) when this frame's hair layer or point ids changed since the last translation.
 	[[nodiscard]] std::uint32_t ContractStrictBits();
-	/// (R1 / R2) The new rules in effect: bit 0 the ray start, bit 1 the character table.
-	[[nodiscard]] std::uint32_t NewRuleBits() const
-	{
-		if (!settings.NewRuleRayStart)
-			return 0u;
-		return settings.NewRuleCharacterTable ? 3u : 1u;
-	}
-	/// (R6 / R7 / R8, specs\spec-r6-r8.md 0.1) The rule stage D2 families. Each runs alone, only under the new rules (NewRuleBits() != 0).
+	/// (R6 / R7 / R8, specs\spec-r6-r8.md 0.1) The rule stage D2 families. Each runs alone.
 	enum class Family : std::uint32_t
 	{
 		kLightSelection,  // R6 "New Rules: Light Selection (R6)"
@@ -1571,14 +1517,9 @@ public:
 	void DrawExtraRanksItem();  // (R6, D9-55) "New Rules: Extra Ranks Without Crowding Test (R6)"
 	void DrawLightSelectionFixItems();  // (R6 fix 54m) "New Rules: Light Selection: ..." (after "Light Selection (R6)", alphabetical)
 	void DrawSpeculativeStatus(bool a_on, Family a_family, const char* a_familyName) const;
-	[[nodiscard]] bool NewRayStart() const { return (NewRuleBits() & 1u) != 0u; }
-	[[nodiscard]] bool NewCharacterTable() const { return (NewRuleBits() & 2u) != 0u; }
-	/// (R3 / R4) The alpha material rule's families in effect (Backend FrameInput::alphaRules: bit 0 hair, bit 1 clothing): only on top of R1 and R2
-	/// (their records are decided in R2's character query).
+	/// (R3 / R4) The alpha material rule's families in effect (Backend FrameInput::alphaRules: bit 0 hair, bit 1 clothing).
 	[[nodiscard]] std::uint32_t AlphaRuleBits() const
 	{
-		if (NewRuleBits() != 3u)
-			return 0u;
 		return (settings.NewRuleHair ? RayTracingRT::kAlphaRuleHair : 0u) | (settings.NewRuleClothing ? RayTracingRT::kAlphaRuleClothing : 0u);
 	}
 	/// (R7) What the Backend's records carry (FrameInput::alphaRules): AlphaRuleBits, plus R7's world cut-out rule while "New Rules: Foliage" runs
@@ -1587,14 +1528,13 @@ public:
 	{
 		return AlphaRuleBits() | (FamilyRuns(Family::kFoliage) ? RayTracingRT::kAlphaRuleWorld : 0u) | (FamilyRuns(Family::kFur) ? RayTracingRT::kAlphaRuleFur : 0u);
 	}
-	/// The traces' rules word (Params.y >> 10): Settings::RulesWord + RayOrigin.hlsli kRulesRayStart / kRulesCharTable / kRulesCarried.
+	/// The traces' rules word (Params.y >> 10): Settings::RulesWord (bits 0 - 6; bits 7 - 13 stay unused, older recordings carry them).
 	[[nodiscard]] std::uint32_t TraceRulesWord() const
 	{
-		const std::uint32_t bits = NewRuleBits();
-		return settings.RulesWord() | (bits << 10) | ((bits & 2u) << 11) | (ActorMarks() ? 1u << 13 : 0u);
+		return settings.RulesWord();
 	}
-	/// (R1 / R2) This frame's DepthMask carries the skin and actor marks for the new rules (PrepareDepthMask makes them in every path). False: its low
-	/// bits are depth bits, and no kernel may read them as marks.
+	/// (R1 / R2) This frame's DepthMask carries the skin and actor marks in its low bits (PrepareDepthMask makes them in every path). False: its low
+	/// bits are depth bits.
 	[[nodiscard]] bool ActorMarks() const;
 	/// (U1-3) The D3D11 consumers' no-answer counters (package/Shaders/Common/NoAnswerFill.hlsli kNaWord*: the fills and fall-backs decided in
 	/// PV2, the remainder, RTAO's composite and SSRT's band resolve): one raw buffer, cleared on its first use in a frame (last frame's words are
@@ -1616,8 +1556,8 @@ public:
 	// (53w) Lighting writes the actor mark into the G-buffer masks (Hooks.cpp sets State::ExtraShaderDescriptors::ActorMasksMark).
 	[[nodiscard]] bool ActorMasksMark() const
 	{
-		if (loaded && NewRayStart() && RtWanted())
-			return true;  // (R1 / R2) ActorMarks: a character pixel the receiver probe misses, the view model in first person
+		if (loaded && RtWanted())
+			return true;  // (R1 / R2) ActorMarks
 		return loaded && settings.PointBodyClothMark && settings.PointBodyCloth && (settings.PointBodyBeam || settings.PointBodyLamp) && settings.PointLights && RtWanted();
 	}
 	/// (47z) Keep Buildings in the Game's Sun Shadow Map: Deferred::CopyShadowData (the engine's sun shadow-mask draw), with the engine's
@@ -2072,7 +2012,7 @@ private:
 	void ReadPointCleanStats();
 	void ReleasePointCleanCounter();
 	// (R9 telemetry, specs\spec-r9.md 4.3, G7) PointDenoiseV2StabCS PL_TEL's 16 words (moving / static history-length bins, gap and clip sums):
-	// cleared before the Stab pass, copied after it, read back a few frames late (as the moving-pixel counter). Run under New Rules only,
+	// cleared before the Stab pass, copied after it, read back a few frames late (as the moving-pixel counter). Run
 	// whatever the overlay shows. pv2TelFailed: the buffer could not be created (counts -1); pointV2TelFailed: the PL_TEL variants failed.
 	winrt::com_ptr<ID3D11Buffer> pv2Tel;
 	winrt::com_ptr<ID3D11UnorderedAccessView> pv2TelUAV;
@@ -2098,7 +2038,7 @@ private:
 	std::uint32_t naCounterValuesFrame = 0;
 	void ReadNaCounter();
 	void ReleaseNaCounter();
-	/// (R9) R9's telemetry runs: New Rules (master) and Penumbra v2 denoising the point lights this frame.
+	/// (R9) R9's telemetry runs: Penumbra v2 denoising the point lights this frame.
 	[[nodiscard]] bool R9Running() const;
 	void FillPv2Telemetry(Util::FrameTrace::RayTracingDetail& a_detail) const;
 	// (50f) Per-frame point-light outcome (F7 rt_pl_drop_reason; kPLDrop*), the log line for short drop-outs, early-out counts.
@@ -2240,10 +2180,6 @@ private:
 	std::string vcStatus = "off";
 	bool pointThisFrame = false;     // the point-light trace was submitted with this frame's trace
 	bool pointWaterOn = true;         // (47o) Point Light Shadows on Water (permanent): false only after its resources failed this session
-	// (A2) The frame each pass last ran with One Start in Every Pass (for its status line: "running" only for a pass that ran with it).
-	std::uint32_t oneStartReflectFrame = UINT32_MAX;
-	std::uint32_t oneStartHairFrame = UINT32_MAX;
-	std::uint32_t oneStartWaterFrame = UINT32_MAX;
 	bool pointRequested = false;
 	std::string pointOffReason;       // why they were switched off automatically
 	std::uint32_t pointK = 0;         // K of this frame's trace (0 = none)
@@ -2677,33 +2613,17 @@ private:
 		double camera[3]{};
 	} aoNormalPrev;
 	bool aoNormalsThisFrame = false;
-	// (54n D1) Soft Terminator on Characters. softNormalsThisFrame: this frame's normal prep wrote the shading normals the sun /
-	// point traces read (else the texture was cleared to "none"); softNormalsFrames / softNormalsMissed: frames with / without them since the switch went on.
-	bool softNormalsThisFrame = false;
-	bool softWantedThisFrame = false;
-	std::uint64_t softNormalsFrames = 0, softNormalsMissed = 0;
-	// (54p item 5) Skin Facing From the Normal Map: the last frame whose sun or point trace was sent the rule's bit (UINT32_MAX: never), for its status line.
-	std::uint32_t skinMapSentFrame = UINT32_MAX;
-	/// Null: the Skin Facing rule may run this frame (switch on, Ray Start (R1) in effect, the shading normal prep usable). Else why not.
-	[[nodiscard]] const char* SkinMapWhyNot() const;
-	/// The rule's bit goes to the traces this frame (SkinMapWhyNot() is null); records the frame for the status line.
-	[[nodiscard]] bool SkinMapSend();
-	/// (V1 F2) Null: "Skin Facing: Fade Near Own Bumps" goes with the Skin Facing rule this frame (its switch on, SkinMapWhyNot() null). Else why not.
-	/// The sun takes it off the SIGMA route only (its input is lit / shadowed): RayTracing.cpp kPatternSkinFade.
-	[[nodiscard]] const char* SkinFadeWhyNot() const;
-	/// (contract T) Skin: Shallow Relief Tolerance as every trace of this frame gets it: thousandths of a unit (0 - 200, 8 bits); 0 = off, or Ray
-	/// Start (R1) / Character Table not in effect (the segment's arm only).
+	/// (contract T) Skin: Shallow Relief Tolerance as every trace of this frame gets it: thousandths of a unit (0 - 200, 8 bits); 0 = off.
 	[[nodiscard]] std::uint32_t SkinReliefCode() const
 	{
-		return NewRayStart() && NewCharacterTable() ? static_cast<std::uint32_t>(std::lround(std::clamp(settings.SkinReliefTolerance, 0.0f, Settings::kSkinReliefMax) * 1000.0f)) : 0u;
+		return static_cast<std::uint32_t>(std::lround(std::clamp(settings.SkinReliefTolerance, 0.0f, Settings::kSkinReliefMax) * 1000.0f));
 	}
-	/// Null: the soft terminator (a debug item, DebugSoftTerminator) runs this frame. Else why not, for its status line. (U3-3) With New Rules: Character Table on it is Lighting's terminator
-	/// term (RayTracing/ShadingTerminator.hlsli, with the traces' reference normal: SoftTerminatorInLighting); off, the former trace-side term (contract
-	/// E2: sun and lamps, the sun not on the SIGMA route).
+	/// Null: the soft terminator (a debug item, DebugSoftTerminator) runs this frame. Else why not, for its status line. (U3-3) It is Lighting's terminator
+	/// term (RayTracing/ShadingTerminator.hlsli, with the traces' reference normal: SoftTerminatorInLighting).
 	[[nodiscard]] const char* SoftTerminatorWhyNot() const;
 	/// (U3-3) The switch runs Lighting's terminator term this frame (the traces write the reference normal; Lighting reads it at t67).
-	[[nodiscard]] bool SoftTerminatorInLighting() const { return SoftTerminatorWhyNot() == nullptr && NewCharacterTable(); }
-	/// (A2) "New Rules: Sun: Hair and Sheer Cloth Without Coin Flip" (NewRuleSunTransmit): nullptr when the sun trace takes the coverage candidates by
+	[[nodiscard]] bool SoftTerminatorInLighting() const { return SoftTerminatorWhyNot() == nullptr; }
+	/// (A2) Hair and sheer cloth in the sun without a coin flip: nullptr when the sun trace takes the coverage candidates by
 	/// their expected value this frame (TraceShadowsCS kFlagSunTransmit), else why not (for the status line and the trace).
 	[[nodiscard]] const char* SunTransmitWhyNot() const;
 	std::string aoSmoothFault;  // (47n) Smooth Normals failed this session (its texture / shader): off until RTAO is switched on again

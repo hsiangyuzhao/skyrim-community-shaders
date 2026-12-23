@@ -428,13 +428,11 @@ void RayTracing::PrepareWaterInput(RayTracingRT::FrameInput& a_input)
 	auto& c = fogInput.waterConstants;
 	c = {};
 	std::memcpy(c.invViewProj, a_input.constants.invViewProj, sizeof(c.invViewProj));
-	c.grid[3] = (Util::IsInterior() ? RayTracingRT::kFogFlagInterior : 0u) | (NewRayStart() ? RayTracingRT::kFogFlagRayStart : 0u) |
-	            (NewCharacterTable() ? RayTracingRT::kFogFlagCharTable : 0u);
+	c.grid[3] = Util::IsInterior() ? RayTracingRT::kFogFlagInterior : 0u;
 	c.camera[3] = static_cast<float>(frame % 65536u);
 	std::copy_n(point->constants.rect, 4, c.rect);
 	c.lights[0] = static_cast<float>(point->scan);
 	c.lights[1] = 2048.0f;  // RayTracing.cpp kHandOffBand (read only by the fog's trust; not by the water kernel)
-	c.lights[2] = 2.0f;  // the old start offset (units), without R1
 	c.lights[3] = point->constants.bounds[2];
 	c.bounds[0] = point->constants.bounds[0];
 	c.bounds[1] = point->constants.bounds[1];

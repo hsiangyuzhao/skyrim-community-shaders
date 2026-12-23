@@ -154,7 +154,7 @@ namespace RayTracingRT
 		if (FAILED(hr) || FAILED(hr = CreateRootSig(blob.Get(), skinMergedRootSignature_, "skinMergedRootSignature_"))) {
 			skinMergedRootSignature_.Reset();
 			mergedPipelineOff_ = std::format("its root signature failed ({})", Hr(hr));
-			logger::warn("[RayTracing] Characters: Merged Skin Dispatch unavailable: {}; one dispatch per shape", mergedPipelineOff_);
+			logger::warn("[RayTracing] Characters: merged skinning unavailable: {}; one dispatch per shape", mergedPipelineOff_);
 			return false;
 		}
 		D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
@@ -171,7 +171,7 @@ namespace RayTracingRT
 			surfaceMergedPipeline_.Reset();
 			skinMergedRootSignature_.Reset();
 			mergedPipelineOff_ = std::format("the driver rejected its shader ({})", Hr(hr));
-			logger::warn("[RayTracing] Characters: Merged Skin Dispatch unavailable: {}; one dispatch per shape", mergedPipelineOff_);
+			logger::warn("[RayTracing] Characters: merged skinning unavailable: {}; one dispatch per shape", mergedPipelineOff_);
 			return false;
 		}
 		// (54n E) Smooth Coarse Heads (SkinTessCS): the same root signature. Not fatal: without them no shape is tessellated.
@@ -273,10 +273,8 @@ namespace RayTracingRT
 
 	Backend::MergedSkinState Backend::GetMergedSkinState() const
 	{
-		// (S1.4a fix SF3) In this order: the switch, the pipelines, nothing skinned yet (since the device or the last switch change), the last
+		// (S1.4a fix SF3) In this order: the pipelines, nothing skinned yet (since the device), the last
 		// skinning frame's fallback, the last surface pass's fallback.
-		if (!mergedSkin_)
-			return MergedSkinState::Off;
 		if (!mergedPipelineOff_.empty())
 			return MergedSkinState::NotRunning;
 		if (skinningFrames_ == 0)
@@ -304,8 +302,6 @@ namespace RayTracingRT
 	std::string Backend::MergedSkinStatus() const
 	{
 		switch (GetMergedSkinState()) {
-		case MergedSkinState::Off:
-			return "off (switch): one dispatch per shape";
 		case MergedSkinState::NotRunning:
 			return std::format("not running: {} (one dispatch per shape)", MergedSkinReason());
 		case MergedSkinState::Idle:
@@ -1756,13 +1752,13 @@ namespace RayTracingRT
 				skinStats_.verticesLastFrame += shape.vertices;
 				++skinStats_.dispatchesLastFrame;  // (S1.4a C4) shapes skinned (one dispatch each on the per-shape path)
 			};
-			// (S1.4a C4) Merged Skin Dispatch: one table row per shape, its groups after the previous shape's (SkinMergedCS.hlsl), one dispatch
-			// (per 65 535 groups). The same work per vertex as below; the per-shape path stays for the switch and as the fallback.
+			// (S1.4a C4) Merged skinning: one table row per shape, its groups after the previous shape's (SkinMergedCS.hlsl), one dispatch
+			// (per 65 535 groups). The same work per vertex as below; the per-shape path stays as the fallback.
 			bool merged = false;
 			mergedDispatchesLastFrame_ = 0;
 			mergedSkinOff_.clear();  // (fix SF3) the reason describes this skinning frame only
 			++skinningFrames_;
-			if (mergedSkin_ && skinMergedPipeline_) {
+			if (skinMergedPipeline_) {
 				D3D12_GPU_DESCRIPTOR_HANDLE table{};
 				const std::size_t shapes = ops.size() + groupSkins.size();
 				std::uint32_t groups = 0;

@@ -1,6 +1,6 @@
 #pragma once
 // (fix54m F4) The world surface records: the smooth surface of an opaque world BLAS for the new rules' world-receiver smooth start
-// ("New Rules: Ray Start: Smooth Start on World Surfaces"; RayOrigin.hlsli RoSmoothStart). Hanika 2021, "Hacking the Shadow Terminator"
+// ("Smooth Start on World Surfaces"; RayOrigin.hlsli RoSmoothStart). Hanika 2021, "Hacking the Shadow Terminator"
 // (Ray Tracing Gems II ch. 4); Cycles' shadow_ray_smooth_surface_offset: the shading point lifted onto the curved surface the vertex normals
 // describe, the shadow ray started there with the own triangle excluded (Cycles' ray self primitive).
 //
