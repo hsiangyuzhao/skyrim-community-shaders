@@ -518,7 +518,7 @@ namespace RayTracingCharacters
 			a_context.folder->Close(name);
 		return json{ { "actors", actorCount }, { "shapes", shapeCount }, { "skinnedShapes", skinned }, { "skippedShapes", skippedCount }, { "skinFrameReference", skinReference },
 			{ "config", { { "physics", physics_ }, { "hair", hair_ }, { "alpha", alpha_ }, { "firstPersonPlayer", firstPersonPlayer_ }, { "dropTiny", dropTiny_ },
-							{ "skipOverlays", skipOverlays_ }, { "skinWideBones", skinWideBones_ }, { "bodyOnlyDistance", bodyOnlyDistance_ } } } };
+							{ "skipOverlays", true }, { "skinWideBones", skinWideBones_ }, { "bodyOnlyDistance", bodyOnlyDistance_ } } } };
 	}
 }
 

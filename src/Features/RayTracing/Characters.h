@@ -209,14 +209,6 @@ namespace RayTracingCharacters
 		}
 		[[nodiscard]] bool FaceNormals() const { return faceNormals_; }
 		[[nodiscard]] std::uint64_t Frame() const { return frame_; }
-		/// (53ac) "Skin Overlay Layers: Not Traced": an alpha-tested shape coincident with an opaque shape of the same actor (RaceMenu body / hand /
-		/// feet / face overlays: alpha-0 or tattoo layers on the body) is left out of the RT scene (OverlayOf). A change re-captures every character.
-		void SetSkipOverlays(bool a_on)
-		{
-			if (a_on != skipOverlays_)
-				RequestFlush();
-			skipOverlays_ = a_on;
-		}
 		/// (R2) The character table: hands and held items are drawn in their character's carried group (CharacterCore::kCarriedKey). Every frame's
 		/// CollectDraws reads it: no re-capture.
 		void SetSplitCarried(bool a_on) { splitCarried_ = a_on; }
@@ -521,7 +513,6 @@ namespace RayTracingCharacters
 		bool faceNormals_ = true;        // (54o E2b)
 		/// (54m) Sync Faces Every Frame: this frame's changed faces uploaded in place, nearest first within kFaceSyncVertexBudget.
 		void SyncFaces(RayTracingRT::Backend& a_backend);
-		bool skipOverlays_ = true;       // (53ac)
 		bool keepMaterials_ = true;      // (53k)
 		bool skinWideBones_ = true;      // (54j)
 		/// This frame's bone matrices; false when a bone could not be read (the last ones are kept).

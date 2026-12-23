@@ -810,84 +810,20 @@ public:
 		//   in the RT "non-RT casters only" march, occluders in the RT scene cast no screen-space shadow at all (contact range 0); off = 54m.
 		bool SssSkipRtCasters = true;
 		bool PointBodyClothMark = true;
-		// (53ac) The Reference Rules group (audit reviews/audit-rt-visibility-rules-2026-12.md, spec specs/spec-batch53ac.md).
-		// Master VisReferenceRules "Reference Rules (Debug)" (Point Light Shadows page, under the body rules).
-		//   VisNoGate "Own Body: Tested Below the Smooth Surface Too", VisOwnTriSide "Own Body: Receiving Triangle by Its Side", VisWaterTMin0
-		//     "Water: Characters Shadow From the Surface": their bits are sent, no trace reads them.
-		//   VisHairCaster "Own Hair Casts Like Any Caster": its bit is read by no trace; it gates VisHairStochastic.
-		//   VisSunOwnBody "Sun: Own Body From the Smooth Surface" (Sun Shadows page): asks for the sun's skin mark and gates the sun's
-		//     VisHairStochastic and VisClothCoverage; kFlagSunOwnBody itself is only written into the ray probe's record.
-		//   VisSkipOverlays "Skin Overlay Layers: Not Traced" (Objects in Ray Tracing > Characters; Characters::SetSkipOverlays).
-		bool VisReferenceRules = true;
-		bool VisNoGate = true;
-		bool VisOwnTriSide = true;
-		bool VisHairCaster = true;
-		bool VisWaterTMin0 = true;
-		bool VisSunOwnBody = true;
-		bool VisSkipOverlays = true;
-		// (53af) Under VisHairCaster (Point Light Shadows page, indented under "Own Hair Casts Like Any Caster"; specs/spec-batch53af.md):
-		//   VisHairOnCard "Own Hair: Not on the Pixel's Own Card", VisHairOnly "Own Hair: Hair Parts Only": their bits are sent, no trace reads them.
-		//   VisHairStochastic "Own Hair: Partial Transmission" (kPointBody2HairStoch / kFlagSunHairStoch; the sun, the points and the hair pass).
 		// PointBodyMarkCheck "Skin Mark: Checked Against Last Frame" (D, under the body rules; PrepareCS BodyParams.x 2): the skin mark's taps
 		//   take last frame's mark through the camera reprojection where last frame showed the same depth there, else both candidates with the
 		//   same-surface test (no constant-velocity guess accepted unchecked).
-		bool VisHairOnCard = true;
-		bool VisHairOnly = true;
-		bool VisHairStochastic = true;
 		bool PointBodyMarkCheck = true;
-		// (53ai) Character self-shadow terminator switches (Point Light Shadows page, under "Own Body: Receiving Triangle by Its Side";
-		// specs/spec-batch53ai.md):
-		//   VisNearRelease "Own Body: Facet-Scale Hits Ignored": saved and shown in the menu only.
-		//   VisShadingOffset "Own Body: Shading Offset": its bits (kPointBody2ShadeOffset / kFlagSunShadeOffset) are sent, no trace reads them.
-		bool VisNearRelease = true;
-		bool VisShadingOffset = false;
-		// (53al) Partial occlusion by thin see-through layers (Point Light Shadows page, under the Reference Rules; shared by the sun and the
-		// points; specs/spec-batch53al.md):
-		//   VisHairDensityOn "Hair Shadow Density" + VisHairDensity (0 - 1, default 1 = Unreal's groom default): every hair layer a ray
-		//     crosses (own and other actors') lets 1 - density x coverage of the light through (Visibility.hlsli VisDensityBlocks;
-		//     kPointParamHairDensity / kFlagSunHairDensity / kHairFlagDensity). "Own Hair: Partial Transmission" applies only while this is off.
-		//   VisClothCoverage "Own Clothing Cut-outs: Average Coverage": the receiver's own non-hair cut-outs (fishnet, lace) block with the
-		//     coverage prefiltered over the ray footprint, no 256-texel floor (VisClothBlocks; kPointParamClothCov / kFlagSunClothCov).
-		bool VisHairDensityOn = true;
+		// Partial occlusion by thin see-through layers (Point Light Shadows page; the sun and the lamps):
+		//   VisHairDensity "Hair Shadow Density" (0 - 1, default 1 = Unreal's groom default): every hair layer a character ray of the sun, the lamps or the
+		//     hair pass crosses (own and other actors') lets 1 - density x coverage of the light through (Visibility.hlsli VisDensityBlocks). Sent x 255:
+		//     the sun's World.w bits 0 - 7, the point trace's Params.w bits 5 - 12, the hair pass's Params.x bits 8 - 15.
+		//   VisClothStrength "Own Clothing Cut-outs: Shadow Strength" (0 - 1): the receiver's own non-hair cut-outs (fishnet, lace) block this fraction of
+		//     their coverage prefiltered over the ray footprint (VisClothBlocks; RTAO: TraceAOCS AoSheerTransmit). Sent x 255: the sun's World.w bits
+		//     8 - 15, the point trace's Params.w bits 15 - 22, RTAO's flags bits 24 - 31.
+		// Both multiply the ray's transmittance (Visibility.hlsli g_visTransmit); on the SIGMA route the sun decides per ray (SunTransmitWhyNot).
 		float VisHairDensity = 1.0f;
-		bool VisClothCoverage = true;
-		// (53ax) VisClothStrength "Own Clothing Cut-outs: Shadow Strength" (0 - 1): the fraction of the prefiltered coverage that blocks
-		//   (VisClothBlocks: coverage x strength; Params.w bits 15 - 22 / the sun's World.w bits 8 - 15).
-		// VisCoverageStochastic "Clothing and Hair Shadows: Stochastic (Old)" (Diagnostics): the coverage candidates (own clothing, Hair Shadow
-		//   Density, own hair Partial Transmission) block by a random number per ray on the point lights, the hair pass and the sun; off: their
-		//   transmittance is multiplied along the ray (Visibility.hlsli g_visTransmit). On the SIGMA route the sun decides per ray either way (SunTransmitWhyNot).
 		float VisClothStrength = 0.5f;
-		// (53ay) VisAy "Own Body Shadows: 53ay Rules" (Point Light Shadows page, Reference Rules group; master, default on) and its sub-switches
-		//   (bits 0 - 4 of the rules word, Params.y >> 10 of the point, sun and hair traces; no trace reads them):
-		//   VisAyProbeWindow "Body Probe: Only at the Pixel", VisAyExit "Exit Hits Always Shadow", VisAyThisFrame "Receiver Found This Frame",
-		//   VisAySelfId "Self by Triangle, Not Distance", VisAyHorizon "Smooth Surface Decides Near the Skin (Hanika)".
-		bool VisAy = true;
-		bool VisAyProbeWindow = true;
-		bool VisAyExit = true;
-		bool VisAyThisFrame = true;
-		bool VisAySelfId = true;
-		bool VisAyHorizon = true;
-		// (53az) Cut-out policies (Reference Rules group; Visibility.hlsli kVisAz*, the rules word's bits 5 - 6): VisAzBudget "Cut-outs: No Solid Cards
-		//   Past the Layer Limit", VisAzUnreadable "Cut-outs Without Readable Alpha: Partly Transparent" (both: character cut-outs only).
-		bool VisAzBudget = true;
-		bool VisAzUnreadable = true;
-		/// (53az) The traces' rules word: the 53ay bits | the 53az bits << 5 (Params.y >> 10).
-		[[nodiscard]] std::uint32_t RulesWord() const
-		{
-			const std::uint32_t az = VisReferenceRules ? ((VisAzBudget ? 1u : 0u) | (VisAzUnreadable ? 2u : 0u)) : 0u;
-			return AyWord() | (az << 5);
-		}
-		/// (53ay) The VisAy bits of the rules word.
-		[[nodiscard]] std::uint32_t AyWord() const
-		{
-			if (!VisAy || !VisReferenceRules)
-				return 0u;
-			return (VisAyHorizon ? 1u : 0u) | (VisAyExit ? 2u : 0u) | (VisAySelfId ? 4u : 0u) | (VisAyProbeWindow ? 8u : 0u) | (VisAyThisFrame ? 16u : 0u);
-		}
-		bool VisCoverageStochastic = false;
-		// (53ao) VisOtherNoTMin "Other Actors: No Character TMin" (audit #4; under the Reference Rules; specs/spec-batch53ao.md): its bits
-		//   (kPointParamOtherTMin0 / kFlagSunOtherTMin0) are sent, no trace reads them (every ray's TMin is 0).
-		bool VisOtherNoTMin = true;
 		// (53af) E. CrashDiagnostics "Crash Diagnostics (DRED)" (Ray Tracing > Diagnostics): DRED auto-breadcrumbs / page faults on the D3D12 device
 		// (Utils/Dred.h). Read straight from SettingsUser.json before the first D3D12 device is made: takes effect at the next start.
 		// Default off (user 2026-12-08): off = no DRED call and no object names at all.
@@ -1505,11 +1441,6 @@ public:
 	{
 		return AlphaRuleBits() | (FamilyRuns(Family::kFoliage) ? RayTracingRT::kAlphaRuleWorld : 0u) | (FamilyRuns(Family::kFur) ? RayTracingRT::kAlphaRuleFur : 0u);
 	}
-	/// The traces' rules word (Params.y >> 10): Settings::RulesWord (bits 0 - 6; bits 7 - 13 stay unused, older recordings carry them).
-	[[nodiscard]] std::uint32_t TraceRulesWord() const
-	{
-		return settings.RulesWord();
-	}
 	/// (R1 / R2) This frame's DepthMask carries the skin and actor marks in its low bits (PrepareDepthMask makes them whenever a character is traced; no
 	/// trace reads them). False: its low bits are depth bits.
 	[[nodiscard]] bool ActorMarks() const;
@@ -1645,12 +1576,11 @@ private:
 
 	winrt::com_ptr<ID3D11ComputeShader> prepareCS;
 	// (53r) No Patches on Bodies: PrepareCS RT_BODY_MARK (the skin mark in DepthMask's lowest bit), its constants (b1: last frame's
-	// view-projection taking this frame's camera-relative positions), and whether this frame's point flags asked for it (PreparePointLights;
-	// used and reset by PrepareDepthMask).
+	// view-projection taking this frame's camera-relative positions), and whether this frame's point flags (PreparePointLights) or a sun frame
+	// with characters asked for it (used and reset by PrepareDepthMask).
 	winrt::com_ptr<ID3D11ComputeShader> prepareBodyCS;
 	std::unique_ptr<ConstantBuffer> bodyMarkCB;
 	bool bodyMarkThisFrame = false;
-	bool bodyMarkMade = false;  // (53ac) this frame's PrepareDepthMask wrote the skin mark (else the flags that asked for it are cleared)
 	// (53v) No Shadow Ghost Next to Bodies: the tight mark this frame (BodyParams.y) and last frame's DepthMask copied before PrepareCS overwrites
 	// it (t4: a static pixel's skin samples must show this surface last frame); depthMaskFrame / Size: the frame and size PrepareCS last wrote.
 	bool bodyMarkTight = false;

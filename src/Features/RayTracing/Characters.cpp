@@ -2043,19 +2043,16 @@ namespace RayTracingCharacters
 					continue;
 				if (actor->refused.contains(entry.signature))
 					continue;
-				// (53ac) Skin Overlay Layers: Not Traced -- decals are not ray-tracing geometry (UE5: deferred decals stay out of the RT scene); a layer
+				// (53ac) Skin overlay layers (OverlayOf) are not traced: decals are not ray-tracing geometry (UE5: deferred decals stay out of the RT scene); a layer
 				// coincident with the body adds no occluder of its own, only candidates (7 RaceMenu layers x 4 crossings filled the 24-candidate
 				// alpha budget of every own-body ray). Judged once per signature, like any refused shape.
-				if (skipOverlays_) {
-					std::string why;
-					if (OverlayOf(found, fi, why)) {
-						++stats_.skipOverlay;
-						actor->refused.insert(entry.signature);
-						logger::info("[RayTracing] Characters: '{}' of {} not traced: {}", entry.geometry->name.c_str() ? entry.geometry->name.c_str() : "",
-							ActorName(actor->ref.get()), why);
-						NoteSkipped(*actor, entry.geometry, why.c_str());
-						continue;
-					}
+				if (std::string why; OverlayOf(found, fi, why)) {
+					++stats_.skipOverlay;
+					actor->refused.insert(entry.signature);
+					logger::info("[RayTracing] Characters: '{}' of {} not traced: {}", entry.geometry->name.c_str() ? entry.geometry->name.c_str() : "",
+						ActorName(actor->ref.get()), why);
+					NoteSkipped(*actor, entry.geometry, why.c_str());
+					continue;
 				}
 				if (actor->shapes.size() >= kMaxShapesPerActor) {
 					++stats_.skipShapeCap;

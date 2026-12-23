@@ -326,17 +326,6 @@ void RayTracing::DrawSunPage()
 				ImGui::Text("  (the opaque surfaces keep the ray-traced shadow; nothing is shadowed twice). Costs drawing the characters into 2 cascades.");
 				ImGui::Text("Off: 53v.");
 			}
-			// (53ac) The shared Visibility rules for the sun (master: Point Light Shadows > Reference Rules (Debug)).
-			ImGui::BeginDisabled(!settings.VisReferenceRules);
-			ImGui::Checkbox("Sun: Own Body From the Smooth Surface", &settings.VisSunOwnBody);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("A character's skin tests her own body for the sun from the smooth skin, with the same rules as the point lights: the");
-				ImGui::Text("  side turned away from the sun is shadowed by the body itself (no thin lit stripes along the shadow line on skin), and");
-				ImGui::Text("  the own hair shadows the face right up to it. Other people and the world keep the old rays.");
-				ImGui::Text("  Follows Point Light Shadows > Reference Rules (Debug). Needs Characters on Ray traced.");
-				ImGui::Text("Off: 53aa (own-body hits nearer than 6 units ignored).");
-			}
-			ImGui::EndDisabled();
 			// (47r) Sun: Fast Path for Uniform Tiles and Screen Space Shadows: Tile Mask for RT Casters: (48o) fixed on (no switches).
 		} else {
 			ImGui::TextDisabled("Sun shadows: the game's own. Objects in Ray Tracing (main page) still decide what blocks point lights and RT AO.");
@@ -620,18 +609,6 @@ void RayTracing::DrawObjectRows()
 		row("Physics parts", settings.PhysicsParts, "Capes, skirts and other HDT-SMP / HDT-PE parts, not hair (default: Ray traced).", nullptr);
 		row("Hair", settings.Hair, "Hair and wigs (default: Shadow map: the hair shader's own shadowing looks better than solid cards).", nullptr);
 		// (49h) Hair: Ignore Faint Strands in RT: (50b) retired, always on.
-		// (53ac) Skin overlay layers (master: Point Light Shadows > Reference Rules (Debug)).
-		ImGui::BeginDisabled(!settings.VisReferenceRules);
-		ImGui::Checkbox("Skin Overlay Layers: Not Traced", &settings.VisSkipOverlays);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("RaceMenu puts up to 7 see-through copies of the body on a character for tattoos and paint ('Body [Ovl0]' and so on).");
-			ImGui::Text("  They sit exactly on the skin, so they cast nothing of their own, but every shadow ray had to test each of them and ran");
-			ImGui::Text("  out of its test budget on them. A see-through part that lies exactly on another part of the same character (same");
-			ImGui::Text("  vertex data, or every sampled vertex in the same place) is now left out; a name alone never decides. Listed under");
-			ImGui::Text("  Diagnostics > Details > Characters > Per Shape as 'class: overlay (not traced)'. Changing it rebuilds the characters.");
-			ImGui::Text("Off: 53aa.");
-		}
-		ImGui::EndDisabled();
 		ImGui::Checkbox("Player in first person", &settings.FirstPersonPlayer);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Off (default): in first person the player keeps the shadow-map shadow (camera mods can hide the arms");
