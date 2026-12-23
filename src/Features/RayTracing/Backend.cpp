@@ -1649,7 +1649,7 @@ namespace RayTracingRT
 			if (a_base && !a_pipeline)
 				text += std::format("{}{}", text.empty() ? "" : "; ", a_effect);
 		};
-		refused(pointPipeline_ != nullptr, pointAlphaPipeline_, "cut-outs do not shadow the lamps");
+		refused(pointPipeline_ != nullptr, pointAlphaPipeline_, "cut-outs cast no light shadows");
 		refused(pointPipeline_ != nullptr, hairPipeline_, "hair has no shadow rays of its own");
 		refused(aoPipeline_ != nullptr, aoAlphaPipeline_, "ambient occlusion ignores cut-outs");
 		refused(reflectPipeline_ != nullptr, reflectAlphaPipeline_, "reflection rays ignore cut-outs");

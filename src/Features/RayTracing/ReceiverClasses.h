@@ -58,8 +58,8 @@ namespace RayTracingReceivers
 		{ Class::kFroxel, "Volumetric fog", "sun ray (characters in); top-4 light rays (no characters); one frame late",
 			"shadow map for the sun (trust 0)", "unshadowed for lights", "froxel (own temporal)", "t48, t49 / t52", "later: same frame (R8)", "",
 			false },
-		{ Class::kReflectHit, "Reflection hits", "sun ray (material variants); one ray to the strongest lamp", "-", "unshadowed", "reflection",
-			"reflection colour (ReflectOut bits)", "later: top-N lamps (F2)", "vis_unanswered_reflect", false },
+		{ Class::kReflectHit, "Reflection hits", "sun ray (material variants); one ray to the strongest light", "-", "unshadowed", "reflection",
+			"reflection colour (ReflectOut bits)", "later: top-N lights (F2)", "vis_unanswered_reflect", false },
 	} };
 
 	// The light rows of LightVisibility (Shaders/RayLibLight.hlsli kLv*): which receiver class, which kernel, which S1.3 ray rows.

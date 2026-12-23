@@ -555,7 +555,7 @@ void RayTracing::DrawObjectRows()
 	ImGui::Checkbox("Smooth Start on World Surfaces", &settings.NewRuleSmoothWorld);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("On: a rounded but low-poly world surface (stones, pillars, barrels) gets a soft edge between its lit and shadowed side: where a flat");
-		ImGui::Text("  facet faces away from the sun or lamp but the rounded surface the lighting shades faces it, the shadow ray starts on that rounded");
+		ImGui::Text("  facet faces away from the sun or light but the rounded surface the lighting shades faces it, the shadow ray starts on that rounded");
 		ImGui::Text("  surface and passes the facet itself. Off (default): the facet decides (hard, faceted edge).");
 		ImGui::Text("  Cost: video memory, about 10 MB indoors and 100 - 160 MB outdoors. Switching it re-captures the scene.");
 	}
@@ -904,7 +904,7 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("Point Lights: Traced Lights: a colour per light; stripes = a second (third, fourth) light traced there too.");
 			ImGui::Text("Point Lights: Raw Rays / Denoised: the point-light shadows before / after the clean-up (white = lit).");
 			// (48m)
-			ImGui::Text("Point Lights: Moving Pixels: where the lamp-shadow clean-up sees a moving surface (game motion vectors): red = it took that");
+			ImGui::Text("Point Lights: Moving Pixels: where the light-shadow clean-up sees a moving surface (game motion vectors): red = it took that");
 			ImGui::Text("  surface's own last frame, yellow = none usable (this frame only), magenta = moving but Clean Shadow History is not running");
 			ImGui::Text("  (Penumbra v2: its switch on the Point Light Shadows page is off; Penumbra: its shader did not compile). (50e) Penumbra v2 too.");
 			// (50g)
@@ -919,14 +919,14 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  ray-traced), magenta = a character pixel with nothing ray-traced there at all. Hair is drawn after this view and covers");
 			ImGui::Text("  it: hair pixels show what lies under the hair. The per-shape list is under Details > Characters.");
 			// (53v)
-			ImGui::Text("Point Lights: Character Smooth Normal (needs Characters on Ray traced and a lamp or window light");
+			ImGui::Text("Point Lights: Character Smooth Normal (needs Characters on Ray traced and a light other than the sun");
 			ImGui::Text("  reaching the body): on a character, 16-pixel columns alternate between the body's own smooth normal from its");
 			ImGui::Text("  vertex normals (its shadow rays start out along it) and the normal guessed from the screen's depth. Colour = direction");
 			ImGui::Text("  (red = +x, green = +y, blue = up). Right: neighbouring columns of the same body area show nearly the same colour and the");
 			ImGui::Text("  smooth columns change gently, without facets. Magenta = a character without one there (a flat spot, hair, lace). Shadows are not shown.");
 			// (53z)
 			ImGui::Text("Characters: Shadow Blockers: what blocked each pixel's shadow ray, as the real trace decided it (the same shader with a");
-			ImGui::Text("  recorder). Light: the strongest traced lamp at the pixel (default), a traced slot 1-6, or the sun (outdoors, sun shadows on).");
+			ImGui::Text("  recorder). Light: the strongest traced light at the pixel (default), a traced slot 1-6, or the sun (outdoors, sun shadows on).");
 			ImGui::Text("  Solid colour = the part that blocked the ray: pink = body skin, orange = head / face, yellow = hair, white = eyes,");
 			ImGui::Text("  brown = brows / lashes / beard, peach = hands, blue = clothing / armour, purple = physics part, red = another actor,");
 			ImGui::Text("  grey = static world, green = tree / foliage, black = no single blocker (see-through layers together, or a window-light");
@@ -997,7 +997,7 @@ void RayTracing::DrawDiagnostics()
 		ImGui::Checkbox("Soft Terminator on Characters (Chiang 2019)", &settings.DebugSoftTerminator);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("A debug comparison, off by default; the normal picture does not use it.");
-			ImGui::Text("On: on skin and other character surfaces near a low sun or lamp, the lit side fades into the shadowed side (Chiang, Li & Burley");
+			ImGui::Text("On: on skin and other character surfaces near a low sun or light, the lit side fades into the shadowed side (Chiang, Li & Burley");
 			ImGui::Text("  2019, \"Taming the Shadow Terminator\"). On low-poly faces it also darkens skin that is really lit (dark patches on cheeks).");
 			ImGui::Text("Off: nothing is traced, written or bound for it, and its texture does not exist. Takes effect at once.");
 		}
@@ -1005,7 +1005,7 @@ void RayTracing::DrawDiagnostics()
 			if (const char* why = SoftTerminatorWhyNot())
 				ImGui::TextDisabled("Status (Soft Terminator on Characters): not running: %s.", why);
 			else  // (U3-3)
-				ImGui::TextDisabled("Status (Soft Terminator on Characters): running in Lighting (sun and lamps); reference normal %s this frame (%llu frames bound).",
+				ImGui::TextDisabled("Status (Soft Terminator on Characters): running in Lighting (sun and lights); reference normal %s this frame (%llu frames bound).",
 					refNormalBound ? "bound" : "not traced", static_cast<unsigned long long>(refNormalFrames));
 		}
 		// (54e) S0.4 flight recorder (alphabetical: after Debug View, before Ray Probe). Not saved. (54e review) Its own header, so it does not
@@ -1100,7 +1100,7 @@ void RayTracing::DrawDiagnostics()
 		DrawLightSelectionFixItems();  // (R6 fix 54m) "New Rules: Light Selection: ..." (alphabetical: after "Light Selection (R6)")
 		{
 			// (R1 / R2) The one rule set of every ray: whether anything of it is missing this frame.
-			const char* state = !ContractInBuild()            ? "Light Limit Fix is not loaded, so lit surfaces read no ray-traced lamp or hair shadows (the visibility contract needs it)." :  // (54o, unification audit)
+			const char* state = !ContractInBuild()            ? "Light Limit Fix is not loaded, so lit surfaces read no ray-traced light or hair shadows (the visibility contract needs it)." :  // (54o, unification audit)
 			                    !activeThisFrame              ? "Ray Tracing does not run this frame." :
 			                    skinDraws.empty()             ? "no ray-traced characters this frame." :
 			                    !ActorMarks()                 ? "running (the character marks, which no ray reads, could not be made this frame)." :
@@ -1406,7 +1406,7 @@ void RayTracing::DrawDiagnostics()
 						num(rt.sunNoAnswerPerFrame).c_str(), num(rt.sunFilledPerFrame).c_str(), num(rt.sunFallbackPerFrame).c_str(),
 						sunRoute == DenoiserMode::Sigma ? "SIGMA" : "DLSS RR", sunExternal ? num(rt.sunFilledPerFrame).c_str() : "0", num(rt.pointNoAnswerPerFrame).c_str(),
 						num(na[0]).c_str(), num(na[1]).c_str());
-					ImGui::Text("    remainder filled %s, fallen back %s), hair-pass skin %s (filled %s, of them lamp fields fallen back %s; fallen back %s), RTAO %s (filled %s, fallen back %s),",
+					ImGui::Text("    remainder filled %s, fallen back %s), hair-pass skin %s (filled %s, of them light fields fallen back %s; fallen back %s), RTAO %s (filled %s, fallen back %s),",
 						num(na[6]).c_str(), num(na[7]).c_str(), num(rt.hairNoAnswerPerFrame).c_str(), num(rt.hairFilledPerFrame).c_str(), num(rt.hairLampFallbackPerFrame).c_str(),
 						num(rt.hairFallbackPerFrame).c_str(), num(rt.aoNoAnswerPerFrame).c_str(), num(na[2]).c_str(), num(na[3]).c_str());
 					ImGui::Text("    reflections %s (filled %s, fallen back %s; filled into REBLUR %s)", num(rt.reflectNoAnswerPerFrame).c_str(), num(na[4]).c_str(),
@@ -1416,8 +1416,8 @@ void RayTracing::DrawDiagnostics()
 						ImGui::Text("Nothing is traced there. Filled: taken from a valid neighbour on the same surface (same marks, same depth plane).");
 						ImGui::Text("Fallen back: no such neighbour; the channel's answer without ray tracing (shadow map, SSGI AO, screen reflections).");
 						ImGui::Text("Reflections: filled / fallen back count only the pixels that need a ray-traced reflection (not those the screen reflection answers");
-						ImGui::Text("  or out of its roughness range), so there no answer >= filled + fallen back. Hair-pass skin: a filled receiver keeps its lamp fields empty (another pixel's lamps),");
-						ImGui::Text("  so its lamps take Lighting's own path: counted as lamp fields fallen back.");
+						ImGui::Text("  or out of its roughness range), so there no answer >= filled + fallen back. Hair-pass skin: a filled receiver keeps its light fields empty (another pixel's lights),");
+						ImGui::Text("  so its lights take Lighting's own path: counted as light fields fallen back.");
 						ImGui::Text("Filled into SIGMA / DLSS RR / REBLUR: filled values those denoisers accumulate (their own history).");
 						ImGui::Text("The reflections count only pixels whose screen-space reflection needed the ray-traced one.");
 					}
@@ -1437,11 +1437,11 @@ void RayTracing::DrawDiagnostics()
 						num(total[0]).c_str(), num(total[1]).c_str(), num(total[2]).c_str(), num(total[3]).c_str(), num(total[4]).c_str());
 					if (auto _tt = Util::HoverTooltipWrapper()) {
 						ImGui::Text("Every visibility ray starts on its receiving surface, moved off by the surface's floating-point error bound (opaque characters:");
-						ImGui::Text("always to the side you see; skin toward the sun and lamps also by Shallow Relief Tolerance); its direction and length are recomputed from that start (to the light's point, less the lamp's clearance).");
+						ImGui::Text("always to the side you see; skin toward the sun and lights also by Shallow Relief Tolerance); its direction and length are recomputed from that start (to the light's point, less the light's clearance).");
 						ImGui::Text("Receiving-triangle hits: candidates on the receiving triangle itself, counted before any filter drops them. First number (world,");
 						ImGui::Text("  hair, lace: the ray starts on the side it goes to): expected 0. Opaque characters: a ray staying on the seen side never meets its");
 						ImGui::Text("  own triangle (expected 0); a ray to a light behind the surface goes through it right after the start (left out by its identity; no expected value).");
-						ImGui::Text("Hits behind the light: a blocker at or past the light's point (expected 0). Empty intervals: no ray (inside the lamp's clearance: lit).");
+						ImGui::Text("Hits behind the light: a blocker at or past the light's point (expected 0). Empty intervals: no ray (inside the light's clearance: lit).");
 						ImGui::Text("Per pass: receiving-triangle hits / characters staying outside / characters going through, behind the light, empty intervals.");
 						for (std::size_t p = 0; p < RayTracingRT::Stats::kSegPasses; ++p)
 							ImGui::Text("  %s: %s / %s / %s, %s, %s", kPass[p], num(rt.segPerFrame[p][0]).c_str(), num(rt.segPerFrame[p][1]).c_str(),
@@ -1617,7 +1617,7 @@ void RayTracing::DrawVisibilityStatus()
 			return up[5] < 0 ? "in-game count: not run this frame" : std::format("in-game count (a proxy): {} hair or skin pixels with an unanswered light ({} unanswered fields)", up[5], up[6]);
 		case Rc::Class::kReflectHit:
 			return !bs.reflectTracedLastFrame || ur[0] < 0 ? "in-game count: not run this frame (needs reflections traced this frame and Capture Materials)" :  // (S3.1a-fix SF3)
-			                   std::format("in-game count: {} (lamps in range without a ray {}, hits whose sun was not tested {})", ur[0] + ur[1], ur[0], ur[1]);
+			                   std::format("in-game count: {} (lights in range without a ray {}, hits whose sun was not tested {})", ur[0] + ur[1], ur[0], ur[1]);
 		default:
 			return "counted offline only (tools: the cover build)";
 		}

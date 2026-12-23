@@ -255,7 +255,7 @@ void RayTracing::DrawVisibilityContractView()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("Not saved; Off by default. Needs Light Limit Fix. Shows what the visibility contract decides for each lit pixel, in");
 		ImGui::Text("  place of the picture (set it, then close the menu to walk around):");
-		ImGui::Text("  Estimator: which answer each lit pixel's lamp shadows came from (colour per source). Unanswered Lights: how many lamps got no");
+		ImGui::Text("  Estimator: which answer each lit pixel's light shadows came from (colour per source; not the sun's). Unanswered Lights: how many lights got no");
 		ImGui::Text("  answer. Record Coverage: which pixels have a hair record. Mirror: magenta where the contract (New) and the screen");
 		ImGui::Text("  reader it falls back to after a fault (Old) disagree (none expected; the rest is darkened). The rest show one lighting");
 		ImGui::Text("  term, the albedo or the normal. On surfaces lit after the opaque pass");

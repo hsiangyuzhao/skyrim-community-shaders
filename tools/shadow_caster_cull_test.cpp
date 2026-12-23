@@ -111,7 +111,7 @@ namespace
 
 	struct Tally
 	{
-		std::uint64_t scenes = 0, casters = 0, culled = 0, points = 0, mirrored = 0, bad = 0;
+		std::uint64_t scenes = 0, casters = 0, culled = 0, points = 0, mirrored = 0, seam = 0, bad = 0;
 	};
 
 	/// Stereographic (paraboloid) map of a direction: axis coordinates (x, y, z), half s = +1 / -1.
@@ -123,6 +123,13 @@ namespace
 			return false;
 		o_u = h.x / h.z, o_w = h.y / h.z;
 		return true;
+	}
+
+	/// The direction a paraboloid map shows at (u, w) in half s.
+	D3 ParaboloidDirection(double a_u, double a_w, double a_s)
+	{
+		const double t = a_u * a_u + a_w * a_w;
+		return { a_s * 2 * a_u / (1 + t), a_s * 2 * a_w / (1 + t), a_s * (1 - t) / (1 + t) };
 	}
 
 	void Attack(Kind a_kind, std::uint64_t a_wanted, Tally& o_t)
@@ -153,7 +160,12 @@ namespace
 				const double radius = LogU(1, 1500);
 				// Often just past the edge of the ball round the light, or grazing it.
 				const double dist = U(0, 1) < 0.3 ? radius * U(1.0, 1.6) + 2 : U(0, 1.05) * std::min(size, 9000.0);
-				const Vec3 center = ToF(at + (a_kind == Kind::kSpot && U(0, 1) < 0.9 ? Turn(axis, 1.3 * std::atan(cone)) : RandomUnit()) * dist);
+				// An omni light's maps meet along +up / -up: half of the casters there.
+				const bool nearSeam = a_kind == Kind::kOmni && U(0, 1) < 0.5;
+				const D3 towards = a_kind == Kind::kSpot && U(0, 1) < 0.9 ? Turn(axis, 1.3 * std::atan(cone)) :
+				                   nearSeam                               ? Turn(up * (U(0, 1) < 0.5 ? 1.0 : -1.0), std::min(1.5, 1.2 * radius / dist + 0.02)) :
+				                                                            RandomUnit();
+				const Vec3 center = ToF(at + towards * dist);
 				const float fr = static_cast<float>(radius);
 				if (!ShadowMissesView(ctx, center, fr))
 					continue;
@@ -163,7 +175,7 @@ namespace
 				for (int k = 0; k < 24; ++k) {
 					D3 dir;         // from the light to the receiver as the map sees it
 					double depth;   // nearest distance at which the map stores the caster in that direction
-					bool behind = false;
+					bool behind = false, seam = false;
 					if (a_kind == Kind::kSpot) {
 						const D3 q = c + RandomUnit() * (r * (U(0, 1) < 0.8 ? 1.0 : U(0, 1)));
 						depth = Len(q);
@@ -204,19 +216,29 @@ namespace
 						if (!ok || s * (b0 * z[0] + b1 * z[1] + b2 * z[2]) < -1.0 || pu * pu + pw * pw > 1.02)
 							continue;
 						depth = b0 * d[0] + b1 * d[1] + b2 * d[2];
-						const double t = pu * pu + pw * pw;  // inverse stereographic projection
-						const D3 a{ s * 2 * pu / (1 + t), s * 2 * pw / (1 + t), s * (1 - t) / (1 + t) };
+						D3 a = ParaboloidDirection(pu, pw, s);
+						// Next to the seam the other half's receivers read this texel too: those within a texel of it, and those up to 1 unit behind
+						// their half's plane, whose lookup runs past the seam by as much.
+						const double past = std::abs(1.0 - pw);
+						if (a_kind == Kind::kOmni && (past <= 4.0 / map || past * depth <= 1.0) && U(0, 1) < 0.7) {
+							const D3 other = ParaboloidDirection(pu, past <= 4.0 / map && U(0, 1) < 0.5 ? 1.0 - U(0, 4.0 / map) : 1.0 + past, -s);
+							if (-s * other.z * depth >= -1.0) {
+								a = other;
+								++o_t.seam;
+								seam = true;
+							}
+						}
 						dir = Turn(right * a.x + up * a.y + axis * a.z, l.filterAngle * 0.999);
 					}
 					// Any distance: a pixel can be a wall far beyond the light's radius, or the sky at the far plane.
-					const double range = U(0, 1) < 0.15 ? depth : U(0, 1) < 0.3 ? depth + LogU(1, 1e6) : U(depth, 4 * size);
+					const double range = seam || U(0, 1) < 0.15 ? depth : U(0, 1) < 0.3 ? depth + LogU(1, 1e6) : U(depth, 4 * size);
 					D3 p = ToD(l.position) + dir * range;
 					p = p + RandomUnit() * (l.filterOffset * 0.999);
 					++o_t.points;
 					o_t.mirrored += behind;
 					if (InGrownView(cam, p, !behind || ctx.mirrored) && ++o_t.bad <= 3)
 						std::printf("  %s: caster r %.2f at %.1f from the light, scene %.0f, receiver at %.1f%s is in the view\n", kNames[static_cast<int>(a_kind)], radius,
-							Len(c), size, range, behind ? " (mirrored)" : "");
+							Len(c), size, range, behind ? " (mirrored)" : seam ? " (across the seam)" : "");
 				}
 			}
 		}
@@ -398,6 +420,18 @@ namespace
 		Check(!culls(view, half, ahead, 50), "omni light: far pole of the first half");
 		half.axis = { 0, -1, 0 };
 		Check(!culls(view, half, ahead, 50), "omni light: far pole of the second half");
+		// The seam between an omni light's two maps: a caster near the plane between them is drawn wherever its own shadow goes.
+		{
+			const Vec3 lamp{ 0, -4000, 0 };
+			const Context omni = ShadowVolume(view, ParaboloidLight(lamp, { 0, 0, 1 }, true, 4096, 4));
+			const Context hemisphere = ShadowVolume(view, ParaboloidLight(lamp, { 0, 0, 1 }, false, 4096, 4));
+			Check(CastsNothingVisible(hemisphere, { 0, -4400, 0 }, 20), "hemisphere light: no seam, a caster beside it is culled");
+			Check(!CastsNothingVisible(omni, { 0, -4400, 0 }, 20), "omni light: a caster across the plane between its halves is drawn");
+			Check(!CastsNothingVisible(omni, { 0, -4400, 41 }, 20), "omni light: a caster within the leak of that plane is drawn");
+			Check(!CastsNothingVisible(omni, { 0, -4400, -41 }, 20), "the same below it");
+			Check(CastsNothingVisible(omni, { 0, -4400, 80 }, 20), "omni light: a caster clear of that plane is culled");
+			Check(CastsNothingVisible(omni, { 0, -4400, -80 }, 20), "the same below it");
+		}
 		// The keep rule runs only for casters the geometry leaves out, and each answer.
 		const Context ctx = ShadowVolume(view, l);
 		int asked = 0;
@@ -480,10 +514,10 @@ int main(int argc, char** argv)
 	for (int k = 0; k < static_cast<int>(Kind::kCount); ++k) {
 		Tally t;
 		Attack(static_cast<Kind>(k), pairs, t);
-		std::printf("%-10s %llu scenes, %llu casters, %llu culled (%.0f%%), %llu shadow points checked (%llu mirrored), %llu in the view\n", kNames[k],
+		std::printf("%-10s %llu scenes, %llu casters, %llu culled (%.0f%%), %llu shadow points checked (%llu mirrored, %llu across the seam), %llu in the view\n", kNames[k],
 			static_cast<unsigned long long>(t.scenes), static_cast<unsigned long long>(t.casters), static_cast<unsigned long long>(t.culled),
 			100.0 * static_cast<double>(t.culled) / static_cast<double>(t.casters), static_cast<unsigned long long>(t.points),
-			static_cast<unsigned long long>(t.mirrored), static_cast<unsigned long long>(t.bad));
+			static_cast<unsigned long long>(t.mirrored), static_cast<unsigned long long>(t.seam), static_cast<unsigned long long>(t.bad));
 		Check(t.bad == 0, "a culled caster's shadow is in the view");
 		Check(t.culled * 20 > t.casters, "the rule culls almost nothing: the test proves nothing");
 	}

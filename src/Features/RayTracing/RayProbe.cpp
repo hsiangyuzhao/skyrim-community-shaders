@@ -169,7 +169,7 @@ namespace RayProbe
 					out += out.empty() ? std::string(a_name) : std::string(", ") + a_name;
 			};
 			add(kStatusCut, "below the light cut (not traced)");
-			add(kStatusFirst, "first-ranked lamp (skips the cuts)");
+			add(kStatusFirst, "first-ranked light (skips the cuts)");
 			add(kStatusTraced, "traced");
 			add(kStatusSkip, "inside the fixture clearance (lit, no ray)");
 			add(kStatusInto, "beam-like ray from a surface facing away from its source (blocked, no ray)");
@@ -255,7 +255,7 @@ namespace RayProbe
 				lines.push_back("RECEIVER");
 				lines.push_back(std::format("  world {} (camera-relative {}), raster depth {:.6f}, distance {:.1f}", VecText(world(P)), VecText(P), w.F(7), w.F(8)));
 				lines.push_back(std::format("  the point trace stopped early here ({}): receiver from the sun trace's record",
-					(hflags & 1u) == 0u ? "not a traced pixel" : "no lamp reaches this pixel"));
+					(hflags & 1u) == 0u ? "not a traced pixel" : "no light reaches this pixel"));
 				if (sunRecord) {
 					lines.push_back(std::format("  geometric normal {}", VecText(w.V(SR + 8))));
 					recv["geometricNormal"] = Vec(w.V(SR + 8));

@@ -808,7 +808,7 @@ void PerformanceOverlay::DrawOverlay()
 				DrawEngineGpuTable();
 			if (Section("Details: Shadow maps##PerfSecShadows", this->settings.SectionShadows,
 					"How the sun shadow is set up this frame: cascade count and distances, character and light shadow maps, "
-					"and how many objects the light shadow maps left out. "
+					"and how many draws the light shadow maps left out. "
 					"Their cost is in the Shadows rows of \"GPU time per engine stage\"."))
 				DrawShadowInfo();
 			if (Section("Details: SSRT denoiser per pass (ms)##PerfSecDenoiser", this->settings.SectionDenoiser,
@@ -2003,7 +2003,7 @@ namespace
 					{ P::ShadowSun3, "Sun shadow, cascade 3", "Sun/moon shadow map, third cascade." },
 					{ P::ShadowFocus, "Character shadows",
 						"Extra close-up shadow maps the game draws for a few characters near you (iNumFocusShadow)." },
-					{ P::ShadowLocalLights, "Lamps & torches", "The game's own shadow maps of its shadow-casting lights: lamps, torches, fireplaces, window light, spells.\n"
+					{ P::ShadowLocalLights, "Light shadows", "The game's own shadow maps of its shadow-casting lights: candles, torches, fireplaces, window light, spells.\n"
 						"GPU time close to the CPU time: the GPU is probably waiting for the CPU to send the draws." },
 					{ P::ShadowMask, "Shadow mask", "Full-screen passes that work out which pixels are in shadow." },
 					{ P::ShadowOther, "Other shadow work", "Shadow-pass time outside the per-light drawing (setup, clears)." },
@@ -2120,7 +2120,7 @@ namespace
 		case P::ShadowFocus:
 			return a_shadow.valid ? std::format("Character shadows ({} maps)", a_shadow.focusShadows) : std::string(a_row.label);
 		case P::ShadowLocalLights:
-			return a_shadow.valid || a_shadow.localShadowMaps ? std::format("Lamps & torches ({} lights)", a_shadow.localShadowMaps) : std::string(a_row.label);
+			return a_shadow.valid || a_shadow.localShadowMaps ? std::format("Light shadows ({} lights)", a_shadow.localShadowMaps) : std::string(a_row.label);
 		default:
 			return a_row.label;
 		}
@@ -4845,8 +4845,8 @@ void PerformanceOverlay::DrawViewOptions()
 			// TEMPORARY (54y): removed once the culling is accepted.
 			ImGui::Checkbox("Light shadows: skip casters out of view (temporary)", &Batch39Engine::lightCasterCull);
 			if (auto _tt = Util::HoverTooltipWrapper())
-				ImGui::TextUnformatted("On (default): objects whose shadow cannot reach the picture are not drawn into the game's shadow maps of lamps, torches,\n"
-									   "window light and spells. Characters and what they carry are always drawn. Off: everything is drawn, as in 54x.\n"
+				ImGui::TextUnformatted("On (default): objects whose shadow cannot reach the picture are not drawn into the game's shadow maps of candles, torches,\n"
+									   "fireplaces, window light and spells. Characters and what they carry are always drawn. Off: everything is drawn, as in 54x.\n"
 									   "Takes effect at once and is not saved. The picture must look the same either way. For testing; it will be removed.");
 			ImGui::TreePop();
 		}
@@ -5249,6 +5249,8 @@ namespace
 								   "because the object belongs to a character (or nothing tells whose it is). An object can take several draws.");
 		if (c.lightsNotTested > 0)
 			ImGui::Text("  %u of %u lights could not be tested: everything is drawn", c.lightsNotTested, c.lights);
+		if (Batch39Engine::lightCasterCull && c.lights > 0)
+			ImGui::Text("  Camera check: %llu frames compared, %u different", static_cast<unsigned long long>(check.compared), check.stopped ? 1u : 0u);
 		if (check.stopped)
 			ImGui::Text("  Stopped until the game restarts: the camera used for it was not the one the picture was drawn with (see the log)");
 	}

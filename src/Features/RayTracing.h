@@ -629,7 +629,7 @@ public:
 		// off screen take their own shaded colour (ReflectShadeCS: texture x sun / sky / lamps + emissive), fading to the cubemap path where the
 		// material data is missing. ReflectionsOffscreenBrightness "Off-screen Hit Brightness" (1.0): scale of that colour (calibration by eye).
 		// ReflectionsSunRay "Material Hits: Sun Shadow Ray": the trace casts a sun visibility ray from front-facing hits (off: lit by the sun
-		// wherever they face it). ReflectionsShadeLights "Material Hits: Lamps": Light Limit Fix's lights light the hits. ReflectionsCharacterMaterials
+		// wherever they face it). ReflectionsShadeLights "Material Hits: Lights": Light Limit Fix's lights light the hits. ReflectionsCharacterMaterials
 		// "Capture Materials: Characters": characters keep their texcoords and material (off: purple in RT Albedo, cubemap path, as 48f).
 		int ReflectionsOffscreenColor = 1;
 		float ReflectionsOffscreenBrightness = 1.0f;
@@ -683,7 +683,7 @@ public:
 		bool ReflectionsFireflyClamp = true;
 		bool ReflectionsStableHitDistance = true;
 		// (53k) Cheaper, steadier RT reflections (each off = 53j for that item):
-		// ReflectionsLampsNearest16 "Lamps in Reflections: Nearest 16 Only" (Advanced, under Shadows for Off-screen Hits): TraceReflectCS's
+		// ReflectionsLampsNearest16 "Lights in Reflections: Nearest 16 Only" (Advanced, under Shadows for Off-screen Hits): TraceReflectCS's
 		//   strongest-lamp search and ReflectShadeCS's lamp loop see at most the 16 lamps nearest the camera, both skip hits outside every lamp's
 		//   reach, the shading drops lamps below 0.5 % of the hit's other light. ReflectionsSkipScreenHits "Shading: Skip Hits Seen on Screen"
 		//   (Advanced): ReflectShadeCS leaves out hits every consumer takes from the screen. ReflectionsKeepMaterials "Keep Materials When
@@ -718,7 +718,7 @@ public:
 		// ReflectionsTraceMissed "Trace Only Where the Screen Missed": land pixels trace only where last frame's SSRT march had no confident
 		//   screen hit (its miss mask reprojected by the prep, dilated); a camera cut / resize / no mask traces as 53j for that frame.
 		// ReflectionsRoughLeavesSolid25 "Rough Rays: Leaves Solid" (from roughness 0.25, land only; mirrors and water keep the cut-out test).
-		// ReflectionsLampsSmoothOnly "Lamps Only on Smooth Surfaces": lamps (and the lamp shadow ray) only for hits of pixels with roughness < 0.3
+		// ReflectionsLampsSmoothOnly "Lights Only on Smooth Surfaces": lamps (and the lamp shadow ray) only for hits of pixels with roughness < 0.3
 		//   and water rays; rougher pixels' hits get sun + ambient.
 		// ReflectionsRoughLimit "RT Reflection Roughness Limit" (Advanced, 0.50; 53j 0.65): the land fade runs from limit - 0.25 to the limit
 		//   (never past the saved Rough Fade Start / End). ReflectionsMaxDistance "RT Reflection Max Distance" (land, 4000 u) and
@@ -2639,7 +2639,7 @@ private:
 	bool reflectInteriorSun = false;
 	float reflectInteriorToSun[3]{};
 	bool BuildReflectLamps(const RayTracingRT::FrameInput& a_input, float a_sunRaw);
-	// (53k) "Lamps in Reflections: Nearest 16 Only": the lamp list's reach bound (TraceReflectCS) and ReflectShadeCS's own list of at most 16
+	// (53k) "Lights in Reflections: Nearest 16 Only": the lamp list's reach bound (TraceReflectCS) and ReflectShadeCS's own list of at most 16
 	// Light Limit Fix lights (a D3D11 copy of the nearest ones, in LLF's order) with the sphere holding their radii.
 	// (53k) RT Reflection Roughness Limit: the land fade actually used (prep selection and the march's RT weight).
 	[[nodiscard]] float EffectiveRoughStart() const;
@@ -2706,7 +2706,7 @@ private:
 	} vhLegacyPrev;
 	void ReleaseLateRecord();
 	[[nodiscard]] RecordViews LateRecordViews() const;
-	// (53k) Lamps in Reflections: Nearest 16 Only: a lamp grid (BuildLampGrid) after the trace's lamp list and, for ReflectShadeCS, over Light Limit
+	// (53k) Lights in Reflections: Nearest 16 Only: a lamp grid (BuildLampGrid) after the trace's lamp list and, for ReflectShadeCS, over Light Limit
 	// Fix's list in its own buffer (t17): each hit loops only over the (at most 16) lamps whose radius reaches its cell.
 	static constexpr std::uint32_t kReflectNearLamps = 16;
 	struct LampSphere

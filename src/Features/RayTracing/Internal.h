@@ -100,7 +100,7 @@ namespace
 	constexpr const char* kReflectionPresetTooltips[4][2] = {
 		{ "Low: only mirror-like surfaces trace (roughness fade 0.15-0.35: polished floors, calm water, metal); off-screen hits use",
 			"  the cubemap guess (no material capture, no texture copies, no shading pass). Cheapest (estimate: a third to half of High's cost)." },
-		{ "Medium: roughness fade 0.25-0.50; off-screen hits shaded with their own texture, lamps and glow, but no reflected characters",
+		{ "Medium: roughness fade 0.25-0.50; off-screen hits shaded with their own texture, lights and glow, but no reflected characters",
 			"  and no sun shadow ray (reflected shadows are lit). Estimate: 60-75 % of High's cost." },
 		{ "High (the 48h defaults): roughness fade 0.30-0.65; everything on, including reflected characters and the sun shadow ray.", "" },
 		{ "Ultra: High plus a wider roughness fade (0.40-0.80: satin and worn surfaces too) and rays past the SSR distance limit.",

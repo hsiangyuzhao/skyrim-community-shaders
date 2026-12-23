@@ -337,7 +337,7 @@ struct PerformanceOverlay : OverlayFeature
 	void DrawViewOptions();
 	/// @brief (batch 36e) Per-dispatch timing of the SSRT denoiser chain (Util::DenoiserTimers).
 	void DrawDenoiserTable(const PerfView::ViewConfig& a_cfg);
-	/// @brief (batch 37a) Sun cascade setup (count, distances, texel size), character and lamp shadow maps.
+	/// @brief (batch 37a) Sun cascade setup (count, distances, texel size), character and light shadow maps.
 	void DrawShadowInfo();
 	/// @brief A collapsible section whose open state lives in the settings (so it is saved).
 	static bool Section(const char* a_label, bool& a_open, const char* a_tooltip = nullptr);

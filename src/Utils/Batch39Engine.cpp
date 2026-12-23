@@ -578,7 +578,8 @@ namespace Batch39Engine
 		if (!lightCasterCull || g_cullCameraCheck.stopped || !a_light || !globals::state)
 			return;
 		// What the rule relies on (the mask pass, its cleared channels, the light's fields) was read off SkyrimSE.exe 1.5.97 only.
-		if (!REL::Module::IsSE())
+		static const bool verified = !REL::Module::IsVR() && REL::Module::get().version() == SKSE::RUNTIME_SSE_1_5_97;
+		if (!verified)
 			return;
 		// The root camera object itself: this early in the frame nothing has been uploaded for it yet (UpscalingCamera::GetWorldCamera).
 		const auto* camera = UpscalingCamera::GetWorldCamera().rootCamera;

@@ -264,7 +264,7 @@ void RayTracing::DrawPointLightPage()
 		ImGui::EndDisabled();
 		ImGui::SliderFloat("Hair Shadow Density", &settings.VisHairDensity, 0.0f, 1.0f, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("How much light one layer of ray-traced hair stops where it is fully strands, for the sun and the lamps: a character's own hair");
+			ImGui::Text("How much light one layer of ray-traced hair stops where it is fully strands, for the sun and the lights: a character's own hair");
 			ImGui::Text("  as well as other people's. 1: every strand stops all of it. 0.5: a single layer lets half through, two layers a");
 			ImGui::Text("  quarter, three an eighth. 0: hair cards cast no shadow, where cut-outs are tested. Needs Hair on Ray traced in Objects in Ray Tracing.");
 		}
@@ -279,7 +279,7 @@ void RayTracing::DrawPointLightPage()
 		ImGui::SliderFloat("Skin: Shallow Relief Tolerance", &settings.SkinReliefTolerance, 0.0f, Settings::kSkinReliefMax, "%.2f units", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("How low a bump of a character's own low-poly skin may be before it shadows the skin next to it, in game units (0.10 is about");
-			ImGui::Text("  1.4 mm). The shadow rays of skin (body, hands, face) start this far above the mesh, for the sun and the lamps alike, so the");
+			ImGui::Text("  1.4 mm). The shadow rays of skin (body, hands, face) start this far above the mesh, for the sun and the lights alike, so the");
 			ImGui::Text("  small angular dark patches beside the nose and mouth go away. The game's own shadow map ignores about 0.05 - 0.10 on a face.");
 			ImGui::Text("0: off, the rays start right on the mesh. Default 0.10.");
 			ImGui::Text("Higher: more likely to leak light in creases (neck, under the breasts, ankles) and to thin the shadows of single hair strands.");
@@ -941,7 +941,7 @@ void RayTracing::DrawAOPage()
 			ImGui::Checkbox("AO: Ray Tracing Owns Direct-Light Occlusion", &OcclusionOwners::settings.AoRtOwnsDirect);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("On (default): per light and per pixel, a light whose shadow the ray tracer answered this frame (the sun inside the");
-				ImGui::Text("  ray-traced area, a lamp whose ray or remainder sample shadowed it) is no longer darkened a second time by ambient");
+				ImGui::Text("  ray-traced area, a light whose ray or remainder sample shadowed it) is no longer darkened a second time by ambient");
 				ImGui::Text("  occlusion or contact AO: the ray-traced shadow already holds that occluder. Lights without a ray-traced answer keep");
 				ImGui::Text("  the AO exactly as before; ambient light always keeps it. Screen-space AO needs Screen Space GI; trees' baked vertex AO");
 				ImGui::Text("  follows the same rule with ray tracing alone (indoors and outdoors).");
@@ -953,7 +953,7 @@ void RayTracing::DrawAOPage()
 			else if (!AoDirectOwnerCompiled())
 				ImGui::TextDisabled("Status: not running -- Screen Space GI is not loaded");
 			else
-				ImGui::TextDisabled("Status: running; this frame's sun %s ray-traced", sunMaskWrittenThisFrame ? "is" : "is not (lamps only, where traced)");
+				ImGui::TextDisabled("Status: running; this frame's sun %s ray-traced", sunMaskWrittenThisFrame ? "is" : "is not (other lights only, where traced)");
 			ImGui::Checkbox("Micro-Shadows for Material AO", &OcclusionOwners::settings.MicroShadows);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("On (default): a PBR material's own AO map (seams, rivets, weave: occlusion finer than the ray tracer resolves) darkens");

@@ -125,7 +125,7 @@ void RayTracing::DrawFamilyItem(Family a_family)
 			break;
 		case Family::kBeyondLimit:
 			ImGui::Text("On: characters past the 16 traced ones keep a shadow from simple capsules (the game's own ragdoll shapes), and a character");
-			ImGui::Text("  that is dropped or added fades over half a second. Off: their shadow disappears at once under lamps.");
+			ImGui::Text("  that is dropped or added fades over half a second. Off: their shadow disappears at once under lights other than the sun.");
 			break;
 		case Family::kFogThisFrame:
 			ImGui::Text("On: the fog's light shafts use this frame's shadows (no one-frame lag behind moving torches), and a light past the four the");
@@ -133,7 +133,8 @@ void RayTracing::DrawFamilyItem(Family a_family)
 			ImGui::Text("  Off by default until its in-game F7 check (D2 cost audit: a new wait between the queues; F7 fog_sync_gpu_ms).");
 			break;
 		default:
-			ImGui::Text("On: lamp shadows on water use this frame's water surface and the water's own lights. Off: last frame's surface and the");
+			ImGui::Text("On: light shadows on water (candles, torches, fireplaces, window light, spells) use this frame's water surface and the");
+			ImGui::Text("  water's own lights. Off: last frame's surface and the");
 			ImGui::Text("  lights of the bed below. Changing it the first time recompiles the water shaders.");
 			break;
 		}

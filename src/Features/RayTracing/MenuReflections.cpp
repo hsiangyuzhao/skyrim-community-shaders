@@ -185,7 +185,7 @@ void RayTracing::DrawReflectionsPage()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Off (default; 53k, for A/B): on the roughest surfaces that trace one pixel of every 2x2, the corner order repeats every 8");
 			ImGui::Text("  frames in a scattered order (diagonal corners in turn) instead of the 4-frame raster order. Offline about 1 %% more grain on");
-			ImGui::Text("  plain scenes, none on bright lamps; try it if you see a steady 4-frame shimmer or 4-frame stutter. Off: as 53j.");
+			ImGui::Text("  plain scenes, none on bright lights; try it if you see a steady 4-frame shimmer or 4-frame stutter. Off: as 53j.");
 		}
 		ImGui::Checkbox("Trace Only Where the Screen Missed", &settings.ReflectionsTraceMissed);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -194,18 +194,19 @@ void RayTracing::DrawReflectionsPage()
 			ImGui::Text("  most rays are saved. A spot that just came into view keeps the cubemap for one frame; after a camera cut or a");
 			ImGui::Text("  resolution change every candidate pixel traces for that frame. Off: as 53j (every candidate pixel traces).");
 		}
-		ImGui::Checkbox("Lamps Only on Smooth Surfaces", &settings.ReflectionsLampsSmoothOnly);
+		ImGui::Checkbox("Lights Only on Smooth Surfaces", &settings.ReflectionsLampsSmoothOnly);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On (default, 53k): lamps light off-screen reflected surfaces (and get their shadow ray) only for reflections on smooth");
+			ImGui::Text("On (default, 53k): lights (candles, torches, fireplaces, window light, spells) shine on off-screen reflected surfaces");
+			ImGui::Text("  (and get their shadow ray) only for reflections on smooth");
 			ImGui::Text("  surfaces (roughness below 0.3) and on water. Blurry reflections on rougher surfaces get the sun and the sky light");
-			ImGui::Text("  only: slightly darker near lamps at night there, much cheaper. Off: as 53j.");
+			ImGui::Text("  only: slightly darker near lights at night there, much cheaper. Off: as 53j.");
 		}
 		// (53h) The fixes after the 53f feedback, one switch each (default on; off = exactly 53g for that part).
 		ImGui::Checkbox("Brightness Fix", &settings.ReflectionsBrightnessFix);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On (default): off-screen hits are lit the way the game lights the real surface: the sun and lamps get Linear Lighting's");
+			ImGui::Text("On (default): off-screen hits are lit the way the game lights the real surface: the sun and lights get Linear Lighting's");
 			ImGui::Text("  diffuse multiplier (53f left it out, so reflective floors and wet stone came out about 2.5x too bright), the sun's extra");
-			ImGui::Text("  multiplier only outdoors, and lamp fall-off exactly as the game's lighting. Off: as 53g.");
+			ImGui::Text("  multiplier only outdoors, and light fall-off exactly as the game's lighting. Off: as 53g.");
 		}
 		ImGui::Checkbox("Automatic Brightness", &settings.ReflectionsAutoBrightness);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -482,7 +483,7 @@ void RayTracing::DrawReflectionsPage()
 			ImGui::Checkbox("Terrain in RT Scene (reflections only)", &settings.ReflectionsTerrain);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("On (all presets): the ground of the loaded cells goes into the ray-traced scene for the reflection rays only (a separate");
-				ImGui::Text("  layer no shadow or ambient-occlusion ray sees: sun shadows, lamp shadows and RTAO stay exactly the same).");
+				ImGui::Text("  layer no shadow or ambient-occlusion ray sees: sun shadows, light shadows and RTAO stay exactly the same).");
 				ImGui::Text("  Takes effect only while RT Reflections is not Off. (53j) It does NOT show in the BLAS Coverage debug view: that view tests the");
 				ImGui::Text("  shadow scene, which has no terrain, so the ground stays magenta there even while it is in the reflection scene.");
 				ImGui::Text("  Off: reflection rays pass through hills (on water they may show sky where a hill should be); saves its video memory.");
@@ -555,7 +556,7 @@ void RayTracing::DrawReflectionsPage()
 				if (auto _tt = Util::HoverTooltipWrapper()) {
 					ImGui::Text("Gap Fill + Capture Materials. What a reflection ray that hits something OFF screen shows (hits on screen always take the");
 					ImGui::Text("  screen's own colour):");
-					ImGui::Text("  Material (Medium - Ultra): the hit's own texture, lit by the sun (with a shadow ray), the sky light, the lamps and its own");
+					ImGui::Text("  Material (Medium - Ultra): the hit's own texture, lit by the sun (with a shadow ray), the sky light, the lights and its own");
 					ImGui::Text("    glow. Where its data is missing (texture copy still pending, no material, captured before) it fades to the cubemap guess;");
 					ImGui::Text("    new copies fade in over about half a second, so nothing pops.");
 					ImGui::Text("  Cubemap Approx (Low): as 48f (the dynamic cubemap where its stored point matches, else the cubemap without sky).");
@@ -567,33 +568,34 @@ void RayTracing::DrawReflectionsPage()
 					ImGui::Text("  are dark. A small extra cost on the ray-tracing GPU queue. Off (Low, Medium): every hit facing the sun is lit (no shadows");
 					ImGui::Text("  in the reflection).");
 				}
-				ImGui::Checkbox("Material Hits: Lamps", &settings.ReflectionsShadeLights);
+				ImGui::Checkbox("Material Hits: Lights", &settings.ReflectionsShadeLights);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("On (Medium - Ultra): lamps, torches and fires (Light Limit Fix's lights) light the hits too (no lamp shadows). Off: only");
+					ImGui::Text("On (Medium - Ultra): Light Limit Fix's lights (candles, torches, fireplaces, window light, spells) shine on the hits too");
+					ImGui::Text("  (no light shadows). Off: only");
 					ImGui::Text("  the sun and the sky light (cheaper in towns at night).");
 				}
 				// (53h) Not part of the presets.
 				ImGui::Checkbox("Shadows for Off-screen Hits", &settings.ReflectionsOffscreenShadows);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("On (default; not part of the presets): reflected off-screen surfaces get shadows from the strongest lamp near them (one");
-					ImGui::Text("  more ray per hit, only where that lamp carries a real share of the light there, so rain outdoors costs little), and in");
-					ImGui::Text("  Interior Sun cells the sun ray above runs indoors too (sunlight through windows). Needs Material Hits: Lamps / Sun");
-					ImGui::Text("  Shadow Ray. Off: as 53g (lamps unshadowed, no sun ray indoors).");
+					ImGui::Text("On (default; not part of the presets): reflected off-screen surfaces get shadows from the strongest light near them (one");
+					ImGui::Text("  more ray per hit, only where that light carries a real share there, so rain outdoors costs little), and in");
+					ImGui::Text("  Interior Sun cells the sun ray above runs indoors too (sunlight through windows). Needs Material Hits: Lights / Sun");
+					ImGui::Text("  Shadow Ray. Off: as 53g (lights unshadowed, no sun ray indoors).");
 				}
 				// (53k) Both lamp loops (the strongest-lamp search for the shadow ray and the shading of the hits).
 				ImGui::Indent();
 				ImGui::BeginDisabled(!settings.ReflectionsShadeLights);
-				ImGui::Checkbox("Lamps in Reflections: Nearest 16 Only", &settings.ReflectionsLampsNearest16);
+				ImGui::Checkbox("Lights in Reflections: Nearest 16 Only", &settings.ReflectionsLampsNearest16);
 				ImGui::EndDisabled();
 				ImGui::Unindent();
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("On (default, 53k): each reflected off-screen surface looks only at the lamps whose light reaches its spot (a coarse");
-					ImGui::Text("  grid sorts the lamps by area; at most the 16 strongest there), instead of every lamp in Light Limit Fix's list (towns at");
-					ImGui::Text("  night: often 40 - 128) for every surface. A surface no lamp reaches skips the lamps at once. A lamp adding less than");
-					ImGui::Text("  0.5 %% of what the sun (in its shadow: none) and the sky give that surface is left out. Where 16 lamps or fewer reach a");
-					ImGui::Text("  spot, the same lamps light it as before. Off: as 53j (every lamp, every surface).");
+					ImGui::Text("On (default, 53k): each reflected off-screen surface looks only at the lights that reach its spot (a coarse");
+					ImGui::Text("  grid sorts the lights by area; at most the 16 strongest there), instead of every light in Light Limit Fix's list (towns at");
+					ImGui::Text("  night: often 40 - 128) for every surface. A surface no light reaches skips them at once. A light adding less than");
+					ImGui::Text("  0.5 %% of what the sun (in its shadow: none) and the sky give that surface is left out. Where 16 lights or fewer reach a");
+					ImGui::Text("  spot, the same lights are used as before. Off: as 53j (every light, every surface).");
 					if (shadeLampAll > 0)
-						ImGui::Text("Last shading pass: %u lamps in the list; at most %u reach one grid cell (%u cells over 16).", shadeLampAll,
+						ImGui::Text("Last shading pass: %u lights in the list; at most %u reach one grid cell (%u cells over 16).", shadeLampAll,
 							shadeLampGrid.maxPerCell, shadeLampGrid.overflowCells);
 				}
 				// (48h)

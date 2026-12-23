@@ -25,6 +25,13 @@
  *  - paraboloid maps draw straight lines between projected vertices. The projection is stereographic, so a cone that does not contain the
  *    far pole maps to a disc and the drawn triangle stays inside the cone, but its depth is interpolated: a receiver on the cone's rim may be
  *    shadowed from d - R on, at most sqrt(2) R from C. Casters whose cone contains a pole that is the far one of a drawn map are kept;
+ *  - an omni light's two maps share one texture, edge to edge, and meet where both look along the light's up axis: up in one half, DOWN in the
+ *    other. A lookup next to that seam reads the other half, so a caster can darken receivers on the opposite side of the light. Only casters
+ *    that touch the plane between the halves are drawn there, and those are kept. How near counts: the comparison reads up to half a texel past
+ *    the seam, 2 / size radians (0.5 units at 1000 units and 4096 texels); r already holds filterAngle x d, 24 times that. A receiver up to 1
+ *    unit behind its half's plane also reads past it (without the filter disc), by 1 / |AP| radians: at most 1 / (d - R) for a caster in front
+ *    of it, and as the ball must stay clear of the light (d > sqrt(2) R) that is below 3.5 / d, which kSeamLeak units at distance d cover.
+ *    A hemisphere light has a texture slice of its own and the engine clamps lookups at its edges: no seam;
  *  - a spot light's mask has no test for receivers behind the light. They read the map mirrored through A: the mirrored set (k <= 0) has to be
  *    outside the view as well.
  * The one place where the map does not matter: a spot light's mask is visibility x (1 - (distance from the map's centre)^falloff). With falloff > 0
@@ -69,6 +76,7 @@ namespace ShadowCasterCull
 	};
 
 	inline constexpr float kFilterReach = 2.0f;   ///< texels beyond the filter's own disc: the comparison's four texels, the rasteriser's texel centres
+	inline constexpr float kSeamLeak = 4.0f;      ///< units: what lies this near the plane between an omni light's halves can show in the other one
 	inline constexpr float kSeamOffset = 6.0f;    ///< units: receivers up to 1 unit behind a paraboloid map's plane read it past its edge
 
 	/// A spot light from its shadow camera: the view edges as tangents, the mask's falloff exponent, the shadow map's size in texels and
@@ -250,6 +258,8 @@ namespace ShadowCasterCull
 			r *= 1.4143f;
 			const float along = Dot(v, c.axis);
 			if (dd - along * along <= r * r && (c.bothHalves || along < 0.0f))
+				return false;
+			if (c.bothHalves && std::abs(along) <= r + kSeamLeak)
 				return false;
 		} else {
 			// Wholly outside the spot light's cone: it only changes the map where the mask is 0 either way.

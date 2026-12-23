@@ -260,7 +260,7 @@ namespace
 	constexpr std::uint32_t kReflectTraceWater = 16u, kReflectTraceLeavesSolid = 64u, kReflectTraceNoPlayer = 128u;  // (53f) + water class (stride in bits 8-11), leaves solid, no player
 	constexpr std::uint32_t kReflectTraceWaterFill = 32u;  // (53j) Water: Fill Newly Uncovered Water (TraceReflectCS kFlagWaterFill)
 	constexpr std::uint32_t kReflectTraceLampRay = 4096u;  // (53h) Shadows for Off-screen Hits: the strongest lamp's shadow ray (RT_MATERIAL, t9)
-	constexpr std::uint32_t kReflectTraceLampNear = 8192u;  // (53k) Lamps in Reflections: Nearest 16 Only (TraceReflectCS kFlagLampNear)
+	constexpr std::uint32_t kReflectTraceLampNear = 8192u;  // (53k) Lights in Reflections: Nearest 16 Only (TraceReflectCS kFlagLampNear)
 	constexpr std::uint32_t kReflectTraceRangeLimit = 16384u, kReflectTraceRoughSolid25 = 32768u, kReflectTraceLampsSmooth = 65536u;  // (53k)
 	constexpr std::uint32_t kReflectTraceSunAlpha = 0x20000u, kReflectTraceVertexColor = 0x40000u;  // (53o) Shading Matches Screen: Leaves, Vertex Colour
 	constexpr std::uint32_t kReflectTraceCharNormal = 0x80000u, kReflectTraceSunAlphaAll = 0x100000u;  // (53p) Characters Facing the Ray, Sun Through Leaves
@@ -9607,7 +9607,7 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 		c.sun[a] = sunLength > 1e-6f ? toSun[a] / sunLength : 0.0f;
 	c.sun[3] = sunRay ? 1.0f : 0.0f;
 	reflectSunRayThisFrame = sunRay;
-	// (53h) The strongest lamp's shadow ray (material variant, with Material Hits: Lamps): the lamp list for t9 and the flag.
+	// (53h) The strongest lamp's shadow ray (material variant, with Material Hits: Lights): the lamp list for t9 and the flag.
 	reflectLampRayThisFrame = false;
 	reflectInput.lampWords = nullptr;
 	reflectInput.lampWordCount = 0;
@@ -9860,7 +9860,7 @@ float RayTracing::OffscreenBrightness() const
 
 RayTracing::LampGridInfo RayTracing::BuildLampGrid(const std::vector<LampSphere>& a_lamps, std::vector<std::uint32_t>& io_words)
 {
-	// (53k) Lamps in Reflections: Nearest 16 Only. A uniform grid over every lamp's radius sphere (camera-relative), at most 16 x 16 x 8 cells of
+	// (53k) Lights in Reflections: Nearest 16 Only. A uniform grid over every lamp's radius sphere (camera-relative), at most 16 x 16 x 8 cells of
 	// at least 128 units; each cell lists the lamps whose sphere touches its box (in list order) -- at most kReflectNearLamps: past that the
 	// ones with the most light at the cell's centre (luminance / distance^2), counted as overflow. Appended to io_words (uint4-aligned):
 	// G0 (origin xyz, cell size as floats), G1 (cells x, y, z, total), the cell words (first << 8 | count; 4 per uint4), the indices (4 per uint4).
@@ -9995,7 +9995,7 @@ bool RayTracing::BuildReflectLamps(const RayTracingRT::FrameInput& a_input, floa
 	reflectLampReach = 0.0f;
 	if (picks.empty())
 		return false;
-	// (53k) Lamps in Reflections: Nearest 16 Only keeps 53j's list (the lamp grid appended below limits each hit to the lamps that reach it).
+	// (53k) Lights in Reflections: Nearest 16 Only keeps 53j's list (the lamp grid appended below limits each hit to the lamps that reach it).
 	const bool nearOnly = settings.ReflectionsLampsNearest16;
 	if (picks.size() > kMaxLamps) {
 		std::nth_element(picks.begin(), picks.begin() + kMaxLamps, picks.end(), [](const Pick& a, const Pick& b) { return a.key < b.key; });
@@ -10272,7 +10272,7 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	auto& llf = globals::features::lightLimitFix;
 	const bool sky = skylighting.loaded && skylighting.texProbeArray && skylighting.texProbeArray->srv && skylighting.stbn_vec3_2Dx1D_128x128x64;
 	bool lamps = settings.ReflectionsShadeLights && llf.loaded && llf.lights && llf.lights->srv && llf.lightCount > 0;
-	// (53k) Lamps in Reflections: Nearest 16 Only: the lamp grid over LLF's list (t17); BuildShadeLamps false (no buffer): the full loop as 53j.
+	// (53k) Lights in Reflections: Nearest 16 Only: the lamp grid over LLF's list (t17); BuildShadeLamps false (no buffer): the full loop as 53j.
 	shadeLampAll = lamps ? llf.lightCount : 0u;
 	shadeLampCount = shadeLampAll;
 	const bool nearLamps = lamps && settings.ReflectionsLampsNearest16 && BuildShadeLamps();
@@ -10744,7 +10744,7 @@ RayTracing::RecordViews RayTracing::CurrentRecordViews() const
 
 bool RayTracing::BuildShadeLamps()
 {
-	// (53k) Lamps in Reflections: Nearest 16 Only. The lamp grid over Light Limit Fix's list as uploaded this frame (lastLights mirrors its buffer;
+	// (53k) Lights in Reflections: Nearest 16 Only. The lamp grid over Light Limit Fix's list as uploaded this frame (lastLights mirrors its buffer;
 	// positions relative to its eye = this frame's camera, as ReflectShadeCS reads them). The shader indexes LLF's own buffer (t13) through it,
 	// so with <= 16 lamps reaching a hit it adds exactly the lamps 53j added, in the same order. Disabled lights are left out (the loop skips
 	// them). False: no buffer (the caller keeps 53j's full loop).
