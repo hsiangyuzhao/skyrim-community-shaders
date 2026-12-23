@@ -123,36 +123,24 @@ static const uint kCapDynamic = 32u;   // a character / moving instance blocked 
 static const uint kFlagNoiseGrid = 32768u;
 static const uint kFlagOwnNotDynamic = 65536u;  // (53c) Own Body Is Not a Moving Occluder (see the top)
 static const uint kFlagNearDynamic = 131072u;   // (53c) Only Near Hits Shorten the Detail History (see the top)
-// (R1 / R2, specs\spec-r1-r2.md) The new rules: every ray from the surface itself, TMin 0 (kFlagRayStart); the character table (kFlagCharTable: the
-// hidden third-person body is told by identity, not by distance). On a character pixel the rays start at the traced mesh's own point and only the
-// triangle they start on is skipped (by id); no outward shift, no inner-side release.
-static const uint kFlagRayStart = 262144u;
-static const uint kFlagCharTable = 524288u;
-static const uint kFlagActorMarks = 1048576u;  // DepthMask's two low bits are marks (RayOrigin.hlsli kRulesMarks)
-// (fix54m) The R1 fixes (Diagnostics > New Rules), read only by the new rules' variants. kFlagOwnSheer: a skin pixel's AO ray passes its own
+// (R1 / R2, specs\spec-r1-r2.md) Every ray starts on the surface itself, TMin 0; the hidden third-person body is told by identity, not by distance. On a
+// character pixel only the triangle the rays start on is skipped (by id).
+// (fix54m) The own sheer garment: a skin pixel's AO ray passes its own
 // character's non-hair cut-out garment (a sheer bodysuit, stockings: a closed shell 0.05 - 0.5 u above the skin, which the new TMin 0 start now
 // sees from inside) with the transmittance 1 - coverage x strength (strength = Own Clothing Cut-outs: Shadow Strength x 255 in bits 24 - 31): the
 // 53al rule the sun and the points already apply to the same garment (Visibility.hlsli VisClothBlocks, Williams 1983 prefiltered coverage), here
 // resolved as its expected value (Heitz et al. 2016 / DXR any-hit translucency: scale the visibility and let the ray go on) instead of the
-// binary alpha test that closed the whole hemisphere. Opaque hits still block. kFlagRoSheet / kFlagRoTrust: RayOrigin.hlsli kRoFixSheet / kRoFixTrust.
-static const uint kFlagOwnSheer = 0x200000u;
-static const uint kFlagRoSheet = 0x400000u;
-static const uint kFlagRoTrust = 0x800000u;
+// binary alpha test that closed the whole hemisphere. Opaque hits still block.
 static const uint kSheerStrengthShift = 24u;
 #include "RayOrigin.hlsli"
 #include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 #	include "../../../../package/Shaders/Common/OctNormal.hlsli"  // (A2) OctDecodeHalf2 (the smooth normals)
 static const uint kAoKeys = 0x7FFFFFu;   // (R2) an instance key without the carried group bit (Visibility.hlsli kCarriedKey)
-static bool g_aoRules = false;           // kFlagRayStart
 // A cut-out of the receiving character within the old near range of a cut-out receiver: its twin and layers, R3's (spec-r1-r2 A12).
-#define AO_OWN_CARD(q, t) (g_aoRules && g_roRecvCard && t < RayOriginCardNearRange(C.Extra.x) && ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u)
-static float3 g_aoCharShift = 0.0;        // the character ray's start less the scene ray's (a character pixel: the traced mesh's point)
-static float g_aoCharTMin = 0.0;         // kMismatchTMin on a marked character pixel the probe misses
-static RaySurface g_aoSurf;              // (U2) the pixel's receiving surface for the ray segment (the segment's arm)
-static uint g_aoCharMask = 0x06u;        // the character ray's mask (view model: the other actors)
+#define AO_OWN_CARD(q, t) (g_roRecvCard && t < RayOriginCardNearRange(C.Extra.x) && ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u)
+static RaySurface g_aoSurf;              // (U2) the pixel's receiving surface for the ray segment
+static uint g_aoCharMask = 0x06u;        // the receiver probe's and the character ray's mask
 static const uint kMaxDetailRays = 4u;
-static const float kSelfProbe = kRoProbeReach; // (47h, A2: RayOrigin.hlsli) CharacterAt: the probe reaches this far to either side of the pixel (units)
-static const float kSelfGrazeOffset = kRoOldAoGraze;    // (47h) extra ray start offset at a character pixel for a ray along the surface (units)
 
 #if defined(RT_ALPHA)
 static const uint kAlphaCandidateBudget = 8u;   // per ray; past it the ray counts as blocked (bounded cost)
@@ -178,15 +166,14 @@ SamplerState AlphaSampler : register(s0);
 
 // (S1.3 C1) The cut-out test is RayLib's (RayLibAlpha.hlsli), with the RTAO rule: no texel floor, the copy layers at mip 0.
 // (R3, spec-r3-r5 section 1.5) The dropped hair draw copy and duplicate sheets never block here.
-#	define RL_ALPHA_COVERAGE  // (fix54m) kFlagOwnSheer
+#define RL_ALPHA_COVERAGE  // (fix54m) AO_OWN_SHEER
 #define RL_ALPHA_SKIP_COPIES
 #include "RayLibAlpha.hlsli"
-// (fix54m, kFlagOwnSheer) The receiver's own non-hair character cut-out over a skin receiver (not a card: AO_OWN_CARD keeps those), tested in the
+// (fix54m) The receiver's own non-hair character cut-out over a skin receiver (not a card: AO_OWN_CARD keeps those), tested in the
 // AO character filters (RayLibFilters.inl): its transmittance multiplies g_aoSheerT and the ray goes on.
-static bool g_aoSheer = false;
 static float g_aoSheerStrength = 0.0;
 static float g_aoSheerT = 1.0;
-#	define AO_OWN_SHEER(q, id) (g_aoSheer && !g_roRecvCard && ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u && (AlphaInfos[(id) - 1u].Flags & 5u) == 4u)
+#define AO_OWN_SHEER(q, id) (!g_roRecvCard && ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u && (AlphaInfos[(id) - 1u].Flags & 5u) == 4u)
 float AoSheerTransmit(uint a_id, uint a_prim, float2 a_bary, float a_footprint)
 {
 	float alpha;
@@ -287,54 +274,13 @@ bool SphereOnSegment(float3 origin, float3 dir, float tMax, float4 sphere)
 	return dot(closest, closest) <= sphere.w * sphere.w;
 }
 
-// (47h) The character this pixel shows, for the self-occlusion fix (kFlagSelfFix): valid = the pixel is on a traced character,
-// owner = its key (the instances' InstanceContributionToHitGroupIndex, Backend), outerFront = CandidateTriangleFrontFace() of its
-// triangles seen from outside (the side the probe met first). Only the opaque instances (ID 0) count: hair cards are two-sided.
+// (47h) The character this pixel shows: valid = the pixel is on a traced character,
+// owner = its key (the instances' InstanceContributionToHitGroupIndex, Backend).
 struct SelfInfo
 {
 	bool valid;
 	uint owner;
-	bool outerFront;
 };
-
-// (S1.3 C4) A probe on RayLib's core (decision 2): row kChar, filter RL_F_AO_PROBE_CHARACTER (its logic in RayLibFilters.inl).
-#define RL_ROW kChar
-#define RL_FILTER RL_F_AO_PROBE_CHARACTER
-#define RL_ALL_CANDIDATES
-#define RL_SIGNATURE bool ProbeCharacter(float3 origin, float3 dir, out uint o_owner, out bool o_front)
-#define RL_ORIGIN origin
-#define RL_DIR dir
-#define RL_TMIN 0.0
-#define RL_TMAX 2.0 * kSelfProbe
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK kCharacterMasks
-#include "RayLibTrace.inl"
-
-SelfInfo CharacterAt(float3 P, float3 V, float3 N)
-{
-	SelfInfo s;
-	s.valid = false;
-	s.owner = 0u;
-	s.outerFront = true;
-	// Along the view ray from the camera side first (the surface the camera sees), else along the normal (silhouettes, where the
-	// traced mesh is off the drawn one sideways).
-	if (ProbeCharacter(RayOriginAlong(P, V, kSelfProbe), -V, s.owner, s.outerFront) || ProbeCharacter(RayOriginAlong(P, N, kSelfProbe), -N, s.owner, s.outerFront))
-		s.valid = true;
-	return s;
-}
-
-// (R1) The receiver probe (Visibility.hlsli ReceiverProbe without the surface records): of the character surfaces within a_tol of the pixel, the
-// one nearest to it, cut-outs where their alpha test keeps them.
-#define RL_ROW kChar
-#define RL_FILTER RL_F_FLAT_RECEIVER
-#define RL_SIGNATURE bool ReceiverProbe(float3 origin, float3 dir, float a_tol, float a_footprint, out uint o_owner, out bool o_front, out float3 o_hit)
-#define RL_ORIGIN origin
-#define RL_DIR dir
-#define RL_TMIN max(kSelfProbe - a_tol, 0.0)
-#define RL_TMAX kSelfProbe + a_tol
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK g_aoCharMask
-#include "RayLibTrace.inl"
 
 // (U1-2) The receiving surface's entry (SurfaceHit.hlsli): the character surface records and table with the deformation versions (Backend
 // kDynPointCharSurf / kDynPointCharTable: two more ranges of this pass's descriptor table, no root DWORD).
@@ -348,14 +294,10 @@ bool PointInSphere(float3 P, float4 sphere)
 	return sphere.w > 0.0 && dot(d, d) <= sphere.w * sphere.w;
 }
 
-// (47h) Visibility() / ClosestBlocker() against the characters for a pixel that is a character (SelfInfo), over [tStart, tMax] as
-// the 47g ray (tStart >= Extra.x, the character TMin). The query starts at 0 so the ray's entries before the TMin are seen too;
-// every candidate comes back (forced non-opaque). Rules, as 47g except one: an opaque hit (ID 0) in [tStart, tMax] blocks -- unless it
-// is the pixel's own character seen from its inner side and the ray did not enter that character before the TMin (Extra.x): then the
-// ray started inside its own traced mesh (the traced copy sits a little off the drawn one) and is leaving it, a false hit. With an
-// entry before the TMin it is the far side of a nearby part of the same body (the other leg, an arm), real contact, as in 47g. The
-// candidates come in no order, so such inner-side hits wait for the end. Alpha-tested instances as in Visibility / ClosestBlocker.
-// (53c) o_own: the blocking hit is on the pixel's own character (the committed hit's key, the own inner-side hit, or, past the alpha
+// (47h) Visibility() / ClosestBlocker() against the characters for a pixel that is a character (SelfInfo), over [tStart, tMax]: every
+// candidate comes back (forced non-opaque); the receiving triangle is left out by its id, every other opaque hit blocks, entry or exit. Alpha-tested
+// instances as in Visibility / ClosestBlocker.
+// (53c) o_own: the blocking hit is on the pixel's own character (the committed hit's key, or, past the alpha
 // budget, the candidate it stopped at).
 // (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_AO_CHARACTER_VISIBILITY_SELF (its rule logic in RayLibFilters.inl).
 #define RL_ROW kChar
@@ -369,7 +311,7 @@ bool PointInSphere(float3 P, float4 sphere)
 #define RL_MASK g_aoCharMask
 #include "RayLibTrace.inl"
 
-// (53c) o_own: the nearest blocker is on the pixel's own character (its committed hit's key, or the own inner-side hit).
+// (53c) o_own: the nearest blocker is on the pixel's own character (its committed hit's key).
 // (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_AO_CHARACTER_CLOSEST_SELF (its rule logic in RayLibFilters.inl).
 #define RL_ROW kChar
 #define RL_FILTER RL_F_AO_CHARACTER_CLOSEST_SELF
@@ -384,7 +326,7 @@ bool PointInSphere(float3 P, float4 sphere)
 
 
 // One segment [tMin, tMax] of a direction: the scene, then (still open and passing a character's bounds) the characters
-// (their ray starts at least Extra.x along). The darker of the two; tHit = where it was blocked. Counts its rays.
+// The darker of the two; tHit = where it was blocked. Counts its rays.
 // (53c) dyn: the caller passes the flag of the segment's range (dynNear for [0, D]; for [D, L] a local that goes to dynFar, or to the
 // one 47n flag without kFlagNearDynamic); with kFlagOwnNotDynamic a block by the pixel's own character does not set it.
 float Segment(float3 origin, float3 dir, float tMin, float tMax, float footprint, uint flags, bool characters, SelfInfo self, inout uint rays, out float tHit,
@@ -395,7 +337,7 @@ float Segment(float3 origin, float3 dir, float tMin, float tMax, float footprint
 	rays += 1u;
 	// (R1) Blocked close to its start: again from the traced surface (RayOrigin.hlsli).
 	float3 again;
-	[branch] if (g_aoRules && v == 0.0 && !self.valid && WorldRestart(dir, tHit, kSceneMask, again))
+	[branch] if (v == 0.0 && !self.valid && WorldRestart(dir, tHit, kSceneMask, again))
 	{
 		dyn = dynIn;
 		v = Visibility(again, dir, tMin, tMax, kSceneMask, footprint, flags, tHit, dyn);
@@ -403,16 +345,15 @@ float Segment(float3 origin, float3 dir, float tMin, float tMax, float footprint
 	}
 	[branch] if (v > 0.0 && characters && (SphereOnSegment(origin, dir, tMax, C.Spheres[0]) || SphereOnSegment(origin, dir, tMax, C.Spheres[1])))
 	{
-		const float charTMin = g_roSegArm ? kRaySegTMin : (g_aoRules ? g_aoCharTMin : RayOriginOldCharTMin(C.Extra.x));  // (U2-2) the segment's TMin in its arm
 		float tCharacter;
 		bool unused = false;
 		bool own = false;  // (53c)
-#if defined(AO_OWN_SHEER)
+#if defined(RT_ALPHA)
 		g_aoSheerT = 1.0;  // (fix54m) the own sheer garment's transmittance on this ray (CharacterVisibilitySelf)
 #endif
-		const float vb = self.valid ? CharacterVisibilitySelf(origin + g_aoCharShift, dir, max(tMin, charTMin), tMax, footprint, flags, self, tCharacter, own) :
-		                              Visibility(origin + g_aoCharShift, dir, max(tMin, charTMin), tMax, g_aoCharMask, footprint, flags, tCharacter, unused);
-#if defined(AO_OWN_SHEER)
+		const float vb = self.valid ? CharacterVisibilitySelf(origin, dir, max(tMin, kRaySegTMin), tMax, footprint, flags, self, tCharacter, own) :
+		                              Visibility(origin, dir, max(tMin, kRaySegTMin), tMax, g_aoCharMask, footprint, flags, tCharacter, unused);
+#if defined(RT_ALPHA)
 		const float vc = vb * g_aoSheerT;
 #else
 		const float vc = vb;
@@ -468,9 +409,7 @@ uint2 SwizzledGroup(uint2 a_group)
 	const int2 p = int2(SwizzledGroup(gid.xy) * kGroupSize + gtid.xy);
 	if (any(float2(p) >= C.RenderSize.xy))
 		return;
-	// (D9-56) The new rules' own variants (RT_NEW_RULES, picked by the Backend when kFlagRayStart is set), as TraceReflectCS: the old variants
-	// see none of the new rules' flags (set only with kFlagRayStart: RayTracing.cpp kAOTrace*), the new ones always see kFlagRayStart.
-	const uint flags = asuint(C.Params.y) | kFlagRayStart;
+	const uint flags = asuint(C.Params.y);
 	const float depth = abs(DepthMask[p]);
 	uint rays = 0u;
 	float4 result = float4(1.0, 0.0, 0.4, 1.0);  // (47n) .b: far weight 1 (x 0.4), not traced
@@ -561,49 +500,35 @@ uint2 SwizzledGroup(uint2 a_group)
 			const float3 dir = AboveNg(CosineDirection(float2(u1, u2), T, B, Ns), N, smoothOn);
 
 			const float rayLength = C.Params.z;
-			const float bias = RayOriginOldBias(C.Fade.z, C.Fade.w, dist);  // (A2) RayOriginTable.hlsli: AO's old offset (its C.Fade.z + w per unit)
 			const float footprint = dist * 2.0 * C.RenderSize.w;  // about a pixel's size there (alpha mip choice)
 			const bool firstPerson = (flags & kFlagFirstPerson) != 0u;
-			const bool charTable = (flags & kFlagCharTable) != 0u;  // (R2)
-			g_aoRules = (flags & kFlagRayStart) != 0u;              // (R1)
-			g_roFix = ((flags & kFlagRoSheet) != 0u ? kRoFixSheet : 0u) | ((flags & kFlagRoTrust) != 0u ? kRoFixTrust : 0u);  // (fix54m)
+			g_roFix = kRoFixSheet | kRoFixTrust;  // RayOrigin.hlsli
 #	if defined(RT_ALPHA)
-			g_aoSheer = (flags & kFlagOwnSheer) != 0u;
 			g_aoSheerStrength = float(flags >> kSheerStrengthShift) * (1.0 / 255.0);
 #	endif
-						const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kRoFirstPersonNear));
+			const bool characters = (flags & kFlagCharacters) != 0u;
 			// (47h) Character Self-Occlusion Fix (always, 47n): is this pixel a character (only inside the character bounds)?
 			SelfInfo self;
 			self.valid = false;
 			self.owner = 0u;
-			self.outerFront = true;
 			[branch] if (characters && (PointInSphere(P, C.Spheres[0]) || PointInSphere(P, C.Spheres[1])))
 			{
-				[branch] if (!g_aoRules)
-				{
-					self = CharacterAt(P, V, N);
-				}
 				rays += 1u;
 			}
-			// (R1) The start on the surface itself: the traced mesh's point on a character, else the pixel moved by the depth error along Ng (the
-			// directions never go below that plane, AboveNg).
 			const float depthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
-			const float3 startNew = RayOriginScene(P, N, depthErr);  // (A2) RayOrigin.hlsli
 			g_ownP = P;
 			g_ownN = N;
 			g_roDepthErr = depthErr;
 			g_roTracedErr = RayOriginTracedError(dist);
-			const bool marked = (flags & kFlagActorMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u;
-			// (U1-2 / U1-3) With the character table the receiver is the entry's (SurfaceHitAt): the same surface the sun and the lamps start from,
+			// (U1-2 / U1-3) The receiver is the entry's (SurfaceHitAt): the same surface the sun and the lamps start from,
 			// or NO ANSWER (an invalid record of anything but a world pixel): nothing is traced, the output carries the no-answer code (below).
-			// Table off: the former probe below, as it was (contract E2).
-			bool aoMissed = false, aoNoAnswer = false;
-			// (U2) The segment's arm (New Rules: Ray Start and Character Table): every AO ray from the ray segment of the pixel's receiving surface
+			bool aoNoAnswer = false;
+			// (U2) Every AO ray from the ray segment of the pixel's receiving surface
 			// (RayOriginTable.hlsli RaySegmentOf): a world pixel's depth point, else the entry's record (SurfaceHit.hlsli RaySurfaceOf). NO ANSWER is its valid bit.
-			g_roSegArm = g_aoRules && charTable;
+			g_roSegArm = true;
 			g_aoSurf = RaySurfaceMake(P, N, depthErr, kRaySurfOpaque);
 			SurfaceHit aoHit = SurfaceHitNone();
-			[branch] if (g_aoRules && characters && charTable)
+			[branch] if (characters)
 			{
 				if (firstPerson)
 					g_aoCharMask = 0x04u;  // the hidden third-person body is never a receiver
@@ -613,39 +538,18 @@ uint2 SwizzledGroup(uint2 a_group)
 					const SurfaceHit h = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), firstPerson, 0.0, notes, rays);  // the pixel as every pass sees it (F2-D: no marks)
 					self.valid = h.valid;
 					self.owner = h.surface & 0xFFFFFFu;
-					self.outerFront = (h.surface & kSurfFront) != 0u;
 					[branch] if (h.valid)
 					{
 						g_roRecvId = uint3(h.inst, h.geom, h.prim);
 						g_roRecvCard = h.material != 0u;
 					}
 					aoHit = h;
-					aoMissed = h.reason == kSurfMissed;
 				}
 				// (54r F2) No view model rule (as the sun): a pixel without an answer is NO ANSWER, never a world one; the first-person view's marks
 				// are left out where they are made (PrepareCS).
 				g_aoSurf = RaySurfaceOf(aoHit, RaySurfaceKindOf(aoHit, false), aoHit.position, P, N, depthErr);
 				aoNoAnswer = !RaySurfaceValid(g_aoSurf);  // (U1-3) no TMin stands in for the missing surface
 				g_aoCharMask = kCharacterMasks;
-			}
-			[branch] if (g_aoRules && characters && !charTable)
-			{
-				if (firstPerson && charTable)
-					g_aoCharMask = 0x04u;  // the hidden third-person body is never a receiver
-				[branch] if (PointInSphere(P, C.Spheres[0]) || PointInSphere(P, C.Spheres[1]))
-				{
-					const float err = RayOriginTracedError(dist);
-					const float tol = RayOriginReceiverTolerance(dist, charTable);  // (A2) RayOrigin.hlsli, as Visibility.hlsli ReceiverAt
-					float3 hit = 0.0;
-					self.valid = ReceiverProbe(RayOriginAlong(P, V, kSelfProbe), -V, tol, footprint, self.owner, self.outerFront, hit) ||
-					             ReceiverProbe(RayOriginAlong(P, N, kSelfProbe), -N, tol, footprint, self.owner, self.outerFront, hit);
-					if (self.valid)
-						g_aoCharShift = RayOriginProbeHit(hit, N, err) - startNew;  // (A2) RayOrigin.hlsli: the flat start
-					else if (marked)
-						g_aoCharTMin = RayOriginCharTMin(kRoRecvMissed);  // (A2) RayOrigin.hlsli
-				}
-				const bool viewModel = firstPerson && charTable && !self.valid && marked && PointInSphere(P, C.Spheres[0]) && dist < kRoFirstPersonNear;
-				g_aoCharMask = viewModel ? 0x04u : kCharacterMasks;
 			}
 			[branch] if (aoNoAnswer)
 			{
@@ -658,21 +562,12 @@ uint2 SwizzledGroup(uint2 a_group)
 			}
 			else
 			{
-			// The ray start: the 47g offset along the normal ((47k) the smooth one; Ns = N without data); (47h) at a character pixel up
-			// to kSelfGrazeOffset more for a grazing ray.
-			const float3 Noff = Ns;
-			// (U2) The segment's arm: the start and TMin of the ray segment toward this direction (RayOriginTable.hlsli RaySegmentOf; AO keeps its own
+			// (U2) The start and TMin of the ray segment toward this direction (RayOriginTable.hlsli RaySegmentOf; AO keeps its own
 			// directions and ranges: contract U2, AO takes the receiving surface, the start and the TMin only). The scene and the character rays from it.
-			RaySegment aoSeg = (RaySegment)0;  // made in the segment's arm only (a switched-off arm makes no segment)
-			[branch] if (g_roSegArm)
-			{
-				aoSeg = RaySegmentOf(g_aoSurf, RayTargetToward(dir, rayLength));
-			}
+			const RaySegment aoSeg = RaySegmentOf(g_aoSurf, RayTargetToward(dir, rayLength));
 			// (U2-3) No valid segment toward the main direction: it is left out of the estimate (no near, no far sample, no weight).
-			const bool aoMainVoid = g_roSegArm && aoSeg.state == kRaySegNone;
-			const float3 origin = g_roSegArm ? aoSeg.origin : (g_aoRules ? startNew : RayOriginAlong(P, Noff, bias));  // (A2) RayOriginTable.hlsli (the old rules' offset)
-			const float3 origin0 = (self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dir)))) : origin;
-			const float charTMin = g_roSegArm ? aoSeg.tMin : (g_aoRules ? g_aoCharTMin : RayOriginOldCharTMin(C.Extra.x));  // (R1; A2 RayOriginTable.hlsli: the old rules' row)
+			const bool aoMainVoid = aoSeg.state == kRaySegNone;
+			const float3 origin0 = aoSeg.origin;
 			// (46t) Two scales (always, 47n): the long direction's near and (where that is open) far segment, more near-only directions.
 			const float shortLength = clamp(C.Extra.y, 1.0, rayLength);
 			// (50q) The lattice test (quad / farHere) is above the noise now.
@@ -694,7 +589,7 @@ uint2 SwizzledGroup(uint2 a_group)
 				rays += 1u;
 				// (R1) As in Segment.
 				float3 again;
-				[branch] if (g_aoRules && complete && sceneHit && !self.valid && WorldRestart(dir, tScene, kSceneMask, again))
+				[branch] if (complete && sceneHit && !self.valid && WorldRestart(dir, tScene, kSceneMask, again))
 				{
 					sceneDyn = false;
 					complete = ClosestBlocker(again, dir, 0.0, rayLength, kSceneMask, footprint, sceneHit, tScene, sceneDyn);
@@ -703,21 +598,21 @@ uint2 SwizzledGroup(uint2 a_group)
 				const bool nearBlockedByScene = sceneHit && tScene < shortLength;
 				const float charEnd = sceneHit ? shortLength : rayLength;
 				bool charOwn = false;  // (53c)
-#if defined(AO_OWN_SHEER)
+#if defined(RT_ALPHA)
 				g_aoSheerT = 1.0;  // (fix54m) the own sheer garment's transmittance on the character ray below (if it runs)
 #endif
 				[branch] if (complete && !nearBlockedByScene && characters && (SphereOnSegment(origin0, dir, charEnd, C.Spheres[0]) || SphereOnSegment(origin0, dir, charEnd, C.Spheres[1])))
 				{
 					bool unused = false;
-					complete = self.valid ? CharacterClosestSelf(origin0 + g_aoCharShift, dir, max(0.0, charTMin), charEnd, footprint, self, charHit, tChar, charOwn) :
-					                        ClosestBlocker(origin0 + g_aoCharShift, dir, max(0.0, charTMin), charEnd, g_aoCharMask, footprint, charHit, tChar, unused);
+					complete = self.valid ? CharacterClosestSelf(origin0, dir, max(0.0, aoSeg.tMin), charEnd, footprint, self, charHit, tChar, charOwn) :
+					                        ClosestBlocker(origin0, dir, max(0.0, aoSeg.tMin), charEnd, g_aoCharMask, footprint, charHit, tChar, unused);
 					rays += 1u;
 				}
 				[branch] if (complete)
 				{
 					const bool nearBlocked = nearBlockedByScene || (charHit && tChar < shortLength);
 					near0 = nearBlocked ? 0.0 : 1.0;
-#if defined(AO_OWN_SHEER)
+#if defined(RT_ALPHA)
 					near0 *= g_aoSheerT;  // (fix54m) the own sheer garment lies on the skin: inside the near range
 #endif
 					far = (!nearBlocked && (sceneHit || charHit)) ? 0.0 : 1.0;
@@ -770,17 +665,13 @@ uint2 SwizzledGroup(uint2 a_group)
 				// Offsets of the R2 sequence: the extra directions stay well spread around the first one.
 				const float2 u = frac(float2(u1, u2) + float(i) * float2(0.7548776662, 0.5698402910));
 				const float3 dirExtra = AboveNg(CosineDirection(u, T, B, Ns), N, smoothOn);
-				float3 originExtra = (self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dirExtra)))) : origin;  // (A2) RayOriginTable.hlsli
-				[branch] if (g_roSegArm)  // (U2) this direction's own segment; none valid: out of the estimate (U2-3)
-				{
-					const RaySegment segExtra = RaySegmentOf(g_aoSurf, RayTargetToward(dirExtra, shortLength));
-					if (segExtra.state == kRaySegNone)
-						continue;
-					originExtra = segExtra.origin;
-				}
+				// (U2) this direction's own segment; none valid: out of the estimate (U2-3)
+				const RaySegment segExtra = RaySegmentOf(g_aoSurf, RayTargetToward(dirExtra, shortLength));
+				if (segExtra.state == kRaySegNone)
+					continue;
 				aoValid += 1u;
 				float tExtra;
-				const float openExtra = Segment(originExtra, dirExtra, 0.0, shortLength, footprint, flags, characters, self, rays, tExtra, dynNear);
+				const float openExtra = Segment(segExtra.origin, dirExtra, 0.0, shortLength, footprint, flags, characters, self, rays, tExtra, dynNear);
 				nearSum += openExtra;
 				bentSum += dirExtra * openExtra;
 			}

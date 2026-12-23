@@ -539,9 +539,6 @@
 	if (!(tStart < tMax))
 		return 1.0;
 #	elif RL_PART == RL_P_AFTER_TRACE
-	const float charTMin = RayOriginOldCharTMin(C.Extra.x);  // (A2) RayOriginTable.hlsli: AO's character TMin (its C.Extra.x)
-	bool enteredSelf = false;  // an outer-side hit on the own character before the TMin
-	float innerT = tMax + 1.0; // the nearest own inner-side hit in [tStart, tMax]
 #if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget;
 	bool exceeded = false;
@@ -549,27 +546,15 @@
 #endif
 #	elif RL_PART == RL_P_BODY
 		// (R1) The receiving triangle by its id; every other hit blocks, entry or exit.
-		// (U2-3) The receiving triangle itself, counted before any filter drops a candidate.
-		if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
-			RO_SEG_SELF_HIT(dir);
-		[branch] if (g_aoRules)
-		{
-			if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
-				continue;
+		if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z) {
+			RO_SEG_SELF_HIT(dir);  // (U2-3) counted before the identity drops it
+			continue;
 		}
 		const float t = q.CandidateTriangleRayT();
 		const uint id = q.CandidateInstanceID();
 		if (id == 0u) {
-			const bool own = ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u;
-			const bool front = q.CandidateTriangleFrontFace();
-			if (own && front == self.outerFront && t < charTMin)
-				enteredSelf = true;
 			if (t < tStart)
 				continue;
-			if (own && front != self.outerFront && !g_aoRules) {
-				innerT = min(innerT, t);
-				continue;
-			}
 			q.CommitNonOpaqueTriangleHit();
 			q.Abort();
 			continue;
@@ -578,7 +563,7 @@
 			continue;  // the 47g ray started at tStart: not a candidate there, no budget used
 		if (AO_OWN_CARD(q, t))
 			continue;
-#if defined(AO_OWN_SHEER)
+#if defined(RT_ALPHA)
 		[branch] if (AO_OWN_SHEER(q, id))
 		{
 			g_aoSheerT *= AoSheerTransmit(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint);  // (fix54m) the own sheer garment: expected transmittance
@@ -607,11 +592,6 @@
 		o_own = ((q.CommittedInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u;
 		return 0.0;
 	}
-	if (enteredSelf && innerT <= tMax) {
-		tHit = innerT;
-		o_own = true;
-		return 0.0;
-	}
 #if defined(RT_ALPHA)
 	o_own = exceeded && exceededOwn;
 	return exceeded ? ((flags & kFlagAlphaOpen) ? 1.0 : 0.5) : 1.0;
@@ -629,42 +609,28 @@
 #	elif RL_PART == RL_P_PRE_QUERY
 	bool complete = true;
 #	elif RL_PART == RL_P_AFTER_TRACE
-	const float charTMin = RayOriginOldCharTMin(C.Extra.x);  // (A2) RayOriginTable.hlsli: AO's character TMin (its C.Extra.x)
-	bool enteredSelf = false;
-	float innerT = tMax + 1.0;
 #if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget * 2u;
 #endif
 #	elif RL_PART == RL_P_BODY
 		// (R1) The receiving triangle by its id; every other hit blocks, entry or exit.
-		// (U2-3) The receiving triangle itself, counted before any filter drops a candidate.
-		if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
-			RO_SEG_SELF_HIT(dir);
-		[branch] if (g_aoRules)
-		{
-			if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
-				continue;
+		if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z) {
+			RO_SEG_SELF_HIT(dir);  // (U2-3) counted before the identity drops it
+			continue;
 		}
 		const float t = q.CandidateTriangleRayT();
 		const uint id = q.CandidateInstanceID();
 		if (id == 0u) {
-			const bool own = ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u;
-			const bool front = q.CandidateTriangleFrontFace();
-			if (own && front == self.outerFront && t < charTMin)
-				enteredSelf = true;
 			if (t < tStart)
 				continue;
-			if (own && front != self.outerFront && !g_aoRules)
-				innerT = min(innerT, t);
-			else
-				q.CommitNonOpaqueTriangleHit();  // the search goes on with a shorter ray (closest hit)
+			q.CommitNonOpaqueTriangleHit();  // the search goes on with a shorter ray (closest hit)
 			continue;
 		}
 		if (t < tStart)
 			continue;
 		if (AO_OWN_CARD(q, t))
 			continue;
-#if defined(AO_OWN_SHEER)
+#if defined(RT_ALPHA)
 		[branch] if (AO_OWN_SHEER(q, id))
 		{
 			g_aoSheerT *= AoSheerTransmit(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint);  // (fix54m) the own sheer garment: expected transmittance
@@ -689,10 +655,6 @@
 	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
 		best = q.CommittedRayT();
 		bestOwn = ((q.CommittedInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u;
-	}
-	if (enteredSelf) {
-		bestOwn = innerT < best ? true : bestOwn;
-		best = min(best, innerT);
 	}
 	if (best <= tMax) {
 		o_hit = true;
@@ -1085,53 +1047,6 @@
 #endif
 	o_tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-#	endif
-#elif RL_FILTER == RL_F_FLAT_RECEIVER  // (R1) ReceiverProbe (TraceAOCS.hlsl); (A2) ReflectReceiverProbe (TraceReflectCS.hlsl): the probe without surface records
-#	if RL_PART == RL_P_PROLOGUE
-	o_owner = 0u;
-	o_front = true;
-	o_hit = 0.0;
-#	elif RL_PART == RL_P_AFTER_TRACE
-	float best = 1e30;
-	float bestT = 0.0;
-#	elif RL_PART == RL_P_BODY
-		const float t = q.CandidateTriangleRayT();
-		if (abs(t - kRoProbeReach) >= best)
-			continue;
-		const uint id = q.CandidateInstanceID();
-		bool drawn = id == 0u;
-#if defined(RT_ALPHA)
-		[branch] if (id != 0u)
-		{
-			drawn = RL_AlphaBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint);
-		}
-#endif
-		if (!drawn)
-			continue;
-		best = abs(t - kRoProbeReach);
-		bestT = t;
-		o_owner = q.CandidateInstanceContributionToHitGroupIndex();
-		o_front = q.CandidateTriangleFrontFace();
-		g_roRecvId = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
-		g_roRecvCard = id != 0u;
-#	elif RL_PART == RL_P_EPILOGUE
-	o_hit = origin + dir * bestT;
-	return best < 1e30;
-#	endif
-#elif RL_FILTER == RL_F_AO_PROBE_CHARACTER  // ProbeCharacter (TraceAOCS.hlsl)
-#	if RL_PART == RL_P_PROLOGUE
-	o_owner = 0u;
-	o_front = true;
-#	elif RL_PART == RL_P_AFTER_TRACE
-#	elif RL_PART == RL_P_BODY
-		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && q.CandidateInstanceID() == 0u)
-			q.CommitNonOpaqueTriangleHit();  // the nearest from the probe's start (the search goes on with a shorter ray)
-#	elif RL_PART == RL_P_EPILOGUE
-	if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
-		return false;
-	o_owner = q.CommittedInstanceContributionToHitGroupIndex();
-	o_front = q.CommittedTriangleFrontFace();
-	return true;
 #	endif
 #elif RL_FILTER == RL_F_SURFACE  // (U1-2 / U1-3) SurfaceHitProbe (Visibility.hlsli): the receiving surface's one probe
 #	if RL_PART == RL_P_AFTER_TRACE
