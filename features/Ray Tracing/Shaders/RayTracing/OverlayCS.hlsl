@@ -63,26 +63,17 @@ float3 DbgClassColour(uint c)
 	case 11u: return float3(0.2, 0.85, 0.25); // tree / foliage: green
 	case 12u: return float3(0.0, 0.0, 0.0);   // blocked by a rule without a ray: black
 	case 14u: return float3(0.0, 0.0, 0.0);   // (54e) coverage transmittance (was class 12): black as before
-	case 15u: return float3(0.0, 0.0, 0.0);   // (54e) shading offset (was class 12): black as before
 	default: return float3(0.4, 0.9, 0.9);    // unknown: pale cyan
 	}
 }
 
-// One colour per release rule (RayProbe.h ReleaseRule; the traces release by 2, 3 and 6 only).
+// One colour per release rule (RayProbe.h ReleaseRule).
 float3 DbgRuleColour(uint r)
 {
 	switch (r) {
-	case 1u: return float3(0.0, 1.0, 1.0);   // inside hit: cyan
 	case 2u: return float3(1.0, 0.0, 1.0);   // primitive exclusion: magenta
 	case 3u: return float3(1.0, 1.0, 0.0);   // alpha / faint strand: yellow
-	case 4u: return float3(0.0, 1.0, 0.0);   // left to the smooth start: green
-	case 5u: return float3(1.0, 1.0, 1.0);   // nearer than the ray start: white
 	case 6u: return float3(1.0, 0.5, 0.0);   // the light's carrier: orange
-	case 7u: return float3(0.2, 0.4, 1.0);   // own-body facing rule: blue
-	case 8u: return float3(0.55, 0.0, 1.0);  // (53ac) below the smooth surface, own body not tested: violet
-	case 10u: return float3(0.0, 0.55, 0.55); // (53ac) the receiving triangle met from inside: teal
-	case 11u: return float3(0.6, 1.0, 0.6);   // (53ai) the same stretch of skin within the facet scale: light green
-	case 12u: return float3(0.8, 0.6, 1.0);  // (54p item 5) the own skin shape within the normal-map release distance: lavender
 	default: return float3(1.0, 0.0, 0.0);   // other: red
 	}
 }

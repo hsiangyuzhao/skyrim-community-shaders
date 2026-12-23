@@ -282,7 +282,7 @@ namespace
 	constexpr float kAONormalPower = 8.0f;  // Normal-Guided: tap weight dot(N, N_tap)^8 (0.6 at 20 degrees, 0.06 at the 45 degree gate)
 	constexpr std::uint32_t kAOTraceDetail = 4u, kAOTraceAlphaHalf = 8u, kAOTraceAlphaOpen = 16u;  // TraceAOCS
 	constexpr std::uint32_t kAOTraceSingleRay = 32u, kAOTraceHalfFar = 64u;  // (46y) TraceAOCS (two scales only)
-	constexpr std::uint32_t kAOTraceDither8 = 128u, kAOTraceSelfFix = 256u;  // (47h) TraceAOCS: RGBA8 output dither; kAOTraceSelfFix is not read by it
+	constexpr std::uint32_t kAOTraceDither8 = 128u;  // (47h) TraceAOCS: RGBA8 output dither. Bit 256u stays unused (older recordings carry it)
 	constexpr std::uint32_t kAOTraceSmoothNormals = 512u;  // (47j) TraceAOCS: RTAO: Smooth Normals (AONormalPrepCS)
 	constexpr std::uint32_t kAOTraceSmoothNormals2 = 1024u;  // (47k) TraceAOCS: RTAO: Smooth Normals v2 (sent, not read there)
 	constexpr std::uint32_t kAOTraceDynamicFlag = 2048u;     // (47n) TraceAOCS: mark pixels whose rays hit characters / moving objects (.b + 0.6)
@@ -9373,12 +9373,9 @@ bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_trac
 	if (tier.broadRate > 0)  // (50r) fixed on
 		flags |= kAOTraceNoiseGrid;
 	flags |= shape.alphaBudget == 1 ? kAOTraceAlphaHalf : (shape.alphaBudget == 2 ? kAOTraceAlphaOpen : 0u);
-	// (47h) The trace output fell back to RGBA8: dither its weight. kAOTraceSelfFix is sent with characters in
-	// the TLAS; TraceAOCS does not read it.
+	// (47h) The trace output fell back to RGBA8: dither its weight.
 	if (backend.AOIs8Bit())
 		flags |= kAOTraceDither8;
-	if (flags & kAOTraceCharacters)
-		flags |= kAOTraceSelfFix;
 	// (47n) RTAO: Tight History Near Moving Things: the trace marks pixels whose rays hit a character or a moving object (.b).
 	flags |= kAOTraceDynamicFlag;  // (48o) always on
 	// (53c) Steady Detail AO on Characters (both parts off, or the main switch off: 53b exactly).

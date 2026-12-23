@@ -1274,7 +1274,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				DbgProbe.Store((kProbeLightBase + dl * kProbeLightWords + dw) * 4u, 0u);
 			DbgProbe.Store((kProbeLightBase + dl * kProbeLightWords + 1u) * 4u, 0u);
 		}
-		DbgProbe.Store((kProbeLightBase + kProbeRecvLight * kProbeLightWords + 32u) * 4u, 0u);
 	}
 	if (dbgPixelOut && (!valid || all(mask == 0u)))
 		DbgPixel[p] = uint2(0x80000000u, 0u);  // no traced light here

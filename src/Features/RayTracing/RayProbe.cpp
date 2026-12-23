@@ -276,18 +276,6 @@ namespace RayProbe
 				lines.push_back(std::format("  smooth (skinned vertex) normal {}, surface position {}, smooth surface {:.2f} off the triangle", VecText(w.V(27)), VecText(w.V(24)), w.F(55)));
 			else
 				lines.push_back("  smooth normal: none (no smooth surface at this pixel)");
-			// The receiver probe's own candidates (light record 7: no trace writes them now, count 0).
-			{
-				const std::uint32_t count = std::min(w.U(kProbeLightBase + kProbeRecvLight * kProbeLightWords + 32), kProbeCandMax);
-				const auto list = ReadList(w, kProbeCandBase + kProbeRecvLight * kProbeCandPerLight * kProbeCandWords, count);
-				json cands = json::array();
-				lines.push_back(std::format("  receiver probe candidates (no longer recorded): {}", count));
-				for (const auto& c : list) {
-					cands.push_back(CandidateJson(a_capture, c));
-					lines.push_back(CandidateText(a_capture, c));
-				}
-				j["receiver"]["probeCandidates"] = cands;
-			}
 			lines.push_back("");
 			}
 
@@ -348,7 +336,7 @@ namespace RayProbe
 					s["ray"] = { { "origin", Vec(world(origin)) }, { "offset", Vec(w.V(L + 5)) }, { "offsetLength", w.F(L + 8) }, { "tMin", 0.0f },
 						{ "tMax", w.F(L + 9) }, { "characterTMin", w.F(L + 10) }, { "lengthToLight", w.F(L + 11) }, { "target", Vec(world(w.V(L + 12))) },
 						{ "direction", Vec(w.V(L + 15)) }, { "emitterRadius", w.F(L + 42) }, { "discSample", json::array({ w.F(L + 40), w.F(L + 41) }) },
-						{ "startRule", StartRule(w) }, { "bodyFacing", w.F(L + 20) }, { "bodyBack", w.F(L + 22) } };
+						{ "startRule", StartRule(w) } };
 					lines.push_back(std::format("    ray: origin {} offset {} (|{:.2f}|), tMin 0 / character tMin {:.2f}, tMax {:.1f} of {:.1f} to the light",
 						VecText(world(origin)), VecText(w.V(L + 5)), w.F(L + 8), w.F(L + 10), w.F(L + 9), w.F(L + 11)));
 					lines.push_back(std::format("    start rule: {}", StartRule(w)));

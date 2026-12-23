@@ -8,11 +8,9 @@
 // and optionally the call site's parts (each defaults to nothing / the plain form; all are undefined again at the end of this file):
 //   RL_PROLOGUE         statements before the RayDesc (gates, output defaults)
 //   RL_PRE_QUERY        after the RayDesc, before the query (a gate on the ray)
-//   RL_AFTER_TRACE      after TraceRayInline (both forms)
 //   RL_LOCALS           after the budget's initialisation (loop form)
 //   RL_ON_CANDIDATE     after the candidate-type check (may `continue`)
 //   RL_ON_COMMIT / RL_ON_ACCEPT / RL_ON_REJECT   at the decision's commit / accept (closest form) / reject
-//   RL_ALL_CANDIDATES   (filter form) the filter sees every candidate: no candidate-type check
 //   RL_PLAIN_DRAIN      the plain form drains the query (`while (q.Proceed()) {}`, the S1.2 closest-hit form) instead of one Proceed
 //   RL_EPILOGUE_LOOP / RL_EPILOGUE_PLAIN         after the traversal of each form, ending in a return (default RL_EPILOGUE: tHit = the
 //                       committed t; return committed-triangle-hit)
@@ -23,9 +21,6 @@
 #endif
 #if !defined(RL_PRE_QUERY)
 #	define RL_PRE_QUERY
-#endif
-#if !defined(RL_AFTER_TRACE)
-#	define RL_AFTER_TRACE
 #endif
 #if !defined(RL_LOCALS)
 #	define RL_LOCALS
@@ -83,7 +78,6 @@ RL_SIGNATURE
 #		include "RayLibFilters.inl"
 #		undef RL_PART
 	while (q.Proceed()) {
-#		if !defined(RL_ALL_CANDIDATES)
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
 #		endif
@@ -125,7 +119,6 @@ RL_SIGNATURE
 #if RL_LOOP_FORM
 	RayQuery<RL_COL(_TEMPLATE)> q;
 	q.TraceRayInline(Scene, RL_FLAGS, RL_MASK, ray);
-	RL_AFTER_TRACE
 	uint budget = RL_COL(_BUDGET);
 	uint r7Left = RL_R7_LIMIT;  // (R7) the binary tests left for records under the new rule (RayLibAlpha.hlsli kRLAlphaR7)
 	RL_LOCALS
@@ -226,7 +219,6 @@ RL_SIGNATURE
 #else
 	RayQuery<RL_COL(_NOALPHA)> q;
 	q.TraceRayInline(Scene, RL_FLAGS, RL_MASK, ray);
-	RL_AFTER_TRACE
 #	if defined(RL_PLAIN_DRAIN)
 	while (q.Proceed()) {
 	}
@@ -241,7 +233,6 @@ RL_SIGNATURE
 #undef RL_LOOP_FORM
 #undef RL_PLAIN_DRAIN
 #undef RL_FILTER
-#undef RL_ALL_CANDIDATES
 #undef RL_ROW
 #undef RL_SIGNATURE
 #undef RL_ORIGIN
@@ -253,7 +244,6 @@ RL_SIGNATURE
 #undef RL_FOOTPRINT
 #undef RL_PROLOGUE
 #undef RL_PRE_QUERY
-#undef RL_AFTER_TRACE
 #undef RL_LOCALS
 #undef RL_ON_CANDIDATE
 #undef RL_ON_COMMIT

@@ -53,40 +53,29 @@ static const uint kPartFoliage = 11u;
 static const uint kPartNoRay = 12u;    // blocked without a ray: a beam-like source's sample from a world surface facing away from it (SlotRaySeg below)
 static const uint kPartUnknown = 13u;  // an instance the table does not describe
 // (54e) S0.4 provenance. kPartTransmit: a partial shadow from the coverage candidates' transmittance (g_visTrans) with no single blocking hit --
-// which layers transmitted: the record's y bits 24 - 27 (kDbgTrans*); the Shadow Blockers view paints it black, as kPartNoRay. kPartShadeOffset: no
-// trace writes it now.
+// which layers transmitted: the record's y bits 24 - 27 (kDbgTrans*); the Shadow Blockers view paints it black, as kPartNoRay. 15 stays
+// unused (older records carry it).
 static const uint kPartTransmit = 14u;
-static const uint kPartShadeOffset = 15u;
 // (54e) y bits 24 - 27 of the pixel record: the kinds of coverage candidate that multiplied this sample's transmittance (by the alpha record's
 // flags: Backend kAlphaFlagHair / kAlphaFlagCharacter).
 static const uint kDbgTransHair = 1u, kDbgTransCharacter = 2u, kDbgTransWorld = 4u;
 
-// --- Why a candidate did not block (RayProbe.h ReleaseRule). The traces write kRulePrimitive, kRuleAlpha, kRuleCarrier and kRuleNotOwn; the others stay for older records.
+// --- Why a candidate did not block (RayProbe.h ReleaseRule). 1, 4, 5, 7, 8 and 10 - 13 stay unused (older records carry them).
 static const uint kRuleNone = 0u;
-static const uint kRuleInside = 1u;       // (53t item 1) an own-body inner side after an entry: the ray leaving the body it entered
 static const uint kRulePrimitive = 2u;    // (53v) the receiving triangle itself
-static const uint kRuleAlpha = 3u;        // the cut-out test let it through (faint strand / alpha below the threshold)
-static const uint kRuleSmooth = 4u;       // (53v) an own-body hit of the raw ray left to the smooth-start ray (which then started past it)
-static const uint kRuleTMin = 5u;         // nearer than the ray's start distance (character TMin / close-contact)
+static const uint kRuleAlpha = 3u;        // the cut-out test let it through (faint strand / alpha below the threshold), or a hair card not counted (a twin, near own hair)
 static const uint kRuleCarrier = 6u;      // the light's carrier (Visibility.hlsli VisCarrierSkip)
-static const uint kRuleFacing = 7u;       // (53r) an own-body hit weighed by the facing (released, or only a partial shadow)
-static const uint kRuleBelowSmooth = 8u;  // (53v) the sample lies below the smooth surface: the own body is not tested from the smooth start
 static const uint kRuleNotOwn = 9u;       // a candidate this query ignores by design (another actor / a cut-out in the own-body-only query)
-static const uint kRuleOwnTriInside = 10u;  // (53ac) the receiving triangle met from inside (the light above its plane: Cycles skips it then)
-static const uint kRuleNear = 11u;  // (53ai) an own hit within the facet scale on the same sheet
-static const uint kRuleSkinMap = 12u;  // (54p item 5) the receiver's own skin shape within the normal-map disagreement's release distance (Skin Facing From the Normal Map)
-static const uint kRuleSkinFade = 13u;  // (V1 F2) the receiver's own skin shape: a near bump on the same stretch of skin faded by the normal-map disagreement (Skin Facing: Fade Near Own Bumps)
 
 // --- Candidate verdicts.
 static const uint kVerdictRejected = 0u;
 static const uint kVerdictCommitted = 1u;  // accepted: the ray is blocked here
-static const uint kVerdictNoted = 2u;      // kept for a later rule (no trace writes it now)
 static const uint kVerdictListed = 3u;     // the along-ray listing only (not part of the verdict)
 static const uint kVerdictAccepted = 4u;   // accepted by a closest-hit query (a nearer one may replace it)
 
-// --- Ray kinds (kRayOwnSmooth, kRayReceiver and kRayNear: no trace writes them now).
-static const uint kRayScene = 0u, kRayCharacter = 1u, kRayBody = 2u, kRayOwnSmooth = 3u, kRayReceiver = 4u, kRayListScene = 5u, kRayListChar = 6u;
-static const uint kRaySunScene = 7u, kRaySunChar = 8u, kRayNear = 9u;
+// --- Ray kinds (3, 4 and 9 stay unused: older records carry them).
+static const uint kRayScene = 0u, kRayCharacter = 1u, kRayBody = 2u, kRayListScene = 5u, kRayListChar = 6u;
+static const uint kRaySunScene = 7u, kRaySunChar = 8u;
 
 // --- Probe record (words). Point section at 0, sun section at kProbeSun.
 static const uint kProbeMagic = 0x31425250u;  // "PRB1"
@@ -97,7 +86,6 @@ static const uint kProbeCandBase = 1024u;     // + (k * kProbeCandPerLight + n) 
 static const uint kProbeCandPerLight = 64u;   // 32 production candidates, then 32 listed
 static const uint kProbeCandMax = 32u;
 static const uint kProbeCandWords = 12u;
-static const uint kProbeRecvLight = 7u;       // light index 7: the receiver probe's candidates (no trace writes them now: count 0)
 static const uint kProbeSun = 8192u;          // sun section: header 0..63, rays from 64 (16 words each, 16 rays), candidates from 512
 static const uint kProbeSunRays = 16u;
 static const uint kProbeSunRayWords = 16u;
@@ -163,16 +151,11 @@ static float g_dbgHitT = 0.0;
 static uint g_dbgRelRule = 0u;
 static uint g_dbgRelClass = 0u;
 static float g_dbgRelT = 1e30;
-// A noted candidate (kVerdictNoted), for the pixel record and the probe.
-static uint g_dbgSelfClass = 0u;
-static uint g_dbgSelfRule = 0u;
-static float g_dbgSelfT = 1e30;
 static uint g_dbgTransMask = 0u;  // (54e) kDbgTrans* of the armed sample
 // (54e) S0.4: is the committed blocker / the nearest released candidate / the noted hit a cut-out (a candidate with an alpha record,
 // instance ID != 0: alpha-tested or blended)? x bit 18 / y bit 28 of the pixel record. g_dbgCandCut: the candidate DbgRelease is called for.
 static bool g_dbgHitCut = false;
 static bool g_dbgRelCut = false;
-static bool g_dbgSelfCut = false;
 static bool g_dbgCandCut = false;
 
 void DbgPixelReset()
@@ -183,13 +166,9 @@ void DbgPixelReset()
 	g_dbgRelRule = 0u;
 	g_dbgRelClass = 0u;
 	g_dbgRelT = 1e30;
-	g_dbgSelfClass = 0u;
-	g_dbgSelfRule = 0u;
-	g_dbgSelfT = 1e30;
 	g_dbgTransMask = 0u;
 	g_dbgHitCut = false;
 	g_dbgRelCut = false;
-	g_dbgSelfCut = false;
 	g_dbgCandCut = false;
 }
 
@@ -252,12 +231,6 @@ void DbgCand(uint a_inst, uint a_geom, uint a_prim, uint a_key, uint a_id, float
 		g_dbgCandCut = a_id != 0u;  // (54e)
 		DbgRelease(a_rule, cls, a_t);
 		g_dbgCandCut = false;
-	}
-	if (a_verdict == kVerdictNoted && a_t < g_dbgSelfT) {
-		g_dbgSelfClass = cls;
-		g_dbgSelfRule = a_rule;
-		g_dbgSelfT = a_t;
-		g_dbgSelfCut = a_id != 0u;  // (54e)
 	}
 	if (g_dbgPix && a_verdict == kVerdictCommitted) {
 		g_dbgHit = true;

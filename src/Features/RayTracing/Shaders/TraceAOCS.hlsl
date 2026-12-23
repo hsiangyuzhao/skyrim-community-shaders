@@ -94,7 +94,6 @@ static const uint kFlagAlphaOpen = 16u;   // (46t) past the alpha candidate budg
 static const uint kFlagSingleRay = 32u;   // (46y) two scales: the long direction as one closest-hit ray (see ClosestBlocker)
 static const uint kFlagHalfFar = 64u;     // (46y) two scales: the far part only on a checkerboard that swaps every frame
 static const uint kFlagDither8 = 128u;    // (47h) the output is RGBA8: dither the weight (.g)
-static const uint kFlagSelfFix = 256u;    // sent by RayTracing.cpp (kAOTraceSelfFix), not read here
 static const uint kFlagSmoothNormals = 512u;  // (47j) RTAO: Smooth Normals (see main)
 static const uint kFlagSmoothNormals2 = 1024u;  // (47k) RTAO: Smooth Normals v2: sent by RayTracing.cpp (kAOTraceSmoothNormals2), not read here
 static const uint kFlagDynamic = 2048u;         // (47n) RTAO: Tight History Near Moving Things (see the top)
@@ -509,8 +508,6 @@ uint2 SwizzledGroup(uint2 a_group)
 			SurfaceHit aoHit = SurfaceHitNone();
 			[branch] if (characters)
 			{
-				if (firstPerson)
-					g_aoCharMask = 0x04u;  // the hidden third-person body is never a receiver
 				[branch] if (RayOriginInBounds(P, C.Spheres[0]) || RayOriginInBounds(P, C.Spheres[1]))
 				{
 					SurfaceProbeNotes notes;

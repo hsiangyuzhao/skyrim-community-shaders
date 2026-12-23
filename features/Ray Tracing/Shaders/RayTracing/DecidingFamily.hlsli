@@ -11,15 +11,15 @@
 // Families (spec-s04 §1): what one frame's record can tell. R5 (a blocker that is the light's own fixture part), R8 (water receivers)
 // and the R1 split of static-world blockers (inside the receiver's origin band) need data the record does not hold (the light's
 // reference, the receiver class, the blocker distance at full precision): the offline diff assigns those; here a static-world
-// blocker shows as "world". Rules 1, 4, 5, 7, 8, 10 - 13 and class 15 occur only in older records (DebugTools.hlsli).
+// blocker shows as "world". Rules 1, 4, 5, 7, 8, 10 - 13 and class 15 (older records only, DebugTools.hlsli) are unattributed.
 
 #ifndef DF_INLINE
 #	define DF_INLINE
 #endif
 
 static const uint kDfNone = 0u;          // no record, or lit with nothing met (no rule decided anything)
-static const uint kDfR1 = 1u;            // R1 RayOrigin (TMin / close contact; a rule-only block on a non-character receiver)
-static const uint kDfR2 = 2u;            // R2 character table (own body / other actor parts, own-body release rules)
+static const uint kDfR1 = 1u;            // R1 RayOrigin (a rule-only block on a non-character receiver)
+static const uint kDfR2 = 2u;            // R2 character table (own body / other actor parts, its release rules)
 static const uint kDfR3 = 3u;            // R3 hair
 static const uint kDfR4 = 4u;            // R4 equipment / sheer (clothing / armour)
 static const uint kDfR5 = 5u;            // R5 fixture parts (state 3: inside the fixture clearance)
@@ -56,8 +56,6 @@ DF_INLINE uint DecidingFamily(uint a_x, uint a_y, bool a_receiverCharacter)
 			return kDfR7;  // tree / foliage
 		if (c == 12u)
 			return a_receiverCharacter ? kDfR2 : kDfR1;  // blocked by a rule without a ray
-		if (c == 15u)
-			return kDfR2;  // (54e) shading offset (a character receiver's own-body rule)
 		if (c == 14u) {
 			// (54e) coverage transmittance without one blocking hit: the layers that transmitted (y bits 24 - 27). One kind = its family; several
 			// = unattributed in this one-colour view (the offline diff takes every one of them: DfTransmitMask).
@@ -77,8 +75,6 @@ DF_INLINE uint DecidingFamily(uint a_x, uint a_y, bool a_receiverCharacter)
 	const uint rc = (a_y >> 4u) & 0xFu;
 	if (rule == 0u)
 		return kDfNone;
-	if (rule == 5u)
-		return kDfR1;  // nearer than the ray start (TMin / close contact)
 	if (rule == 3u) {
 		// Alpha / faint strand: by the released candidate's class.
 		if (rc == 3u)
@@ -91,14 +87,14 @@ DF_INLINE uint DecidingFamily(uint a_x, uint a_y, bool a_receiverCharacter)
 			return kDfR2;  // a character part's cut-out (not hair / clothing)
 		return kDfUnattributed;
 	}
-	if (rule == 1u || rule == 2u || rule == 4u || rule == 6u || rule == 7u || rule == 8u || rule == 9u || rule == 10u || rule == 11u)
-		return kDfR2;  // Inside / Primitive / Smooth / Carrier / Facing / BelowSmooth / NotOwn / OwnTriInside / Near
+	if (rule == 2u || rule == 6u || rule == 9u)
+		return kDfR2;  // Primitive / Carrier / NotOwn
 	return kDfUnattributed;
 }
 
 // (54e) The offline diff's family SET of one record (spec-s04 §7.2: every family that applies, Shapley over the set), as a bit mask (bit f =
 // family f). Blocked: the committed blocker's family (DecidingFamily) and, for transmittance, every kind of layer that transmitted. Lit: the
-// nearest released candidate's rule family AND its part class's family (a sheer-cloth candidate released by rule 5 is both R1 and
+// nearest released candidate's rule family AND its part class's family (a sheer-cloth candidate released by rule 6 is both R2 and
 // R4). A released candidate cannot change a blocked sample's outcome (it would only block it again), so it does not enter a blocked set.
 DF_INLINE uint DfClassFamily(uint a_class, bool a_cut)
 {

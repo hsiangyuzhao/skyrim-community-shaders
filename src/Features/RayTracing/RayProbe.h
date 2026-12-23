@@ -37,53 +37,36 @@ namespace RayProbe
 		kPartFoliage = 11,
 		kPartNoRay = 12,
 		kPartUnknown = 13,
-		kPartTransmit = 14,     // (54e) DebugTools.hlsli kPartTransmit: coverage transmittance, no single blocking hit
-		kPartShadeOffset = 15,  // no trace writes it now
+		kPartTransmit = 14,  // (54e) DebugTools.hlsli kPartTransmit: coverage transmittance, no single blocking hit (15 stays unused: older records)
 		kPartClasses
 	};
 	inline constexpr const char* kPartClassNames[kPartClasses] = { "none", "body skin", "head / face", "hair", "eyes", "brows / lashes / facial hair", "hands",
 		"clothing / armour", "physics part", "other actor", "static world", "tree / foliage", "no ray (blocked by a rule)", "unknown (not in the table)", "coverage transmittance (no single hit)", "shading offset (no ray)" };
 	[[nodiscard]] inline const char* PartClassName(std::uint32_t a_class) { return a_class < kPartClasses ? kPartClassNames[a_class] : "?"; }
 
-	// --- Why a candidate did not block (DebugTools.hlsli kRule*). The traces write kRulePrimitive, kRuleAlpha, kRuleCarrier and kRuleNotOwn; the others stay for older records.
+	// --- Why a candidate did not block (DebugTools.hlsli kRule*). 1, 4, 5, 7, 8 and 10 - 13 stay unused (older records carry them).
 	enum ReleaseRule : std::uint8_t
 	{
 		kRuleNone = 0,
-		kRuleInside = 1,
 		kRulePrimitive = 2,
 		kRuleAlpha = 3,
-		kRuleSmooth = 4,
-		kRuleTMin = 5,
 		kRuleCarrier = 6,
-		kRuleFacing = 7,
-		kRuleBelowSmooth = 8,
 		kRuleNotOwn = 9,
-		kRuleOwnTriInside = 10,  // (53ac)
-		kRuleNear = 11,          // (53ai)
-		kRuleSkinMap = 12,       // (54p item 5)
-		kRuleSkinFade = 13,      // (V1 F2)
 		kRules
 	};
-	inline constexpr const char* kRuleNames[kRules] = { "none", "inside hit (own body, leaving the body it entered)", "primitive exclusion (the receiving triangle)",
-		"alpha / faint strand (cut-out test let it through)", "left to the smooth-start ray", "nearer than the ray start (TMin / close contact)",
-		"the light's carrier (carrier clearance)", "own-body facing rule (released or partial)", "below the smooth surface (own body not tested)",
-		"not this query's (another actor / cut-out in the own-body query)",
-		"the receiving triangle met from inside (the light above it: skipped, 53ac)",
-		"the same stretch of skin within the facet scale (53ai)",
-		"the receiver's own skin shape within the normal-map disagreement's release distance (Skin Facing From the Normal Map, 54p)",
-		"the receiver's own skin: a near bump on the same stretch of skin, faded by the normal-map disagreement (Skin Facing: Fade Near Own Bumps, V1)" };
+	inline constexpr const char* kRuleNames[kRules] = { "none", "unused", "primitive exclusion (the receiving triangle)", "alpha / faint strand (cut-out test let it through)",
+		"unused", "unused", "the light's carrier (carrier clearance)", "unused", "unused", "not this query's (another actor / cut-out in the own-body query)" };
 	[[nodiscard]] inline const char* RuleName(std::uint32_t a_rule) { return a_rule < kRules ? kRuleNames[a_rule] : "?"; }
 
 	enum Verdict : std::uint8_t
 	{
 		kVerdictRejected = 0,
 		kVerdictCommitted = 1,
-		kVerdictNoted = 2,
 		kVerdictListed = 3,
 		kVerdictAccepted = 4,
 		kVerdicts
 	};
-	inline constexpr const char* kVerdictNames[kVerdicts] = { "rejected", "COMMITTED (blocks)", "noted (kept for a later rule)", "listed (along-ray listing only)",
+	inline constexpr const char* kVerdictNames[kVerdicts] = { "rejected", "COMMITTED (blocks)", "unused", "listed (along-ray listing only)",
 		"accepted (closest-hit query)" };
 	[[nodiscard]] inline const char* VerdictName(std::uint32_t a_verdict) { return a_verdict < kVerdicts ? kVerdictNames[a_verdict] : "?"; }
 
@@ -92,13 +75,10 @@ namespace RayProbe
 		kRayScene = 0,
 		kRayCharacter = 1,
 		kRayBody = 2,
-		kRayOwnSmooth = 3,
-		kRayReceiver = 4,
 		kRayListScene = 5,
 		kRayListChar = 6,
 		kRaySunScene = 7,
 		kRaySunChar = 8,
-		kRayNear = 9,
 		kRayKinds
 	};
 	inline constexpr const char* kRayKindNames[kRayKinds] = { "scene ray", "character ray", "own-body ray", "unused", "unused",
@@ -131,7 +111,6 @@ namespace RayProbe
 	inline constexpr std::uint32_t kProbeCandPerLight = 64;
 	inline constexpr std::uint32_t kProbeCandMax = 32;
 	inline constexpr std::uint32_t kProbeCandWords = 12;
-	inline constexpr std::uint32_t kProbeRecvLight = 7;
 	inline constexpr std::uint32_t kProbeSun = 8192;
 	inline constexpr std::uint32_t kProbeSunRays = 16;
 	inline constexpr std::uint32_t kProbeSunRayWords = 16;

@@ -934,7 +934,8 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  ray from a surface facing away from the window).");
 			ImGui::Text("  Bright = the blocker touches the surface, dim = about 2 m away. Half-strength colour = only a partial shadow (see-through layers).");
 			ImGui::Text("  Diagonal stripes = the ray DID hit something there but a rule let it through; stripe colour = the rule: magenta = the");
-			ImGui::Text("  receiving triangle itself, yellow = a hole or a see-through layer that let light through, orange = the light's carrier.");
+			ImGui::Text("  receiving triangle itself, yellow = a hole, a see-through layer that let light through or a hair card not counted (a twin,");
+			ImGui::Text("  or hair close to hair of the same head), orange = the light's carrier.");
 			ImGui::Text("  No colour = lit. Dark grey dots = a light inside the fixture clearance / a pixel not traced this frame. Drawn over");
 			ImGui::Text("  hair and other see-through surfaces (after them).");
 			ImGui::Text("Characters: RT Geometry: the ray-traced characters as the shadow rays see them this frame (this frame's skinned pose),");
