@@ -262,8 +262,7 @@ namespace RayTracingShapeClass
 	// ---- (A2, contract 2026-12-19) The ONE hair-twin test: two of one actor's hair cut-outs are one physical layer drawn twice (KS Hairdos' Feather /
 	// FeatherHl; multi-pass hair) when they have the same vertex, triangle and bone counts, the same bones (the caller says which: the bone node list
 	// at capture, this frame's bone matrices in the Backend) and every sampled rest position within kTwinEpsilon. Never by name. Callers: the
-	// capture record (FindHairTwins: Characters::AssignTwins), the R3 draw copies (Backend::UpdateDrawCopies), the replay-only R100 policy
-	// (Backend::DetectHairTwins). Which copy is kept stays each consumer's (they answer different questions); the test is this one. ----
+	// capture record (FindHairTwins: Characters::AssignTwins), the R3 draw copies (Backend::UpdateDrawCopies). Which copy is kept stays each consumer's (they answer different questions); the test is this one. ----
 	inline constexpr float kTwinEpsilon = 1.0e-3f;
 	enum class TwinTest : std::uint8_t
 	{
@@ -275,7 +274,7 @@ namespace RayTracingShapeClass
 	TwinTest HairTwinTest(std::uint32_t a_verticesA, std::uint32_t a_trianglesA, std::uint32_t a_bonesA, std::uint32_t a_verticesB, std::uint32_t a_trianglesB,
 		std::uint32_t a_bonesB, bool a_sameBones, const float* a_samplesA, const float* a_samplesB, std::size_t a_floats, bool a_samplesValid);
 
-	// ---- Capture-time hair twins (spec section 4; the DetectHairTwins rule moved to capture; recorded only) ----
+	// ---- Capture-time hair twins (spec section 4; recorded only) ----
 	inline constexpr std::uint32_t kTwinSamples = 16;  // = RayTracingRT::kHairTwinSamples (the Backend's per-frame rule samples the same vertices)
 	struct TwinFacts
 	{
@@ -292,7 +291,7 @@ namespace RayTracingShapeClass
 	{
 		std::uint32_t keep = 0, drop = 0;  // TwinFacts::index
 	};
-	/// The pairs among one actor's shapes (DetectHairTwins' rule with the bone node list instead of this frame's matrices). Each shape is in at
+	/// The pairs among one actor's shapes (HairTwinTest with the bone node list instead of this frame's matrices). Each shape is in at
 	/// most one pair (first match in input order).
 	std::vector<TwinPair> FindHairTwins(const std::vector<TwinFacts>& a_shapes);
 

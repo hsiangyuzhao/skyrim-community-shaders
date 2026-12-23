@@ -67,13 +67,11 @@ static const uint kFlagCharNearest = 32768u;
 // rays (interiors and Sun Shadows Off: the pass runs for this view alone and nothing reads its .x).
 static const uint kFlagCharDebug = 65536u;
 static const uint kFlagSunOff = 131072u;
-#if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
 // (fix54m F4) "New Rules: Ray Start: Smooth Start on World Surfaces" (RayOrigin.hlsli RoSmoothStart): the world surface records and this frame's
 // per-instance index (WorldSurfaceLayout.h; Backend kDynWorldSurf / kDynWorldSurfIndex, null views read 0: no record).
 ByteAddressBuffer WorldSurf : register(t8);
 ByteAddressBuffer WorldSurfIndex : register(t9);
 #	define RO_WORLD_SURF
-#endif
 #include "RayOrigin.hlsli"  // (R1)
 #include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 static const uint kPatternFull = 0u, kPatternChecker = 1u, kPatternHalf = 2u;
@@ -138,19 +136,6 @@ void DbgSunRay(uint a_i, float3 a_dir, bool a_blocked, float a_tHit, bool a_clos
 #	define DBG_RAY(kind)
 #	define DBG_ALPHA(a, thr)
 #endif
-// (S1.3 C0) Replay-only coverage counters (tools\screfrender\s13-definitions.md S13.3; empty unless RT_POLICY_COVER): the debug probe record's
-// register (u2, the sun table's kDynDbgProbe range), DbgProbe itself in the debug variants.
-#if defined(SUN_DEBUG)
-#	define RL_COVER_BUF DbgProbe
-#endif
-#define RL_COVER_REG u2
-#define RL_COVER_DEFAULT_ROW 0u
-#include "RayLibCover.hlsli"
-// (S3.1a C4) Unanswered-light counters, cover build only (RayLibCover.hlsli; no count variant of this kernel): the cover words 12288 + site.
-// Sites: 0 N11 pixels inside the render size answered by the engine map (sky or outside the traced rectangle), 1 N12 pixels whose
-// character rays the first-person cut drops (base and fill rays).
-#define RL_UNANSWERED_BUF RL_COVER_BUF
-#define RL_UNANSWERED_BASE 12288u
 
 float3 PositionAt(int2 p, float depth)
 {
@@ -357,9 +342,7 @@ ByteAddressBuffer CharSurfaceTable : register(t7);
 #	if !defined(RT_ALPHA)
 #		define RECV_CUT_SOLID
 #	endif
-#	if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
 #		define VIS_SKIN_MAP  // (54p item 5) Skin Facing From the Normal Map (Visibility.hlsli): the new-rules and debug variants only
-#	endif
 #	define VIS_REF_NORMAL_REGISTER u4  // (U3-3) Visibility.hlsli ReferenceNormalStore: this table's view (Backend kDynSunRefNormal; null unless the sun writes it)
 #	define VIS_SURF_ID_REGISTER u5     // (F2-D) Visibility.hlsli SurfaceIdentityStore: this table's view (Backend kDynSunSurfId; null unless the sun writes it)
 #	include "Visibility.hlsli"
@@ -368,7 +351,6 @@ static BodyRecv g_sunRecv;  // this pixel's receiving character (code 0 = none):
 static bool g_sunThisFrame = false;  // (53ay) g_sunRecv was found by this frame's probe alone (kVisAyThisFrame)
 static uint g_sunTMinKey = 0xFFFFFFFFu;  // (53ao) the receiving character's key (kSunTMinAll: unknown, the old rule; 0: a world surface)
 static float3 g_sunP = 0.0, g_sunNearOrigin = 0.0;  // (53ao) the receiving point and the near ray's start on it (P + N x kVisNearEps)
-#	if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
 // (54n D1) Soft Terminator on Characters: the shading normal (Backend kDynAONormal: RTAO's normal prep, packed; a null view reads 0: none).
 Texture2D<float> ShadeNormal : register(t10);
 /// The pixel's soft-terminator factor (1 = not applied) and the shading normal it used (0 = none). Only a character receiver with a horizon.
@@ -376,13 +358,9 @@ Texture2D<float> ShadeNormal : register(t10);
 float SunSoftTerm(int2 a_p, float3 a_l, out float3 o_nsh)
 {
 	o_nsh = float3(0.0, 0.0, 0.0);
-#		if RO_SURFACE_HIT
 	// (U3-3) Not in the segment's arm: there the terminator term is Lighting's alone (RayTracing/ShadingTerminator.hlsli), and no shading normal is read
 	// here; this trace-side term stays the switch-off arm's (New Rules: Character Table off, contract E2).
 	[branch] if (g_roSegArm || (g_roFix & kRoFixSoftTerm) == 0u || (g_visAy & kRulesRayStart) == 0u || !RecvHasHorizon(g_sunRecv))
-#		else
-	[branch] if ((g_roFix & kRoFixSoftTerm) == 0u || (g_visAy & kRulesRayStart) == 0u || !RecvHasHorizon(g_sunRecv))
-#		endif
 		return 1.0;
 	o_nsh = VisShadeNormalDecode(asuint(ShadeNormal[a_p]));
 	[branch] if (SkinMapActive())
@@ -391,7 +369,6 @@ float SunSoftTerm(int2 a_p, float3 a_l, out float3 o_nsh)
 	}
 	return any(o_nsh != 0.0) ? VisSoftTerminator(g_sunRecv.ns, o_nsh, a_l) : 1.0;
 }
-#	endif
 static uint g_dbgHorizonRays = 0u;  // (54n D2) SUN_DEBUG: rays this pixel decided by the horizon (below the smooth tangent plane, no ray; Character Table off only)
 
 // (45i) The character ray: characters only, hits nearer than tMin ignored (self-shadow acne). With RT_ALPHA alpha-tested character parts
@@ -493,24 +470,19 @@ bool SunCharacterRay(float3 origin, float3 dir, float tMin, float tMax, float fo
 }
 #endif
 
-// (D9-56) The new rules' own variants (RT_NEW_RULES, picked by the Backend when the word has kRulesRayStart), as TraceReflectCS: the old
-// variants see none of the new rules' bits (they are only ever set with kRulesRayStart: RayTracing::TraceRulesWord), so their new code folds
-// away; the new variants see kRulesRayStart always, so the old start rules fold away. The SUN_DEBUG variants keep both at run time.
+// (D9-56) The production variants (RT_NEW_RULES) see kRulesRayStart always; the SUN_DEBUG variants take the word as it was sent.
 uint SunRulesWord()
 {
 	const uint w = uint(C.Params.y) >> 10u;
 #if defined(RT_NEW_RULES)
 	return w | kRulesRayStart;
-#elif defined(SUN_DEBUG)
-	return w;
 #else
-	return w & ~(kRulesRayStart | kRulesCharTable | kRulesCarried | kRulesMarks);
+	return w;
 #endif
 }
 
 // (53ay) The sun ray's start: on an opaque character receiver with a smooth (or flat) start under kVisAyHorizon, offset from the Hanika-lifted
 // surface along its interpolated normal (not the 1-pixel depth normal: one facet's, which flipped whole triangles at a grazing sun).
-#if RO_RAY_SEGMENT
 // (U2) The pixel's receiving surface for the ray segment (RayOriginTable.hlsli RaySegmentOf: every sun ray of the new rules, the scene and the
 // character query from the same segment), set by SunOrigin in the arm whose switches are on (New Rules: Ray Start and Character Table); g_roSegArm
 // false: a switched-off arm, its former starts (contract E2).
@@ -518,10 +490,8 @@ static RaySurface g_sunSurf;
 static uint g_sunVoids = 0u;       // (U2-3) this pixel's rays without a valid segment (left out of its estimate)
 static uint g_sunVoidsTaken = 0u;  // ... of them already taken off its ray count
 #	define SUN_SEG_VOIDS_OFF(a_rays) { a_rays -= g_sunVoids - g_sunVoidsTaken; g_sunVoidsTaken = g_sunVoids; }
-#endif
 float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
 {
-#if RO_RAY_SEGMENT
 	[branch] if ((SunRulesWord() & (kRulesRayStart | kRulesCharTable)) == (kRulesRayStart | kRulesCharTable))
 	{
 		g_ownP = P;
@@ -532,7 +502,6 @@ float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
 #	endif
 		return RaySegmentOf(g_sunSurf, RayTargetToward(L, C.Params.w)).origin;  // the segment's start (the culling tests' origin)
 	}
-#endif
 #if defined(RT_CHARACTERS)
 	[branch] if ((g_visAy & kRulesRayStart) != 0u)
 	{
@@ -546,11 +515,7 @@ float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
 	{
 		g_ownP = P;
 		g_ownN = N;
-#if RO_NEW_PATH
 		return RayOriginScene(P, N, g_roDepthErr);  // (A2) RayOriginTable.hlsli
-#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
-		return P + N * g_roDepthErr;
-#endif
 	}
 #endif
 #if defined(RT_CHARACTERS)
@@ -602,16 +567,7 @@ float3 SunRay(float3 L, float3 T, float3 B, float n0, float n1, uint i, bool r2)
 // (45k) One sun ray: blocked or not, and the blocker's distance. closest: the nearest blocker
 // along the ray (where the denoiser needs the penumbra width), else any blocker.
 // (45l) charMask: which characters the character ray tests (0 = none: no character ray).
-#if (defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)) && !defined(RT_CHARACTERS)  // (S0.4 round 4) Visibility.hlsli is not included here
-static uint g_visBb = 0u;
-#endif
-#if defined(RT_POLICY_SCENE_OFFSET)
-static float3 g_sunSceneShift = float3(0.0, 0.0, 0.0);  // (S0.4 round 4) replay-only: the scene ray's origin shift to the Waechter-Binder offset scale
-#	define RT_SUN_SCENE_ORIGIN (origin + g_sunSceneShift)  // the scene ray only; the character rays keep origin
-#else
 #	define RT_SUN_SCENE_ORIGIN origin
-#endif
-#if RO_RAY_SEGMENT
 // (U2) The scene query of one segment (rows kSunPrepass_Any / _Closest).
 bool SunSceneSeg(RaySegment a_g, float footprint, bool closest, inout uint outFlags, out float tHit)
 {
@@ -722,16 +678,13 @@ bool SunRaySeg(float3 a_dir, float footprint, uint charMask, bool closest, inout
 #	endif
 	return blocked;
 }
-#endif
 
 bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bool closest, inout uint outFlags, out float tHit)
 {
-#if RO_RAY_SEGMENT
 	[branch] if (g_roSegArm)
 	{
 		return SunRaySeg(dir, footprint, charMask, closest, outFlags, tHit);  // (U2) the segment's arm
 	}
-#endif
 	tHit = 0.0;
 	bool blocked;
 #if defined(RT_CHARACTERS)
@@ -838,9 +791,7 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 			DBG_RAY(kRaySunChar);
 #if defined(RT_ALPHA)
 			g_visTrans = 1.0;  // (R3 / R4) the moded cut-outs' product on this ray
-#	if defined(RT_NEW_RULES) || defined(SUN_DEBUG)  // (A2) a run-time write here changes the old variants' DXIL (spec-r1-r2 A13)
 			g_visTransmit = (sf & kFlagSunTransmit) != 0u;  // (A2) the coverage candidates by their expected value (kFlagSunTransmit)
-#	endif
 #elif defined(VIS_SKIN_MAP)
 			g_visTrans = 1.0;  // (V1 F2) the faded own bumps' product on this ray (Visibility.hlsli SkinMapFadeWeight)
 #endif
@@ -851,9 +802,7 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 				blocked = true;
 			}
 #if defined(RT_ALPHA)
-#	if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
 			g_visTransmit = false;
-#	endif
 			if (!blocked && g_visTrans < 1.0)
 				g_sunPartial += 1.0 - g_visTrans;
 			g_visTrans = 1.0;
@@ -1021,7 +970,7 @@ groupshared float gsDist[64];
 // (45l) The traced result per pixel (-1 = not traced this frame) and its blocker distance, for the pattern fill.
 groupshared float gsVis[64];
 groupshared float gsT[64];
-#if defined(RT_CHARACTERS) && RO_SURFACE_HIT
+#if defined(RT_CHARACTERS)
 // (U1-3) A pixel without an answer (the receiving surface's entry could not tell its surface) is not traced: it is filled from the valid
 // pixels of its group on its surface (package/Shaders/Common/NoAnswerFill.hlsli: the one same-surface test) or falls back to the engine's
 // mask. Per pixel: (F2-D) its surface identity (the entry's SurfaceHit::identity; 0: not asked).
@@ -1029,12 +978,10 @@ groupshared float gsT[64];
 groupshared uint gsNa[64];
 static const uint kNaFilled = 1u, kNaFallback = 2u;
 #endif
-#if RO_RAY_SEGMENT
 // The counter (Backend sunCounter_, root UAV u3 of every sun dispatch): words 0 pixels without an answer, 1 of them filled, 2 of them fallen back
 // (U1-3, the character variants); (U2-3) 3 - 7 the ray segment's counters (RO_SEG_COUNTERS_FLUSH). Monotonic.
 RWByteAddressBuffer SunCounter : register(u3);
 static const uint kSunSegWord = 3u;
-#endif
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint gi : SV_GroupIndex)
 {
@@ -1047,9 +994,6 @@ static const uint kSunSegWord = 3u;
 	g_visAy = SunRulesWord();  // (D9-56) the variant's rules
 	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
 #endif
-#if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies (every sun variant)
-	g_visBb = (uint(C.Params.y) >> 17u) & 7u;  // (S0.4 round 6) + bit 9 kVisBbSheet  // the rules word's bit 7 kVisBbTwin, bit 8 kVisBbSceneRef (set only by tools\screplay)
-#endif
 	const bool inside = all(float2(p) < C.RenderSize.xy);
 	const float dm = inside ? DepthMask[p] : 0.0;
 	const float depth = abs(dm);
@@ -1059,7 +1003,6 @@ static const uint kSunSegWord = 3u;
 		P = PositionAt(p, depth);
 		valid = !(P.x < C.Rect.x || P.y < C.Rect.y || P.x > C.Rect.z || P.y > C.Rect.w);
 	}
-	RL_UNANSWERED_ADD(0u, (inside && !valid) ? 1u : 0u);  // (S3.1a) N11
 
 	float coverage = 0.0;
 	float hitDelta = 0.5;
@@ -1081,12 +1024,10 @@ static const uint kSunSegWord = 3u;
 	uint charMask = 0u;
 #if defined(RT_CHARACTERS)
 	bool newRules = false, charTable = false, nearCut = false, viewModel = false;  // (R1 / R2)
-#	if RO_SURFACE_HIT
 	bool noAnswer = false;  // (U1-3) the receiving surface's entry could not tell this pixel's surface: no ray
 	uint naState = 0u;      // (U1-3) for such a pixel: kNaFilled from its group, or kNaFallback
 	float naVis = 1.0, naT = 0.0;
 	g_surfHit = SurfaceHitNone();
-#	endif
 #endif
 	uint extraRaysPx = uint(C.Extra.x);
 	const bool r2 = (flags & kFlagR2Noise) != 0u;
@@ -1094,10 +1035,8 @@ static const uint kSunSegWord = 3u;
 	// (45l) Blocker distance: closest hit on the first ray everywhere (45k), or only at the edges.
 	const bool closestFirst = blockerDist && (flags & kFlagBlockerEdges) == 0u;
 	const uint patternBits = asuint(C.Extra.w);
-#if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
 	g_roFix = (patternBits >> 8u) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth | kRoFixSoftTerm | kRoFixSkinMap);  // (54p item 5) + bit 12 kRoFixSkinMap; (fix54m) the R1 world-receiver fixes; (54n D1) bit 11 kRoFixSoftTerm. The R1 world-receiver fixes (RayTracing.cpp kPatternRoSheet / kPatternRoTrust / kPatternRoSmooth)
-#endif
-#if RO_SURFACE_HIT && defined(RT_CHARACTERS)
+#if defined(RT_CHARACTERS)
 	g_skinRelief = SKIN_RELIEF_OF(patternBits, kPatternSkinReliefShift);  // (contract T) Skin: Shallow Relief Tolerance
 #endif
 #if defined(VIS_SKIN_MAP)
@@ -1116,9 +1055,6 @@ static const uint kSunSegWord = 3u;
 	g_dbgCandMax = kProbeSunCandMax;
 	uint2 dbgRec = uint2(0x80000000u, 0u);
 	uint2 dbgRecv = uint2(0u, 0u);  // (U1-2) Characters: Receiver Match
-#if defined(RT_POLICY_RECORD3)
-	uint dbgRec3 = 0u, dbgRec4 = 0u;
-#endif
 #endif
 #if defined(RT_CHARACTERS)
 	g_sunRecv = BodyRecvUnknown();
@@ -1153,21 +1089,9 @@ static const uint kSunSegWord = 3u;
 		const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
 		const float dl = abs(DepthMask[pl]), dr = abs(DepthMask[pr]), du = abs(DepthMask[pu]), dd = abs(DepthMask[pd]);
 		const float3 Pl = PositionAt(pl, dl), Pr = PositionAt(pr, dr), Pu = PositionAt(pu, du), Pd = PositionAt(pd, dd);
-#if RO_NEW_PATH
 		dist = length(P);
 		V = dist > 0.0 ? -P / dist : float3(0, 0, 1);
 		N = RtDepthNormal(P, depth, dl, dr, du, dd, Pl, Pr, Pu, Pd, V, kRtNormalFlip);  // (A2) Common/SurfaceNormal.hlsli
-#else  // the old-rule production variants: the former lines (spec-r1-r2 A13), deleted with the old arm
-		const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - Pl : Pr - P;
-		const float3 dy = abs(du - depth) < abs(dd - depth) ? P - Pu : Pd - P;
-		N = cross(dy, dx);
-		const float nLen = length(N);
-		dist = length(P);
-		V = dist > 0.0 ? -P / dist : float3(0, 0, 1);
-		N = nLen > 1e-12 ? N / nLen : V;
-		if (dot(N, V) < 0.0)
-			N = -N;
-#endif
 		Nd = N;
 		// (45j, kFlagStableNormal) A pixel whose neighbours on one axis BOTH jump in distance (a thin
 		// leaf, a blade, the silhouette of a branch) has no usable depth normal: the one picked flips
@@ -1182,10 +1106,10 @@ static const uint kSunSegWord = 3u;
 
 		g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 		g_roTracedErr = RayOriginTracedError(dist);
-#if defined(RT_CHARACTERS) && RO_SURFACE_HIT
+#if defined(RT_CHARACTERS)
 		g_surfPixel = SURFACE_PIXEL_AT(p, depth);  // (U1-2) the pixel as the receiving surface's entry sees it, the same in every pass
 #endif
-#if defined(SUN_DEBUG) && defined(RT_CHARACTERS) && RO_SURFACE_HIT
+#if defined(SUN_DEBUG) && defined(RT_CHARACTERS)
 		// (U1-2) Characters: Receiver Match: this pixel's record of the receiving surface's entry (DebugTools.hlsli kDbgViewReceiver), asked exactly as
 		// the trace below asks it (the same mask, footprint and marks) but searched wider, and beside it the former receiver probe's answer (the
 		// character table's switch-off row with the table's own tolerance: what this pixel's receiver was before the entry), with the sun's and
@@ -1242,19 +1166,14 @@ static const uint kSunSegWord = 3u;
 				VisSetPixelSeed(uint2(p), frame);
 #	if defined(VIS_SKIN_MAP)
 				// (54p item 5) Skin Facing From the Normal Map: does the rule run at this pixel (skin mark bit 0, the receiver, its shading normal)?
-#		if RO_SURFACE_HIT
 				// (U3-1) Only in the switch-off arm of New Rules: Character Table (contract E2); the segment's arm reads no normal map.
 				[branch] if ((g_roFix & kRoFixSkinMap) != 0u && !charTable)
-#		else
-				[branch] if ((g_roFix & kRoFixSkinMap) != 0u)
-#		endif
 				{
 					SkinMapBegin(g_sunRecv, (g_visAy & kRulesMarks) != 0u && (asuint(dm) & 1u) != 0u, VisShadeNormalDecode(asuint(ShadeNormal[p])));
 				}
 #	endif
 			}
 			// The view model sits in the camera: inside the player's own bounds.
-#	if RO_SURFACE_HIT
 			// (54r F2) No view model rule: a pixel the entry gives no answer is traced not at all (NO ANSWER, below), an NPC's never as a world one.
 			// The first-person view is drawn after the depth copy the trace reads, so no pixel here is its; its marks are left out where they are
 			// made (PrepareCS: the first-person view's own draws, told by their depth), never told here by distance or the player's bounds.
@@ -1268,9 +1187,6 @@ static const uint kSunSegWord = 3u;
 				ReferenceNormalStore(p, g_sunRecv);  // (U3-3) the reference normal for Lighting's terminator term (Visibility.hlsli; null view unless the sun writes it)
 				SurfaceIdentityStore(p);  // (F2-D) the pixel's surface identity for the D3D11 no-answer fills (Visibility.hlsli; null view unless the sun writes it)
 			}
-#	else
-			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRecvMissed && CharSphereContains(P, C.Spheres[0]) && dist < kRoFirstPersonNear;
-#	endif
 		}
 #endif
 #if defined(RT_CHARACTERS)
@@ -1436,7 +1352,7 @@ static const uint kSunSegWord = 3u;
 		}
 
 		skipped = ((flags & kFlagSkipShadowed) && dm < 0.0) || (flags & kFlagSunOff) != 0u;  // (53p) kFlagSunOff: the probe only
-#if defined(RT_CHARACTERS) && RO_SURFACE_HIT
+#if defined(RT_CHARACTERS)
 		// (U1-3) A pixel without an answer is no sample: neither traced nor filled by the pattern (its neighbours' answers are not its own); it is
 		// filled below from its surface or falls back. Skipped (the engine's mask is 0 there): that answer stands, as for every pixel.
 		noAnswer = noAnswer && !skipped;
@@ -1449,9 +1365,6 @@ static const uint kSunSegWord = 3u;
 		{
 			traced = true;
 			origin = SunOrigin(P, N, bias, L);  // (53ay) the smooth start on a character receiver
-#if defined(RT_POLICY_SCENE_OFFSET)
-			g_sunSceneShift = (g_visBb & kVisBbSceneRef) != 0u ? SunOrigin(P, N, kRoSceneRefPerUnit * dist, L) - origin : float3(0.0, 0.0, 0.0);
-#endif
 			// Cone around the light direction (sun disc softness), jittered per pixel (and per frame, or
 			// per world position with kFlagWorldNoise).
 			const float3 helper = abs(L.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
@@ -1472,7 +1385,6 @@ static const uint kSunSegWord = 3u;
 			}
 #if defined(RT_CHARACTERS)
 			const bool firstPersonCut = newRules ? nearCut : ((flags & kFlagFirstPerson) && dist < kRoFirstPersonNear);
-			RL_UNANSWERED_ADD(1u, firstPersonCut ? 1u : 0u);  // (S3.1a) N12
 			if (!firstPersonCut) {
 				charMask = kAllCharacters;
 				// (45l) Only where the sun ray passes a character at all.
@@ -1494,14 +1406,6 @@ static const uint kSunSegWord = 3u;
 				DbgSunRay(i, SunRay(L, T, B, n0, n1, i, r2), blocked, tHit, closestFirst && i == 0u, charMask);
 				if (g_dbgPix)
 					dbgRec = DbgPixelRecord(blocked ? 2u : 1u, 0u, blocked ? 1.0 : 0.0);
-#if defined(RT_POLICY_RECORD3)
-				dbgRec3 = g_dbgRuleMask;
-				dbgRec4 = g_dbgRelClassMask;
-#endif
-#if defined(RT_POLICY_RECORD3)
-					dbgRec3 = g_dbgRuleMask;
-					dbgRec4 = g_dbgRelClassMask;
-#endif
 				g_dbgPix = false;
 				g_dbgLight = 0xFFFFFFFFu;
 #endif
@@ -1515,9 +1419,7 @@ static const uint kSunSegWord = 3u;
 				}
 			}
 			rays = baseRays;
-#if RO_RAY_SEGMENT
 			SUN_SEG_VOIDS_OFF(rays)  // (U2-3) the rays without a valid segment are no samples
-#endif
 		}
 	}
 
@@ -1525,10 +1427,8 @@ static const uint kSunSegWord = 3u;
 	uint cls = kClassNone;
 	if (traced)
 		cls = (hits == 0u && g_sunPartial == 0.0) ? kClassLit : (hits == rays ? kClassShadow : kClassMixed);  // (R3 / R4) light through cut-outs: mixed
-#if RO_RAY_SEGMENT
 	if (traced && rays == 0u)
 		cls = kClassNone;  // (U2-3) no valid sample: no class for its neighbours
-#endif
 	gsClass[gi] = cls | (rtSurface ? kClassRtSurface : 0u);
 	gsDist[gi] = dist;
 	GroupMemoryBarrierWithGroupSync();
@@ -1577,9 +1477,7 @@ static const uint kSunSegWord = 3u;
 				}
 			}
 			rays += extraRaysPx;
-#if RO_RAY_SEGMENT
 			SUN_SEG_VOIDS_OFF(rays)
-#endif
 			outFlags |= kOutExtraRays;
 			if (tClosest > 0.0)
 				tBlocker = tClosest;
@@ -1591,12 +1489,10 @@ static const uint kSunSegWord = 3u;
 
 	// (45l) Second exchange: this frame's traced results, for the pixels the pattern left out.
 	gsVis[gi] = traced ? 1.0 - (float(hits) + g_sunPartial) / float(max(rays, 1u)) : -1.0;  // (R3 / R4) + the cut-outs' share
-#if RO_RAY_SEGMENT
 	if (traced && rays == 0u)
 		gsVis[gi] = -1.0;  // (U2-3) no valid sample: never a donor
-#endif
 	gsT[gi] = tBlocker;
-#if defined(RT_CHARACTERS) && RO_SURFACE_HIT
+#if defined(RT_CHARACTERS)
 	// (U1-3) This pixel as a donor, (F2-D) and a pixel without an answer as the one filled: its surface identity (the entry's record: SurfaceHit::identity).
 	gsNa[gi] = g_surfHit.identity;
 #endif
@@ -1642,9 +1538,6 @@ static const uint kSunSegWord = 3u;
 			filled = false;
 			traced = true;
 			origin = SunOrigin(P, N, RayOriginOldBias(C.Bias.x, C.Bias.y, dist), L);  // (53ay)
-#if defined(RT_POLICY_SCENE_OFFSET)
-			g_sunSceneShift = (g_visBb & kVisBbSceneRef) != 0u ? SunOrigin(P, N, kRoSceneRefPerUnit * dist, L) - origin : float3(0.0, 0.0, 0.0);
-#endif
 			const float3 helper = abs(L.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
 			T = normalize(cross(helper, L));
 			B = cross(L, T);
@@ -1652,7 +1545,6 @@ static const uint kSunSegWord = 3u;
 			n1 = InterleavedGradientNoise(float2(p.yx) + float2(29.0, 61.0), frame * 7u + 3u);
 #if defined(RT_CHARACTERS)
 			const bool firstPersonCut = newRules ? nearCut : ((flags & kFlagFirstPerson) && dist < kRoFirstPersonNear);
-			RL_UNANSWERED_ADD(1u, firstPersonCut ? 1u : 0u);  // (S3.1a) N12 (fill)
 			if (!firstPersonCut)
 				charMask = viewModel ? kNpcMask : kAllCharacters;
 #endif
@@ -1673,15 +1565,13 @@ static const uint kSunSegWord = 3u;
 			g_sunPartial = blocked ? 0.0 : g_sunPartial;
 			hits = blocked ? 1u : 0u;
 			rays = 1u;
-#if RO_RAY_SEGMENT
 			SUN_SEG_VOIDS_OFF(rays)
-#endif
 			tBlocker = blocked ? tHit : 0.0;
 		}
 		if (filled)
 			filledVis = sum / weights;
 	}
-#if defined(RT_CHARACTERS) && RO_SURFACE_HIT
+#if defined(RT_CHARACTERS)
 	// (U1-3) NO ANSWER: a missing sample, filled from this frame's traced pixels of the group on the same surface (NoAnswerFill.hlsli: (F2-D) the
 	// same surface identity -- the entry's, from this frame's geometry -- and depth continuity by the group fill's own row kHRRtFill), ring by ring
 	// outwards: the first ring holding a donor gives the distance-weighted average of its donors (the pattern fill's weights; every donor is of
@@ -1750,9 +1640,7 @@ static const uint kSunSegWord = 3u;
 		}
 	}
 
-#if RO_RAY_SEGMENT
 	RO_SEG_COUNTERS_FLUSH(SunCounter, kSunSegWord);  // (U2-3) every lane's rays are traced by here
-#endif
 	if (!inside)
 		return;
 #if defined(SUN_DEBUG)
@@ -1760,19 +1648,11 @@ static const uint kSunSegWord = 3u;
 	if (dbgSunPixel) {
 		if ((dbgRec.x & 0x30000u) == 0u && valid && (filled || skipped))
 			dbgRec.x |= 3u << 16u;  // not traced this frame: filled from its neighbours (pattern) or left to the engine's shadow map
-#if defined(RT_POLICY_RECORD3)
-		DbgPixel[p] = valid ? uint4(dbgRec, dbgRec3, dbgRec4) : uint4(0x80000000u, 0u, 0u, 0u);
-#else
 		DbgPixel[p] = valid ? dbgRec : uint2(0x80000000u, 0u);
-#endif
 	}
 	if ((dbgMode & 0xFu) == kDbgViewGeometry)
-#if defined(RT_POLICY_RECORD3)
-		DbgPixel[p] = uint4(DbgSunGeometry(p), 0u, 0u);
-#else
 		DbgPixel[p] = DbgSunGeometry(p);
-#endif
-#if defined(RT_CHARACTERS) && RO_SURFACE_HIT
+#if defined(RT_CHARACTERS)
 	if ((dbgMode & 0xFu) == kDbgViewReceiver)
 		DbgPixel[p] = valid ? dbgRecv : uint2(0u, 0u);  // (U1-2) Characters: Receiver Match
 #endif
@@ -1807,7 +1687,6 @@ static const uint kSunSegWord = 3u;
 		DbgSunStore(57u, g_dbgHorizonRays);
 		// (54p item 5) Skin Facing From the Normal Map (words 58 - 60): 58 bit 0 the switch reached the kernel, bit 1 the rule ran at this pixel, bit 2
 		// the skin mark, (V1 F2) bit 3 Fade Near Own Bumps reached the kernel; 59 dot(Ns, Nsh) of the qualifying receiver; 60 the release distance.
-#		if RO_SURFACE_HIT
 		// (U3) In the segment's arm the Skin Facing rule has no reader (contract U3-1): words 58 - 60 hold the receiver's continuous surface instead
 		// (SurfaceHit.hlsli ReceiverSurfaceAt; RayProbe.cpp): 58 bits 0 - 1 the reference normal's source (1 the smooth surface, 2 the flat triangle with
 		// its Ng, 3 the flat triangle without a record, 0 none), bit 2 the reference normal was written for Lighting (ReferenceNormalStore), bit 3 the
@@ -1827,12 +1706,6 @@ static const uint kSunSegWord = 3u;
 			DbgSunStore(59u, asuint(g_skinMapCos));
 			DbgSunStore(60u, asuint(g_skinMapT));
 		}
-#		else
-		DbgSunStore(58u, ((g_roFix & kRoFixSkinMap) != 0u ? 1u : 0u) | (SkinMapActive() ? 2u : 0u) |
-			(((g_visAy & kRulesMarks) != 0u && (asuint(dm) & 1u) != 0u) ? 4u : 0u) | ((g_roFix & kRoFixSkinFade) != 0u ? 8u : 0u));
-		DbgSunStore(59u, asuint(g_skinMapCos));
-		DbgSunStore(60u, asuint(g_skinMapT));
-#		endif
 #	endif
 		DbgSunStore(0u, kProbeMagic);
 		DbgSunStore(1u, DbgTable.Load(kDbgWordSerial * 4u));
@@ -1861,12 +1734,10 @@ static const uint kSunSegWord = 3u;
 		DbgSunStore(32u, asuint(C.ToSun.w));
 #	if defined(RT_CHARACTERS)
 		// (53ac) The own-body receiver (RayProbe.h SunHeader: words 40 - 47).
-#	if RO_RAY_SEGMENT
 		DbgSunStore(38u, g_roSegSelf);  // (U2-3) this pixel's receiving-triangle hits and hits behind the light
 		DbgSunStore(39u, g_roSegBehind);
 		DbgSunStore(61u, g_roSegSelfOuter);  // ... from an opaque character's outer side, staying there / across its own plane
 		DbgSunStore(62u, g_roSegSelfAcross);
-#	endif
 		DbgSunStore(40u, g_sunRecv.code);
 		DbgSunStore(41u, g_sunRecv.smooth | ((flags & kFlagSunOwnBody) != 0u ? 2u : 0u));
 		DbgSunStore3(42u, g_sunRecv.origin);
@@ -1880,7 +1751,7 @@ static const uint kSunSegWord = 3u;
 		Output[p] = float4(1.0, 0.0, 0.0, 0.0);
 		return;
 	}
-#if defined(RT_CHARACTERS) && RO_SURFACE_HIT
+#if defined(RT_CHARACTERS)
 	// (U1-3) NO ANSWER (RayTracing/Common.hlsli RTSunCode): .y 128 / 255 filled from the group (.x the filled value, .z its blocker distance), 255 / 255
 	// fallen back (.x 1: a reader that only takes the minimum with the engine's mask keeps the engine's). No filter or history takes either as a
 	// sample (CombineCS and the denoisers). The coverage debug views own .y while they run (Common.hlsli kFlagSunCodes is clear then).
@@ -1894,7 +1765,6 @@ static const uint kSunSegWord = 3u;
 		return;
 	}
 #endif
-#if RO_RAY_SEGMENT
 	// (U2-3) Traced, but no ray had a valid segment: no sample at this pixel -- the channel's no-answer code, fallen back (RayTracing/Common.hlsli
 	// RTSunCode: .x 1, .y 255 / 255; the coverage debug views own .y), as a pixel without an answer.
 	[branch] if (traced && rays == 0u)
@@ -1902,7 +1772,6 @@ static const uint kSunSegWord = 3u;
 		Output[p] = float4(1.0, (flags & kFlagCoverage) != 0u ? coverage : 1.0, hitDelta, float(outFlags) / 255.0);
 		return;
 	}
-#endif
 	if (!traced && !filled) {
 		// Engine mask already 0 (skipped): min() keeps it.
 		Output[p] = float4(0.0, coverage, hitDelta, float(outFlags) / 255.0);
@@ -1918,7 +1787,6 @@ static const uint kSunSegWord = 3u;
 	{
 		visibility *= VisShadingOffset(dot(g_sunRecv.ns, L));
 	}
-#	if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
 	// (54n D1) Soft Terminator on Characters (Chiang 2019): this pixel's own factor on its ray verdicts (filled pixels too: their neighbours' values
 	// are the ray verdicts alone, gsVis).
 	[branch] if (newRules && (g_roFix & kRoFixSoftTerm) != 0u)
@@ -1926,7 +1794,6 @@ static const uint kSunSegWord = 3u;
 		float3 nsh;
 		visibility *= SunSoftTerm(p, L, nsh);
 	}
-#	endif
 #else
 	const float visibility = filled ? filledVis : 1.0 - (float(hits) + g_sunPartial) / float(rays);
 #endif

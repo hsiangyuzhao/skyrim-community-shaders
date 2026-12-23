@@ -135,18 +135,15 @@ namespace RayTracingRT
 
 		// 2. Pipeline states: the ones made at Initialize, then the lazily made ones (created here when not made yet, then dropped).
 		const std::pair<const char*, ID3D12PipelineState*> pipelines[] = { { "sun", pipeline_.Get() }, { "sun cut-outs", alphaPipeline_.Get() },
-			{ "sun characters", charPipeline_.Get() }, { "sun characters cut-outs", charAlphaPipeline_.Get() }, { "sun new rules", sunRulesPipeline_[0].Get() },
-			{ "sun new rules cut-outs", sunRulesPipeline_[1].Get() }, { "sun new rules characters", sunRulesPipeline_[2].Get() },
-			{ "sun new rules characters cut-outs", sunRulesPipeline_[3].Get() }, { "skinning", skinPipeline_.Get() },
+			{ "sun characters", charPipeline_.Get() }, { "sun characters cut-outs", charAlphaPipeline_.Get() },
+			{ "skinning", skinPipeline_.Get() },
 			{ "skin surface", normals_.pipeline.Get() }, { "skinning merged", skinMergedPipeline_.Get() }, { "skin surface merged", surfaceMergedPipeline_.Get() }, // (S1.4a C4)
-			{ "point", pointPipeline_.Get() }, { "point cut-outs", pointAlphaPipeline_.Get() }, { "point new rules", pointRulesPipeline_[0].Get() },
-			{ "point new rules cut-outs", pointRulesPipeline_[1].Get() },
-			{ "hair", hairPipeline_.Get() }, { "hair new rules", hairRulesPipeline_.Get() }, { "ao", aoPipeline_.Get() }, { "ao cut-outs", aoAlphaPipeline_.Get() }, { "ao new rules", aoRulesPipeline_[0].Get() }, { "ao new rules cut-outs", aoRulesPipeline_[1].Get() },
+			{ "point", pointPipeline_.Get() }, { "point cut-outs", pointAlphaPipeline_.Get() },
+			{ "hair", hairPipeline_.Get() }, { "ao", aoPipeline_.Get() }, { "ao cut-outs", aoAlphaPipeline_.Get() },
 			{ "reflect", reflectPipeline_.Get() },
 			{ "reflect cut-outs", reflectAlphaPipeline_.Get() }, { "reflect materials", reflectMatPipeline_.Get() },
-			{ "reflect materials cut-outs", reflectMatAlphaPipeline_.Get() }, { "reflect new rules", reflectRulesPipeline_[0].Get() },
-			{ "reflect new rules cut-outs", reflectRulesPipeline_[1].Get() }, { "reflect new rules materials", reflectRulesPipeline_[2].Get() },
-			{ "reflect new rules materials cut-outs", reflectRulesPipeline_[3].Get() }, { "fog sun", fogSunPipeline_.Get() }, { "fog sun cut-outs", fogSunAlphaPipeline_.Get() },
+			{ "reflect materials cut-outs", reflectMatAlphaPipeline_.Get() },
+			{ "fog sun", fogSunPipeline_.Get() }, { "fog sun cut-outs", fogSunAlphaPipeline_.Get() },
 			{ "fog lights", fogLightPipeline_.Get() }, { "fog lights cut-outs", fogLightAlphaPipeline_.Get() }, 
 			{ "fog water", fogWaterPipeline_.Get() }, { "fog water cut-outs", fogWaterAlphaPipeline_.Get() },  // (R8) Water This Frame
 			{ "wind", windPipeline_.Get() } };

@@ -27,9 +27,7 @@
 
 // (A2) The one ray start's table (RayOriginTable.hlsli): its constants (the mesh tolerance, the probe reach, the receiver kinds) are this library's too.
 #include "RayOriginTable.hlsli"
-#if RO_NEW_PATH
 #	include "../../../../package/Shaders/Common/OctNormal.hlsli"  // (A2) OctDecodeHalf2 (VisShadeNormalDecode)
-#endif
 
 static const uint kVisCharacterMasks = 0x06u;      // the player | the other actors (Backend kCharacterMask | kNpcMask)
 static const float kBodyProbe = kRoProbeReach;     // the receiver probe reaches this far to either side of the pixel (RayOrigin.hlsli; TraceAOCS kSelfProbe)
@@ -121,18 +119,7 @@ float VisSoftTerminator(float3 a_ns, float3 a_nsh, float3 a_l)
 // octahedral world normal mapped to 0.25 .. 0.75; 0 = none). Returns 0 for none.
 float3 VisShadeNormalDecode(uint a_packed)
 {
-#if RO_NEW_PATH
 	return OctDecodeHalf2(a_packed);  // (A2) Common/OctNormal.hlsli
-#else  // the old-rule production variants: the former copy (spec-r1-r2 A13), deleted with the old arm
-	if (a_packed == 0u)
-		return float3(0.0, 0.0, 0.0);
-	const float2 e = (f16tof32(uint2(a_packed >> 16, a_packed & 0xFFFFu)) - 0.5) * 4.0;
-	float3 s = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
-	if (s.z < 0.0)
-		s.xy = (1.0 - abs(s.yx)) * float2(s.x >= 0.0 ? 1.0 : -1.0, s.y >= 0.0 ? 1.0 : -1.0);
-	const float l = length(s);
-	return l > 1e-4 ? s / l : float3(0.0, 0.0, 0.0);
-#endif
 }
 #ifndef VIS_RULE_NEAR
 #	define VIS_RULE_NEAR 2u  // the debug variants name it (DebugTools kRuleNear); the normal variants never read it
@@ -153,43 +140,6 @@ static const float kVisUnreadableHair = 0.5;
 static uint g_visAz = 0u;
 static uint g_visCntUnreadable = 0u;
 static bool g_visRayBudget = false;
-#if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies (tools\screplay policy build)
-// The rules word's bits 7 (kVisBbTwin) and 8 (kVisBbSceneRef): g_visBb = (g_visAy >> 7) & 3. Never set by the plugin's RulesWord.
-static uint g_visBb = 0u;
-static const uint kVisBbSheet = 4u;     // (S0.4 round 6) rules bit 9: hairTwin=sheet (a second hit on the same shape within kRoSheetT); bit 7 = copy
-#endif
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-// (54e) S0.4 policy switch "Hair Density Counted Once" (R100): the twin part of 53bb's "Each Layer Counted Once" (dbab02fae / a5f1d1d5e), ported
-// alone (53bb's BackSheet / Prefilter / Local / Match are not). The rules word's bit 7: g_visBb = (g_visAy >> 7) & 1 (53bb's layout: bit 7 =
-// kVisBbTwin; set only by the Backend under FrameInput::hairTwinPolicy, never by the plugin's RulesWord, so 0 = 53az exactly):
-//   kVisBbTwin  (a) a hair record flagged kAlphaFlagShadowTwin -- the dropped copy of a coincident hair shape pair (Backend::DetectHairTwins: same
-//               owner, vertex / triangle / bone counts, bone matrices, sampled rest positions; KS Hairdos ship every style twice, Feather.nif blended
-//               + tested > 40 and FeatherHl.nif tested > 200, the multi-pass hair of ATI Ruby / NVIDIA Nalu, 2004 - 2005: one physical layer drawn
-//               twice) is not a candidate of shadow rays (the camera probes keep it); (b) a second hit on the same shape (instance + geometry)
-//               within kRoSheetT of the previous one on the same ray is the card's coincident back sheet (double-sided by a duplicated, flipped
-//               copy) and is not counted again.
-// kRoSheetT (53bb): probe 20261208-213509 measured the front / back sheets of one card 0.01 u apart; a ray crossing the card at 10 deg from its
-// plane meets the second sheet 0.01 / sin(10 deg) = 0.058 u later, so 0.06 u takes every crossing steeper than about 10 deg. Distinct cards of one
-// hairstyle lie 0.1 - 0.5 u apart. Fails where: a ray grazes a card within ~10 deg of its plane (the back sheet still counts); two real cards of
-// the same shape crossed within 0.06 u of each other (one layer lost).
-static const uint kVisBbTwin = 1u;
-static const uint kAlphaFlagShadowTwin = 8u;  // Backend kAlphaFlagShadowTwin
-/// The last hair hit of a ray (kVisBbTwin (b)): its shape and distance.
-struct VisSheet
-{
-	uint inst;
-	uint geom;
-	float t;
-};
-VisSheet VisSheetNew()
-{
-	VisSheet s;
-	s.inst = 0xFFFFFFFFu;
-	s.geom = 0xFFFFFFFFu;
-	s.t = -1.0e30;
-	return s;
-}
-#endif
 
 // (53af) C.: the per-pixel seed (set once in main) and the random number of one own-hair candidate: a PCG hash chain (Jarzynski / Olano 2020,
 // the 50e white-noise hash) of the pixel, the frame, the ray (its direction bits: distinct for every slot / disc sample / sun ray, and the
@@ -279,27 +229,6 @@ bool VisIsHair(uint a_id)
 	return a_id != 0u && (AlphaInfos[a_id - 1u].Flags & kAlphaFlagHair) != 0u;
 }
 
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-/// (54e, from 53bb) kVisBbTwin: is this candidate a hair layer already counted (the shadow twin, or the coincident back sheet of the last hit)?
-/// Skipped hits do not use the candidate budget.
-bool VisLayerSkip(inout VisSheet io_s, uint a_id, uint a_inst, uint a_geom, float a_t)
-{
-	// (S0.4 round 6) split: bit 7 (kVisBbTwin) = hairTwin=copy (the shadow-twin record), bit 9 (kVisBbSheet) = hairTwin=sheet (the coincident sheet).
-	if ((g_visBb & (kVisBbTwin | kVisBbSheet)) == 0u || a_id == 0u)
-		return false;
-	const uint flags = AlphaInfos[a_id - 1u].Flags;
-	if ((flags & kAlphaFlagHair) == 0u)
-		return false;
-	const bool skip = ((g_visBb & kVisBbTwin) != 0u && (flags & kAlphaFlagShadowTwin) != 0u) ||
-	                  ((g_visBb & kVisBbSheet) != 0u && io_s.inst == a_inst && io_s.geom == a_geom && abs(a_t - io_s.t) <= kRoSheetT);
-	if (!skip) {
-		io_s.inst = a_inst;
-		io_s.geom = a_geom;
-		io_s.t = a_t;
-	}
-	return skip;
-}
-#endif
 
 // (53az) Cut-out policy switches (the rules word's bits 5 - 6: g_visAy >> 5; set by the includer's main with g_visAy):
 //   kVisAzBudget      "Cut-outs: No Solid Cards Past the Layer Limit": past kAlphaCandidateBudget rejected cut-out candidates a CHARACTER cut-out no
@@ -657,7 +586,6 @@ bool BodyRecvOpaque(BodyRecv r)
 // read through CharacterNormals.hlsli, S1.2)
 // -> the shading point lifted onto the smooth surface (Hanika 2021: P' = P_hit - sum_i b_i min(0, dot(P_hit - p_i, n_i)) n_i, with
 // dot(P_hit - p_i, n_i) = sum_j b_j e_ij) and the interpolated normal Ns. False: no record, or a normal facing away from the side the probe met.
-#if RO_SURFACE_HIT
 /// The former start (contract E2: the Character Table switch-off arm's probe, RayLibFilters.inl RL_F_RECEIVER / RL_F_BODY_PROBE): the lifted point
 /// moved kBodySmoothEps along Ns.
 bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_origin, out float3 o_ns)
@@ -669,31 +597,6 @@ bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 
 	o_origin = RayOriginProbeHit(lifted, o_ns, kBodySmoothEps);  // (A2) RayOriginTable.hlsli
 	return true;
 }
-#else  // the variants without the receiving surface's entry: as it was
-bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_origin, out float3 o_ns)
-{
-	o_origin = 0.0;
-	o_ns = 0.0;
-	CHAR_SURFACE_WALK_OR_RETURN(a_inst, a_geom, a_prim, rec);  // (S1.2) CharacterNormals.hlsli
-	const uint base = CHAR_SURFACE_RECORD_BYTE(rec, a_prim);
-	CHAR_SURFACE_LOAD(base, n0, n1, n2, e0, e1, e2);  // (S1.2) CharacterNormals.hlsli
-	const float b1 = a_bary.x, b2 = a_bary.y, b0 = 1.0 - b1 - b2;
-	// (A2) The one smooth start (RayOriginTable.hlsli RAY_ORIGIN_SMOOTH_*), shared with the world surfaces' RoSmoothStart.
-	RAY_ORIGIN_SMOOTH_HEIGHTS(d0, d1, d2, b0, b1, b2, e0, e1, e2);
-	const float3 lifted = RAY_ORIGIN_SMOOTH_LIFT(a_hitP, b0, b1, b2, n0, n1, n2, d0, d1, d2);
-	float3 ns = b0 * n0 + b1 * n1 + b2 * n2;
-	const float len = length(ns);
-	if (!(len > 1e-4) || !all(isfinite(lifted)))
-		return false;
-	ns /= len;
-	VIS_DBG_SMOOTH(length(lifted - a_hitP), a_hitP, n0, n1, n2, float3(b0, b1, b2), ns);
-	if (dot(ns, -a_probeDir) < -0.25)
-		return false;  // the met side is the outer one: a normal well behind it is an inverted mesh normal
-	o_ns = ns;
-	o_origin = RayOriginProbeHit(lifted, ns, kBodySmoothEps);  // (A2) RayOriginTable.hlsli
-	return true;
-}
-#endif
 
 // (53ai) The interpolated vertex normal of a character triangle at a hit (the same surface record as SmoothStartAt). False: no record.
 bool VisSmoothNormalAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out float3 o_ns)
@@ -758,11 +661,7 @@ BodyRecv BodyKeyAt(float3 P, float3 V, float3 N, float dist, bool a_alphaKey, bo
 	g_visFlatN = N;  // (53ay) kVisAySelfId
 	BodyRecv r = BodyRecvUnknown();
 	r.code = 0u;
-#if RO_NEW_PATH
 	const float tol = a_onBody ? RayOriginReceiverTolerance(dist, false) : 0.0;  // (A2) RayOriginTable.hlsli (the old rules' row)
-#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
-	const float tol = a_onBody ? min(kBodyOnTolBase + kBodyOnTolPerUnit * dist, kBodyOnTolMax) : 0.0;
-#endif
 	rays += 1u;
 	if (BodyProbe(RayOriginAlong(P, V, kBodyProbe), -V, false, tol, a_smooth, r))
 		return r;
@@ -849,11 +748,7 @@ bool VisCarrierSkip(uint a_key, uint a_owner, float a_t, float a_ownerTMax)
 
 bool RecvIsCharacter(BodyRecv r)
 {
-#if RO_SURFACE_HIT
 	return r.smooth != 0u && r.smooth != kRecvMissed && r.smooth != kRoRecvNoAnswer;  // (U1-3) a pixel without an answer has no receiver
-#else
-	return r.smooth != 0u && r.smooth != kRecvMissed;
-#endif
 }
 
 bool RecvHasHorizon(BodyRecv r)
@@ -1029,11 +924,9 @@ bool SkinMapHeldExitBlocks(bool a_committed, float a_committedT, out float o_t, 
 #define VIS_HORIZON_BLOCKS(r, dir) (RecvHasHorizon(r) && dot((r).ns, (dir)) <= 0.0 VIS_SKIN_MAP_FACING(r, dir))
 // (contract S) The segment's arm (New Rules: Ray Start and Character Table; SunRaySeg, SlotRaySeg) has no horizon: its rays decide every sample.
 
-#if RO_SURFACE_HIT
 // (U1-2 / U1-3) The receiving surface's entry (SurfaceHitAt): its own file, so that every pass includes the same one (this library for the sun
 // and the lamps; TraceAOCS and TraceReflectCS directly).
 #	include "SurfaceHit.hlsli"
-#endif
 
 // The receiver: of the character surfaces the picture draws within a_tol of the pixel along the probe, the one nearest the pixel (not the one nearest the
 // camera: blended hair in front of the skin writes no depth). a_err: the start's offset (RayOriginTracedError).
@@ -1049,13 +942,9 @@ bool SkinMapHeldExitBlocks(bool a_committed, float a_committedT, out float o_t, 
 #include "RayLibTrace.inl"
 
 /// The character surface at the pixel (smooth 0: none, a world surface): along the view ray, else along the normal (silhouettes).
-#if RO_SURFACE_HIT
 /// (contract E2) In the variants with the receiving surface's entry this is the switch-off arm of "New Rules: Character Table" alone, kept as it was
 /// until the old path's cleanup unit: ReceiverAt (below) takes it only while kRulesCharTable is off.
 BodyRecv ReceiverAtTableOff(float3 P, float3 V, float3 N, float dist, uint a_mask, float a_footprint, bool a_marked, inout uint rays)
-#else
-BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float a_footprint, bool a_marked, inout uint rays)
-#endif
 {
 	g_visFlatN = N;
 #if defined(RT_ALPHA)
@@ -1065,11 +954,7 @@ BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float
 	r.code = 0u;
 	// The raster / ray tracing mismatch (kBodyOnTolBase) plus the old distance term, or (R2) nothing that depends on the camera but the depth's own error.
 	const float err = RayOriginTracedError(dist);
-#if RO_NEW_PATH
 	const float tol = RayOriginReceiverTolerance(dist, (g_visAy & kRulesCharTable) != 0u);  // (A2) RayOriginTable.hlsli
-#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
-	const float tol = (g_visAy & kRulesCharTable) != 0u ? kBodyOnTolBase + g_roDepthErr : min(kBodyOnTolBase + kBodyOnTolPerUnit * dist, kBodyOnTolMax);
-#endif
 	rays += 1u;
 	if (ReceiverProbe(RayOriginAlong(P, V, kBodyProbe), -V, a_mask, tol, a_footprint, err, r))
 		return r;
@@ -1079,7 +964,6 @@ BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float
 	return r;
 }
 
-#if RO_SURFACE_HIT
 // (U1-2) This pixel's surface record, as the entry answered it (the kernels' diagnostics read it; the rays read the receiver made from it).
 static SurfaceHit g_surfHit;
 // (U1-2) This pixel as the entry sees it: set by the kernel (SURFACE_PIXEL_AT, SurfaceHit.hlsli) before it asks ReceiverAt.
@@ -1185,16 +1069,11 @@ BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float
 	g_surfHit = SurfaceHitAt(g_surfPixel, (a_mask & kPlayerMask) == 0u, 0.0, notes, rays);  // the pixel as the kernel set it (SURFACE_PIXEL_AT); (F2-D) no marks
 	return ReceiverFromSurface(g_surfHit, V, N);
 }
-#endif
 
 /// Where the scene ray starts: the pixel, also on a character (its mesh is not in the scene; a foot sunk into the floor must not start below the floor).
 float3 SceneStart(float3 P, float3 N, float a_depthErr)
 {
-#if RO_NEW_PATH
 	return RayOriginScene(P, N, a_depthErr);  // (A2) RayOriginTable.hlsli
-#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
-	return P + N * a_depthErr;
-#endif
 }
 
 /// Where the character ray toward dir starts: the receiver's own start, or the pixel moved off its surface by the depth error.
@@ -1202,15 +1081,9 @@ float3 ReceiverStart(BodyRecv r, float3 P, float3 N, float a_depthErr, float a_t
 {
 	if (RecvHasHorizon(r))
 		return r.origin;  // the receiver probe made it (the Hanika start or RayOriginProbeHit)
-#if RO_NEW_PATH  // (A2) RayOriginTable.hlsli
 	if (r.smooth == kRecvCard || r.smooth == kRecvHair)
 		return RayOriginCard(r.origin, r.ns, dir, a_tracedErr);
 	return RayOriginScene(P, N, a_depthErr);
-#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
-	if (r.smooth == kRecvCard || r.smooth == kRecvHair)
-		return r.origin + r.ns * (dot(r.ns, dir) >= 0.0 ? a_tracedErr : -a_tracedErr);  // a two-sided card: the light's side
-	return P + N * a_depthErr;
-#endif
 }
 
 // The character query (one per shadow ray): every candidate decided by its cell of the character table (spec-r1-r2 section 2.2).
@@ -1223,12 +1096,8 @@ static const uint kTableCutSolid = 0x100u;
 	float a_perT, out float o_tHit)
 #define RL_ORIGIN origin
 #define RL_DIR dir
-#if RO_SURFACE_HIT
 // (U2-2) The segment's arm: the segment's TMin (RayOriginTable.hlsli kRaySegTMin). (contract E2) The table-off arm: its missed pixel's row.
 #	define RL_TMIN (g_roSegArm ? kRaySegTMin : RayOriginCharTMinTableOff(r.smooth))
-#else
-#	define RL_TMIN RayOriginCharTMin(r.smooth)  // (A2) RayOrigin.hlsli
-#endif
 #define RL_TMAX tMax
 #define RL_FLAGS RAY_FLAG_NONE
 #define RL_MASK mask

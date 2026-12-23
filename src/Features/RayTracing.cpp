@@ -5724,8 +5724,8 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 		flags |= RayTracingRT::kHairFlagDensity | (static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f)) << RayTracingRT::kHairDensityShift);
 	if (!settings.VisCoverageStochastic)
 		flags |= RayTracingRT::kHairFlagTransmit;  // (53ax)
-	if (NewRayStart() && settings.NewRuleOneStart && backend.HairRulesAvailable()) {
-		flags |= RayTracingRT::kHairFlagOneStart;  // (A2) One Start in Every Pass (the twin TraceHairRulesCS reads it)
+	if (NewRayStart() && settings.NewRuleOneStart) {
+		flags |= RayTracingRT::kHairFlagOneStart;  // (A2) One Start in Every Pass (TraceHairCS)
 		flags |= SkinReliefCode() << RayTracingRT::kHairSkinReliefShift;  // (contract T) its skin receivers start as the sun's and the lamps'
 		oneStartHairFrame = globals::state->frameCount;
 	}
@@ -9786,8 +9786,7 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 	flags |= (NewRayStart() ? kReflectTraceRayStart : 0u) | (NewCharacterTable() ? kReflectTraceCharTable : 0u) | (ActorMarks() ? kReflectTraceActorMarks : 0u);  // (R1 / R2)
 	if (NewRayStart() && settings.NewRuleOneStart) {
 		flags |= kReflectTraceOneStart;  // (A2) One Start in Every Pass
-		if (backend.ReflectRulesAvailable())
-			oneStartReflectFrame = globals::state->frameCount;  // the new-rules reflection kernel reads it this frame
+		oneStartReflectFrame = globals::state->frameCount;
 	}
 	// (53f) Water mirror rays: last frame's water height prep (after last frame's water draws) is this frame's input; with no prep last frame
 	// (no water drawn, or the texture just made) the water class stays off (a stale height is never traced).

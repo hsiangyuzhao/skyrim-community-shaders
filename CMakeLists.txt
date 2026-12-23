@@ -180,7 +180,7 @@ if(NOT CS_SDK_DXC)
     )
 endif()
 message("\tRay Tracing DXIL compiler: ${CS_SDK_DXC}")
-# (S1.3) The RayLib headers (C0: the replay-only coverage counters RayLibCover.hlsli, every trace kernel but the fog; C1: the alpha test
+# (S1.3) The RayLib headers (C0: the unanswered-light counters RayLibCover.hlsli; C1: the alpha test
 # RayLibAlpha.hlsli, every trace kernel; C2: the policy rows RayLib.hlsli and the traversal RayLibTrace.inl; C3: the named filters RayLibFilters.inl).
 set(CS_RT_RAYLIB_INCLUDE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibCover.hlsli"
@@ -210,59 +210,6 @@ set(CS_RT_VISIBILITY_INCLUDE
 )
 set(CS_RT_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/TraceShadowsCS.hlsl"
-)
-set(CS_RT_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceShadowsCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
-        "${CS_RT_SHADER_HEADER}" -Vn g_TraceShadowsCS "${CS_RT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SHADER_SOURCE}" ${CS_RT_VISIBILITY_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TraceShadowsCS, cs_6_5)"
-    VERBATIM
-)
-# (45h) The same shader with RT_ALPHA: alpha-tested (non-opaque) casters tested against their cut-out.
-set(CS_RT_ALPHA_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceShadowsAlphaCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_ALPHA_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
-        RT_ALPHA=1 -Fh "${CS_RT_ALPHA_SHADER_HEADER}" -Vn g_TraceShadowsAlphaCS
-        "${CS_RT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SHADER_SOURCE}" ${CS_RT_VISIBILITY_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TraceShadowsCS with RT_ALPHA, cs_6_5)"
-    VERBATIM
-)
-# (45i) With RT_CHARACTERS (and RT_ALPHA): skinned characters traced by a second, character-only ray.
-set(CS_RT_CHAR_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceShadowsCharCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_CHAR_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
-        RT_CHARACTERS=1 -Fh "${CS_RT_CHAR_SHADER_HEADER}" -Vn
-        g_TraceShadowsCharCS "${CS_RT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SHADER_SOURCE}" ${CS_RT_VISIBILITY_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TraceShadowsCS with RT_CHARACTERS, cs_6_5)"
-    VERBATIM
-)
-set(CS_RT_CHAR_ALPHA_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceShadowsCharAlphaCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_CHAR_ALPHA_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
-        RT_CHARACTERS=1 -D RT_ALPHA=1 -Fh "${CS_RT_CHAR_ALPHA_SHADER_HEADER}" -Vn
-        g_TraceShadowsCharAlphaCS "${CS_RT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SHADER_SOURCE}" ${CS_RT_VISIBILITY_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TraceShadowsCS with RT_CHARACTERS and RT_ALPHA, cs_6_5)"
-    VERBATIM
 )
 set(CS_RT_SKIN_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/SkinCharactersCS.hlsl"
@@ -375,33 +322,6 @@ add_custom_command(
 set(CS_RT_POINT_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/TracePointLightsCS.hlsl"
 )
-set(CS_RT_POINT_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TracePointLightsCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_POINT_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
-        "${CS_RT_POINT_SHADER_HEADER}" -Vn g_TracePointLightsCS
-        "${CS_RT_POINT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_POINT_SHADER_SOURCE}" ${CS_RT_VISIBILITY_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TracePointLightsCS, cs_6_5)"
-    VERBATIM
-)
-# (46c) The same with RT_ALPHA: alpha-tested instances (window masks) tested against their cut-out.
-set(CS_RT_POINT_ALPHA_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TracePointLightsAlphaCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_POINT_ALPHA_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
-        RT_ALPHA=1 -Fh "${CS_RT_POINT_ALPHA_SHADER_HEADER}" -Vn
-        g_TracePointLightsAlphaCS "${CS_RT_POINT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_POINT_SHADER_SOURCE}" ${CS_RT_VISIBILITY_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TracePointLightsCS with RT_ALPHA, cs_6_5)"
-    VERBATIM
-)
 # (50i) The capture-only near-skip record (PL_NEARSKIP), with and without RT_ALPHA: used only while a point-light capture runs.
 set(CS_RT_POINT_NEARSKIP_SHADER_HEADER
     "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TracePointLightsNearSkipCS.dxil.h"
@@ -433,20 +353,6 @@ add_custom_command(
 set(CS_RT_HAIR_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/TraceHairCS.hlsl"
 )
-set(CS_RT_HAIR_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceHairCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_HAIR_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
-        RT_ALPHA=1 -Fh "${CS_RT_HAIR_SHADER_HEADER}" -Vn g_TraceHairCS
-        "${CS_RT_HAIR_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_HAIR_SHADER_SOURCE}" "${CS_RT_POINT_SHADER_SOURCE}" ${CS_RT_VISIBILITY_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TraceHairCS, cs_6_5)"
-    VERBATIM
-)
-# (A2) The hair pass's new-rules twin (RT_NEW_RULES): its receiver starts and TMin from RayOriginTable.hlsli (the old variant keeps its literal ones).
 set(CS_RT_HAIR_RULES_SHADER_HEADER
     "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceHairRulesCS.dxil.h"
 )
@@ -500,89 +406,11 @@ endforeach()
 set(CS_RT_AO_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/TraceAOCS.hlsl"
 )
-set(CS_RT_AO_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceAOCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_AO_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
-        "${CS_RT_AO_SHADER_HEADER}" -Vn g_TraceAOCS "${CS_RT_AO_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_AO_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TraceAOCS, cs_6_5)"
-    VERBATIM
-)
-set(CS_RT_AO_ALPHA_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceAOAlphaCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_AO_ALPHA_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
-        RT_ALPHA=1 -Fh "${CS_RT_AO_ALPHA_SHADER_HEADER}" -Vn g_TraceAOAlphaCS
-        "${CS_RT_AO_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_AO_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TraceAOCS with RT_ALPHA, cs_6_5)"
-    VERBATIM
-)
 # (48a) RT reflections step 1: closest-hit reflection rays (trace only), in the RTAO list.
 set(CS_RT_REFLECT_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/TraceReflectCS.hlsl"
 )
-set(CS_RT_REFLECT_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceReflectCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_REFLECT_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
-        "${CS_RT_REFLECT_SHADER_HEADER}" -Vn g_TraceReflectCS
-        "${CS_RT_REFLECT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_REFLECT_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TraceReflectCS, cs_6_5)"
-    VERBATIM
-)
-set(CS_RT_REFLECT_ALPHA_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceReflectAlphaCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_REFLECT_ALPHA_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
-        RT_ALPHA=1 -Fh "${CS_RT_REFLECT_ALPHA_SHADER_HEADER}" -Vn
-        g_TraceReflectAlphaCS "${CS_RT_REFLECT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_REFLECT_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TraceReflectCS with RT_ALPHA, cs_6_5)"
-    VERBATIM
-)
-# (48f) RT reflections, Capture Materials: the variants that also write the hit surface record (RT_MATERIAL).
-set(CS_RT_REFLECT_MAT_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceReflectMatCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_REFLECT_MAT_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
-        RT_MATERIAL=1 -Fh "${CS_RT_REFLECT_MAT_SHADER_HEADER}" -Vn
-        g_TraceReflectMatCS "${CS_RT_REFLECT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_REFLECT_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TraceReflectCS with RT_MATERIAL, cs_6_5)"
-    VERBATIM
-)
-set(CS_RT_REFLECT_MAT_ALPHA_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceReflectMatAlphaCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_REFLECT_MAT_ALPHA_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
-        RT_MATERIAL=1 -D RT_ALPHA=1 -Fh "${CS_RT_REFLECT_MAT_ALPHA_SHADER_HEADER}"
-        -Vn g_TraceReflectMatAlphaCS "${CS_RT_REFLECT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_REFLECT_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TraceReflectCS with RT_MATERIAL and RT_ALPHA, cs_6_5)"
-    VERBATIM
-)
-# (R1 / R2) The new rules' twins of the reflection kernel (RT_NEW_RULES): the old rules' DXIL stays as it was.
+# The production variants of the reflection kernel (RT_NEW_RULES).
 foreach(_cs_rules_variant "Rules;" "AlphaRules;-DRT_ALPHA=1" "MatRules;-DRT_MATERIAL=1" "MatAlphaRules;-DRT_MATERIAL=1;-DRT_ALPHA=1")
     list(GET _cs_rules_variant 0 _cs_rules_name)
     list(SUBLIST _cs_rules_variant 1 -1 _cs_rules_defines)
@@ -600,10 +428,10 @@ foreach(_cs_rules_variant "Rules;" "AlphaRules;-DRT_ALPHA=1" "MatRules;-DRT_MATE
     )
     list(APPEND CS_RT_RULES_SHADER_HEADERS "${_cs_rules_header}")
 endforeach()
-# (D9-56) The new rules' twins of the sun and RTAO kernels (RT_NEW_RULES), as the reflection kernel's: each variant compiles one arm only.
+# The production variants of the sun, RTAO and point-light kernels (RT_NEW_RULES).
 foreach(_cs_rules_variant "ShadowsRules;Shadows;" "ShadowsAlphaRules;Shadows;-DRT_ALPHA=1" "ShadowsCharRules;Shadows;-DRT_CHARACTERS=1"
         "ShadowsCharAlphaRules;Shadows;-DRT_CHARACTERS=1;-DRT_ALPHA=1" "AORules;AO;" "AOAlphaRules;AO;-DRT_ALPHA=1"
-        "PointLightsRules;Point;" "PointLightsAlphaRules;Point;-DRT_ALPHA=1")  # (D9-56) + the point-light kernel's twins (after R6's merge)
+        "PointLightsRules;Point;" "PointLightsAlphaRules;Point;-DRT_ALPHA=1")
     list(GET _cs_rules_variant 0 _cs_rules_name)
     list(GET _cs_rules_variant 1 _cs_rules_kernel)
     list(SUBLIST _cs_rules_variant 2 -1 _cs_rules_defines)
@@ -656,8 +484,6 @@ foreach(_cs_count_variant
     "TracePointLightsNearSkipCountCS;POINT;-DPL_NEARSKIP=1"
     "TracePointLightsNearSkipAlphaCountCS;POINT;-DRT_ALPHA=1;-DPL_NEARSKIP=1"
     "TraceHairCountCS;HAIR;-DRT_ALPHA=1"
-    "TraceReflectMatCountCS;REFLECT;-DRT_MATERIAL=1"
-    "TraceReflectMatAlphaCountCS;REFLECT;-DRT_MATERIAL=1;-DRT_ALPHA=1"
     "TraceReflectMatRulesCountCS;REFLECT;-DRT_MATERIAL=1;-DRT_NEW_RULES=1"
     "TraceReflectMatAlphaRulesCountCS;REFLECT;-DRT_MATERIAL=1;-DRT_ALPHA=1;-DRT_NEW_RULES=1")
     list(GET _cs_count_variant 0 _cs_count_name)
@@ -704,25 +530,12 @@ target_sources(
     "${PROJECT_NAME}"
     PRIVATE
         "${CS_RT_SELFTEST_SHADER_HEADER}"
-        "${CS_RT_REFLECT_SHADER_HEADER}"
         ${CS_RT_FOG_SHADER_HEADERS}
         ${CS_RT_COUNT_SHADER_HEADERS}
         ${CS_RT_RULES_SHADER_HEADERS}
         ${CS_RT_DEBUG_SHADER_HEADERS}
-        "${CS_RT_REFLECT_ALPHA_SHADER_HEADER}"
-        "${CS_RT_REFLECT_MAT_SHADER_HEADER}"
-        "${CS_RT_REFLECT_MAT_ALPHA_SHADER_HEADER}"
-        "${CS_RT_AO_SHADER_HEADER}"
-        "${CS_RT_AO_ALPHA_SHADER_HEADER}"
-        "${CS_RT_POINT_SHADER_HEADER}"
-        "${CS_RT_POINT_ALPHA_SHADER_HEADER}"
         "${CS_RT_POINT_NEARSKIP_SHADER_HEADER}"
         "${CS_RT_POINT_NEARSKIP_ALPHA_SHADER_HEADER}"
-        "${CS_RT_HAIR_SHADER_HEADER}"
-        "${CS_RT_SHADER_HEADER}"
-        "${CS_RT_ALPHA_SHADER_HEADER}"
-        "${CS_RT_CHAR_SHADER_HEADER}"
-        "${CS_RT_CHAR_ALPHA_SHADER_HEADER}"
         "${CS_RT_SKIN_SHADER_HEADER}"
         "${CS_RT_SKIN_SURFACE_SHADER_HEADER}"
         "${CS_RT_SKIN_MERGED_SHADER_HEADER}"

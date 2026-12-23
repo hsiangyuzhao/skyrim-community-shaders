@@ -124,7 +124,6 @@ bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte,
 	return first != 0u;
 }
 
-#if RO_SURFACE_HIT
 #	ifndef VIS_DBG_SMOOTH
 #		define VIS_DBG_SMOOTH(lift, hitP, n0, n1, n2, bary, ns)  // the point trace's debug variants define it (the probe's record of the smooth start)
 #	endif
@@ -160,7 +159,6 @@ bool SmoothLiftAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a
 	const uint base = CHAR_SURFACE_RECORD_BYTE(rec, a_prim);
 	return SmoothLiftOf(CharSurface.Load3(base), CharSurface.Load3(base + 16u), a_bary, a_hitP, a_probeDir, o_lifted, o_ns);
 }
-#endif
 
 /// (U1-1) The largest deformation bound of this frame's character geometry (0: every traced character geometry is this frame's, or none is bounded).
 float CharVersionBoundMax()

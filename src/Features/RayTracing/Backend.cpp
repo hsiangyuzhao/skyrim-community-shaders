@@ -15,16 +15,16 @@
 #include <span>  // (54r F4)
 
 // Generated at build time from Shaders/TraceShadowsCS.hlsl by the Windows SDK's dxc (CMakeLists.txt).
-#include "RayTracing/TraceShadowsCS.dxil.h"
+#include "RayTracing/TraceShadowsRulesCS.dxil.h"
 // (45h) The same shader with RT_ALPHA: non-opaque (alpha-tested) triangles are tested against their cut-out.
-#include "RayTracing/TraceShadowsAlphaCS.dxil.h"
+#include "RayTracing/TraceShadowsAlphaRulesCS.dxil.h"
 // (45i) With RT_CHARACTERS (and RT_ALPHA): skinned characters traced by a second, character-only ray.
-#include "RayTracing/TraceShadowsCharAlphaCS.dxil.h"
-#include "RayTracing/TraceShadowsCharCS.dxil.h"
+#include "RayTracing/TraceShadowsCharAlphaRulesCS.dxil.h"
+#include "RayTracing/TraceShadowsCharRulesCS.dxil.h"
 // (46b) Point-light shadows (TracePointLightsCS).
-#include "RayTracing/TracePointLightsCS.dxil.h"
+#include "RayTracing/TracePointLightsRulesCS.dxil.h"
 // (46c) The same with RT_ALPHA: alpha-tested instances (Window Shadows Ultimate's window masks) tested against their cut-out.
-#include "RayTracing/TracePointLightsAlphaCS.dxil.h"
+#include "RayTracing/TracePointLightsAlphaRulesCS.dxil.h"
 #include "RayTracing/TracePointLightsNearSkipAlphaCS.dxil.h"  // (50i)
 #include "RayTracing/TracePointLightsNearSkipCS.dxil.h"       // (50i)
 #include "RayTracing/TracePointLightsDebugAlphaCS.dxil.h"     // (53z)
@@ -34,16 +34,15 @@
 #include "RayTracing/TraceShadowsDebugCharAlphaCS.dxil.h"     // (53z)
 #include "RayTracing/TraceShadowsDebugCharCS.dxil.h"          // (53z)
 // (53aj) Hair: Own Shadow Rays (TraceHairCS, RT_ALPHA).
-#include "RayTracing/TraceHairCS.dxil.h"
-#include "RayTracing/TraceHairRulesCS.dxil.h"  // (A2) the hair pass's new-rules twin
+#include "RayTracing/TraceHairRulesCS.dxil.h"
 // (46f) RTAO (TraceAOCS) and its alpha-tested variant.
-#include "RayTracing/TraceAOAlphaCS.dxil.h"
-#include "RayTracing/TraceAOCS.dxil.h"
+#include "RayTracing/TraceAOAlphaRulesCS.dxil.h"
+#include "RayTracing/TraceAORulesCS.dxil.h"
 // (48a) RT reflections step 1 (TraceReflectCS) and its alpha-tested variant.
-#include "RayTracing/TraceReflectAlphaCS.dxil.h"
-#include "RayTracing/TraceReflectCS.dxil.h"
-#include "RayTracing/TraceReflectMatAlphaCS.dxil.h"  // (48f)
-#include "RayTracing/TraceReflectMatCS.dxil.h"
+#include "RayTracing/TraceReflectAlphaRulesCS.dxil.h"
+#include "RayTracing/TraceReflectRulesCS.dxil.h"
+#include "RayTracing/TraceReflectMatAlphaRulesCS.dxil.h"  // (48f)
+#include "RayTracing/TraceReflectMatRulesCS.dxil.h"
 // (49b) RT fog: sun / point-light passes, each with its alpha-tested variant.
 #include "RayTracing/TraceFogLightsAlphaCS.dxil.h"
 #include "RayTracing/TraceFogLightsCS.dxil.h"
@@ -57,24 +56,8 @@
 #include "RayTracing/TracePointLightsCountCS.dxil.h"
 #include "RayTracing/TracePointLightsNearSkipAlphaCountCS.dxil.h"
 #include "RayTracing/TracePointLightsNearSkipCountCS.dxil.h"
-#include "RayTracing/TraceReflectMatAlphaCountCS.dxil.h"
 #include "RayTracing/TraceReflectMatAlphaRulesCountCS.dxil.h"
-#include "RayTracing/TraceReflectMatCountCS.dxil.h"
 #include "RayTracing/TraceReflectMatRulesCountCS.dxil.h"
-// (R1 / R2) The reflection kernel's new-rules twins (RT_NEW_RULES).
-#include "RayTracing/TraceReflectAlphaRulesCS.dxil.h"
-#include "RayTracing/TraceReflectMatAlphaRulesCS.dxil.h"
-#include "RayTracing/TraceReflectMatRulesCS.dxil.h"
-#include "RayTracing/TraceReflectRulesCS.dxil.h"
-// (D9-56) The sun, RTAO and point-light kernels' new-rules twins (RT_NEW_RULES).
-#include "RayTracing/TraceAOAlphaRulesCS.dxil.h"
-#include "RayTracing/TraceAORulesCS.dxil.h"
-#include "RayTracing/TracePointLightsAlphaRulesCS.dxil.h"
-#include "RayTracing/TracePointLightsRulesCS.dxil.h"
-#include "RayTracing/TraceShadowsAlphaRulesCS.dxil.h"
-#include "RayTracing/TraceShadowsCharAlphaRulesCS.dxil.h"
-#include "RayTracing/TraceShadowsCharRulesCS.dxil.h"
-#include "RayTracing/TraceShadowsRulesCS.dxil.h"
 
 namespace RayTracingRT
 {
@@ -158,10 +141,6 @@ namespace RayTracingRT
 			return static_cast<std::int64_t>(a_ms * perMs);
 		}
 
-		// (54o) CreatePso's names of the twins' slots.
-		constexpr const char* kSunRulesNames[4] = { "sunRulesPipeline_[0]", "sunRulesPipeline_[1]", "sunRulesPipeline_[2]", "sunRulesPipeline_[3]" };
-		constexpr const char* kReflectRulesNames[4] = { "reflectRulesPipeline_[0]", "reflectRulesPipeline_[1]", "reflectRulesPipeline_[2]",
-			"reflectRulesPipeline_[3]" };
 	}
 
 	// ---------------------------------------------------------------------------------------------
@@ -1214,8 +1193,8 @@ namespace RayTracingRT
 
 		D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
 		psoDesc.pRootSignature = rootSignature_.Get();
-		psoDesc.CS.pShaderBytecode = g_TraceShadowsCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TraceShadowsCS);
+		psoDesc.CS.pShaderBytecode = g_TraceShadowsRulesCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TraceShadowsRulesCS);
 		if (FAILED(hr = CreatePso(psoDesc, pipeline_, "pipeline_"))) {
 			o_reason = std::format("the ray query shader was rejected by the driver ({})", HrString(hr));
 			return false;
@@ -1369,41 +1348,26 @@ namespace RayTracingRT
 		}
 
 		// (45h) The alpha variant: not fatal when the driver refuses it (the switch then stays unavailable).
-		psoDesc.CS.pShaderBytecode = g_TraceShadowsAlphaCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TraceShadowsAlphaCS);
+		psoDesc.CS.pShaderBytecode = g_TraceShadowsAlphaRulesCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TraceShadowsAlphaRulesCS);
 		if (FAILED(hr = CreatePso(psoDesc, alphaPipeline_, "alphaPipeline_"))) {
 			alphaPipeline_.Reset();
 			logger::warn("[RayTracing] The alpha-tested ray query shader was rejected by the driver ({}); Alpha-tested casters unavailable", HrString(hr));
 		}
 
 		// (45i) The character variants and the skinning shader: not fatal either (Characters then stays unavailable).
-		psoDesc.CS.pShaderBytecode = g_TraceShadowsCharCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TraceShadowsCharCS);
+		psoDesc.CS.pShaderBytecode = g_TraceShadowsCharRulesCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TraceShadowsCharRulesCS);
 		if (FAILED(hr = CreatePso(psoDesc, charPipeline_, "charPipeline_"))) {
 			charPipeline_.Reset();
 			logger::warn("[RayTracing] The character ray query shader was rejected by the driver ({}); Characters unavailable", HrString(hr));
 		}
-		psoDesc.CS.pShaderBytecode = g_TraceShadowsCharAlphaCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TraceShadowsCharAlphaCS);
+		psoDesc.CS.pShaderBytecode = g_TraceShadowsCharAlphaRulesCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TraceShadowsCharAlphaRulesCS);
 		if (FAILED(hr = CreatePso(psoDesc, charAlphaPipeline_, "charAlphaPipeline_"))) {
 			charAlphaPipeline_.Reset();
 			logger::warn("[RayTracing] The character + alpha ray query shader was rejected by the driver ({}); alpha-tested character parts unavailable",
 				HrString(hr));
-		}
-		// (D9-56) The new rules' twins (RT_NEW_RULES; [plain, cut-outs, characters, characters + cut-outs]): each compiles the new arm only, the
-		// ones above the old arm only. A twin the driver refuses leaves that variant on the old rules (logged).
-		{
-			const std::pair<const BYTE*, SIZE_T> twins[4] = { { g_TraceShadowsRulesCS, sizeof(g_TraceShadowsRulesCS) },
-				{ g_TraceShadowsAlphaRulesCS, sizeof(g_TraceShadowsAlphaRulesCS) }, { g_TraceShadowsCharRulesCS, sizeof(g_TraceShadowsCharRulesCS) },
-				{ g_TraceShadowsCharAlphaRulesCS, sizeof(g_TraceShadowsCharAlphaRulesCS) } };
-			for (std::size_t i = 0; i < 4; ++i) {
-				psoDesc.CS.pShaderBytecode = twins[i].first;
-				psoDesc.CS.BytecodeLength = twins[i].second;
-				if (FAILED(hr = CreatePso(psoDesc, sunRulesPipeline_[i], kSunRulesNames[i]))) {
-					sunRulesPipeline_[i].Reset();
-					logger::warn("[RayTracing] (D9-56) The sun's new-rules ray query shader {} was rejected by the driver ({}); that variant keeps the old rules", i, HrString(hr));
-				}
-			}
 		}
 		if (PsoPresent(charPipeline_) && !CreateSkinPipelines())  // (54o) PsoPresent: queued counts while recording
 			charPipeline_.Reset();
@@ -1606,8 +1570,8 @@ namespace RayTracingRT
 		}
 		D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
 		psoDesc.pRootSignature = pointRootSignature_.Get();
-		psoDesc.CS.pShaderBytecode = g_TracePointLightsCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TracePointLightsCS);
+		psoDesc.CS.pShaderBytecode = g_TracePointLightsRulesCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TracePointLightsRulesCS);
 		if (FAILED(hr = CreatePso(psoDesc, pointPipeline_, "pointPipeline_"))) {
 			logger::warn("[RayTracing] The point-light ray query shader was rejected by the driver ({}); point-light shadows unavailable", HrString(hr));
 			pointPipeline_.Reset();
@@ -1615,42 +1579,18 @@ namespace RayTracingRT
 			return false;
 		}
 		// (46c) The alpha-tested variant: not fatal (window masks are then left out of the interior scene).
-		psoDesc.CS.pShaderBytecode = g_TracePointLightsAlphaCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TracePointLightsAlphaCS);
+		psoDesc.CS.pShaderBytecode = g_TracePointLightsAlphaRulesCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TracePointLightsAlphaRulesCS);
 		if (FAILED(hr = CreatePso(psoDesc, pointAlphaPipeline_, "pointAlphaPipeline_"))) {
 			logger::warn("[RayTracing] The alpha-tested point-light ray query shader was rejected by the driver ({}); window masks unavailable", HrString(hr));
 			pointAlphaPipeline_.Reset();
 		}
-		// (D9-56) The new rules' twins (RT_NEW_RULES; [plain, cut-outs]): each compiles the new arm only (R1 / R2 and the R6 table), the two above
-		// the old arm only. Made here with the others (never on a visible frame); a twin the driver refuses leaves that variant on the old kernel
-		// (logged), which then runs the old rules.
-		{
-			const std::pair<const BYTE*, SIZE_T> twins[2] = { { g_TracePointLightsRulesCS, sizeof(g_TracePointLightsRulesCS) },
-				{ g_TracePointLightsAlphaRulesCS, sizeof(g_TracePointLightsAlphaRulesCS) } };
-			for (std::size_t i = 0; i < 2; ++i) {
-				psoDesc.CS.pShaderBytecode = twins[i].first;
-				psoDesc.CS.BytecodeLength = twins[i].second;
-				if (FAILED(hr = CreatePso(psoDesc, pointRulesPipeline_[i], i == 0 ? "pointRulesPipeline_[0]" : "pointRulesPipeline_[1]"))) {
-					pointRulesPipeline_[i].Reset();
-					logger::warn("[RayTracing] (D9-56) The point-light new-rules ray query shader {} was rejected by the driver ({}); that variant keeps the old rules", i,
-						HrString(hr));
-				}
-			}
-		}
 		// (53aj) Hair: Own Shadow Rays (TraceHairCS, RT_ALPHA): not fatal (hair then keeps the 53w rule).
-		psoDesc.CS.pShaderBytecode = g_TraceHairCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TraceHairCS);
+		psoDesc.CS.pShaderBytecode = g_TraceHairRulesCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TraceHairRulesCS);
 		if (FAILED(hr = CreatePso(psoDesc, hairPipeline_, "hairPipeline_"))) {
 			logger::warn("[RayTracing] The hair shadow ray shader (TraceHairCS) was rejected by the driver ({}); Hair: Own Shadow Rays unavailable", HrString(hr));
 			hairPipeline_.Reset();
-		}
-		// (A2) The hair pass's new-rules twin (RayOriginTable starts and TMin), made here with the others (never on a visible frame): a twin the
-		// driver refuses leaves the hair pass on the old kernel (logged; the menu's status says so).
-		psoDesc.CS.pShaderBytecode = g_TraceHairRulesCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TraceHairRulesCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&hairRulesPipeline_)))) {
-			logger::warn("[RayTracing] (A2) The hair new-rules shader (TraceHairRulesCS) was rejected by the driver ({}); hair keeps the old starts", HrString(hr));
-			hairRulesPipeline_.Reset();
 		}
 		// (46f) Its table's null views were written into the staging heap (CreatePipeline) until the textures exist.
 		return true;
@@ -1683,10 +1623,8 @@ namespace RayTracingRT
 			{ &countPointPipeline_[3], pointRootSignature_.Get(), g_TracePointLightsNearSkipAlphaCountCS, sizeof(g_TracePointLightsNearSkipAlphaCountCS),
 				"TracePointLightsNearSkipAlphaCountCS" },
 			{ &countHairPipeline_, pointRootSignature_.Get(), g_TraceHairCountCS, sizeof(g_TraceHairCountCS), "TraceHairCountCS" },
-			{ &countReflectPipeline_[0], reflectRootSignature_.Get(), g_TraceReflectMatCountCS, sizeof(g_TraceReflectMatCountCS), "TraceReflectMatCountCS" },
-			{ &countReflectPipeline_[1], reflectRootSignature_.Get(), g_TraceReflectMatAlphaCountCS, sizeof(g_TraceReflectMatAlphaCountCS), "TraceReflectMatAlphaCountCS" },
-			{ &countReflectPipeline_[2], reflectRootSignature_.Get(), g_TraceReflectMatRulesCountCS, sizeof(g_TraceReflectMatRulesCountCS), "TraceReflectMatRulesCountCS" },
-			{ &countReflectPipeline_[3], reflectRootSignature_.Get(), g_TraceReflectMatAlphaRulesCountCS, sizeof(g_TraceReflectMatAlphaRulesCountCS),
+			{ &countReflectPipeline_[0], reflectRootSignature_.Get(), g_TraceReflectMatRulesCountCS, sizeof(g_TraceReflectMatRulesCountCS), "TraceReflectMatRulesCountCS" },
+			{ &countReflectPipeline_[1], reflectRootSignature_.Get(), g_TraceReflectMatAlphaRulesCountCS, sizeof(g_TraceReflectMatAlphaRulesCountCS),
 				"TraceReflectMatAlphaRulesCountCS" },
 		};
 		static_assert(std::size(variants) == std::size(countJobs_));
@@ -1703,7 +1641,7 @@ namespace RayTracingRT
 			const HRESULT hr = countJobs_[i] ? countJobs_[i]->hr : E_FAIL;
 			if (!*v.pso) {
 				// (R1/R2 review) A variant the driver rejects leaves out only its own submissions (they take the production shader); the
-				// other variants, the old rules' among them, keep counting.
+				// other variants keep counting.
 				v.pso->Reset();
 				countFailReason_ += std::format("{}{} was rejected by the driver ({})", countFailReason_.empty() ? "" : "; ", v.name, HrString(hr));
 				++failed;
@@ -1713,7 +1651,7 @@ namespace RayTracingRT
 			logger::warn("[RayTracing] Count Unanswered Lights: {} of {} count variants missing ({}); the production shaders go on there", failed,
 				std::size(variants), countFailReason_);
 		else
-			logger::info("[RayTracing] Count Unanswered Lights: the 9 count variants were created");
+			logger::info("[RayTracing] Count Unanswered Lights: the 7 count variants were created");
 		countFailed_ = failed == std::size(variants);
 		countCreated_ = !countFailed_;
 		return countCreated_;
@@ -2031,9 +1969,7 @@ namespace RayTracingRT
 		TsBegin(a_list, ContextIndex(a_context), Schedule::TsLayout::Pair::kHair);  // (S3.3 C3) after the PLIdx barrier and the layer's transition: exact
 		// Every root parameter set here (the point trace may have run the variant without the alpha roots, or the near-skip counter copy at root 4).
 		a_list->SetComputeRootSignature(pointRootSignature_.Get());
-		// (A2) The new rules' twin when the rules word (params[1] = frame % 1024 + 1024 x word) has Ray Start (R1, word bit 10).
-		const bool hairRules = ((static_cast<std::uint32_t>(constants.params[1]) >> 10u) & (1u << 10u)) != 0u && hairRulesPipeline_;
-		a_list->SetPipelineState(a_context.pointCounted && countHairPipeline_ ? countHairPipeline_.Get() : (hairRules ? hairRulesPipeline_.Get() : hairPipeline_.Get()));  // (S3.1a C5)
+		a_list->SetPipelineState(a_context.pointCounted && countHairPipeline_ ? countHairPipeline_.Get() : hairPipeline_.Get());  // (S3.1a C5)
 		a_list->SetComputeRoot32BitConstants(0, sizeof(PointTraceConstants) / 4, &constants, 0);
 		a_list->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
 		a_list->SetComputeRootDescriptorTable(2, a_table);
@@ -2575,13 +2511,13 @@ namespace RayTracingRT
 				return false;
 			}
 		}
-		if (!dbgPixel_.resource12 || dbgPixelWidth_ != a_width || dbgPixelHeight_ != a_height || (dbgPixelFour_ && dbgPixelFormat_ != DXGI_FORMAT_R32G32B32A32_UINT)) {
+		if (!dbgPixel_.resource12 || dbgPixelWidth_ != a_width || dbgPixelHeight_ != a_height) {
 			if (dbgPixel_.resource12)
 				Retire(dbgPixel_.resource12, 0, nullptr);
 			dbgPixel_ = {};
 			dbgPixelWidth_ = dbgPixelHeight_ = 0;
 			// R32G32_UINT where it is shareable, else the four-channel format (the shader writes .xy of either).
-			dbgPixelFormat_ = dbgPixelFour_ ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32_UINT;
+			dbgPixelFormat_ = DXGI_FORMAT_R32G32_UINT;
 			bool made = CreateSharedTexture(a_width, a_height, dbgPixelFormat_, true, true, dbgPixel_, "RayTracing DebugPixel", false);
 			if (!made) {
 				dbgPixel_ = {};
@@ -2890,16 +2826,12 @@ namespace RayTracingRT
 		countPointLast_ = count;
 		if (count)
 			a_list->SetPipelineState(countPointPipeline_[countVariant].Get());
-		else 		if (nearSkip)
+		else if (nearSkip)
 			a_list->SetPipelineState(alpha ? pointNearSkipAlphaPipeline_.Get() : pointNearSkipPipeline_.Get());
 		else if (dbgPoint)
 			a_list->SetPipelineState(dbgPoint);
-		else {
-			// (D9-56) The new rules' twin when the rules word (Params.y >> 10) carries kRulesRayStart (RayOrigin.hlsli, bit 10).
-			const bool pointRules = ((static_cast<std::uint32_t>(pl.constants.params[1]) >> 10u) & (1u << 10u)) != 0u;
-			ID3D12PipelineState* twin = pointRules ? pointRulesPipeline_[alpha ? 1 : 0].Get() : nullptr;
-			a_list->SetPipelineState(twin ? twin : (alpha ? pointAlphaPipeline_.Get() : pointPipeline_.Get()));
-		}
+		else
+			a_list->SetPipelineState(alpha ? pointAlphaPipeline_.Get() : pointPipeline_.Get());
 		a_list->SetComputeRoot32BitConstants(0, sizeof(PointTraceConstants) / 4, &pl.constants, 0);
 		a_list->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
 		a_list->SetComputeRootDescriptorTable(2, a_table);  // (46f) this context's copy of the point table
@@ -3209,32 +3141,19 @@ namespace RayTracingRT
 		}
 		D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
 		psoDesc.pRootSignature = aoRootSignature_.Get();
-		psoDesc.CS.pShaderBytecode = g_TraceAOCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TraceAOCS);
+		psoDesc.CS.pShaderBytecode = g_TraceAORulesCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TraceAORulesCS);
 		if (FAILED(hr = CreatePso(psoDesc, aoPipeline_, "aoPipeline_"))) {
 			logger::warn("[RayTracing] The RTAO ray query shader was rejected by the driver ({}); ray-traced ambient occlusion unavailable", HrString(hr));
 			aoPipeline_.Reset();
 			aoRootSignature_.Reset();
 			return false;
 		}
-		psoDesc.CS.pShaderBytecode = g_TraceAOAlphaCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TraceAOAlphaCS);
+		psoDesc.CS.pShaderBytecode = g_TraceAOAlphaRulesCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TraceAOAlphaRulesCS);
 		if (FAILED(hr = CreatePso(psoDesc, aoAlphaPipeline_, "aoAlphaPipeline_"))) {
 			logger::warn("[RayTracing] The alpha-tested RTAO ray query shader was rejected by the driver ({}); RTAO ignores cut-outs", HrString(hr));
 			aoAlphaPipeline_.Reset();
-		}
-		// (D9-56) The new rules' twins (RT_NEW_RULES; [plain, cut-outs]); a refused one leaves that variant on the old rules (logged).
-		psoDesc.CS.pShaderBytecode = g_TraceAORulesCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TraceAORulesCS);
-		if (FAILED(hr = CreatePso(psoDesc, aoRulesPipeline_[0], "aoRulesPipeline_[0]"))) {
-			logger::warn("[RayTracing] (D9-56) The RTAO new-rules ray query shader was rejected by the driver ({}); RTAO keeps the old rules", HrString(hr));
-			aoRulesPipeline_[0].Reset();
-		}
-		psoDesc.CS.pShaderBytecode = g_TraceAOAlphaRulesCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TraceAOAlphaRulesCS);
-		if (FAILED(hr = CreatePso(psoDesc, aoRulesPipeline_[1], "aoRulesPipeline_[1]"))) {
-			logger::warn("[RayTracing] (D9-56) The alpha-tested RTAO new-rules ray query shader was rejected by the driver ({}); it keeps the old rules", HrString(hr));
-			aoRulesPipeline_[1].Reset();
 		}
 		return true;
 	}
@@ -3642,10 +3561,7 @@ namespace RayTracingRT
 		const bool alpha = a_input.ao->alpha && a_alphaFrame && aoAlphaPipeline_ && alphaUv_ && a_context.alphaInfoBuffer;
 		stats_.aoAlphaLastFrame = alpha;
 		list->SetComputeRootSignature(aoRootSignature_.Get());
-		// (D9-56) The new rules' twin when the flags carry them (TraceAOCS kFlagRayStart).
-		const bool aoRules = (std::bit_cast<std::uint32_t>(a_input.ao->constants.params[1]) & 262144u) != 0u;
-		ID3D12PipelineState* aoTwin = aoRules ? aoRulesPipeline_[alpha ? 1 : 0].Get() : nullptr;
-		list->SetPipelineState(aoTwin ? aoTwin : (alpha ? aoAlphaPipeline_.Get() : aoPipeline_.Get()));
+		list->SetPipelineState(alpha ? aoAlphaPipeline_.Get() : aoPipeline_.Get());
 		list->SetComputeRoot32BitConstants(0, sizeof(AOTraceConstants) / 4, &a_input.ao->constants, 0);
 		list->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
 		list->SetComputeRootDescriptorTable(2, a_table);
@@ -3808,44 +3724,33 @@ namespace RayTracingRT
 		}
 		D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
 		psoDesc.pRootSignature = reflectRootSignature_.Get();
-		psoDesc.CS.pShaderBytecode = g_TraceReflectCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TraceReflectCS);
+		psoDesc.CS.pShaderBytecode = g_TraceReflectRulesCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TraceReflectRulesCS);
 		if (FAILED(hr = CreatePso(psoDesc, reflectPipeline_, "reflectPipeline_"))) {
 			logger::warn("[RayTracing] The reflection ray query shader was rejected by the driver ({}); RT reflections unavailable", HrString(hr));
 			reflectPipeline_.Reset();
 			reflectRootSignature_.Reset();
 			return false;
 		}
-		psoDesc.CS.pShaderBytecode = g_TraceReflectAlphaCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TraceReflectAlphaCS);
+		psoDesc.CS.pShaderBytecode = g_TraceReflectAlphaRulesCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TraceReflectAlphaRulesCS);
 		if (FAILED(hr = CreatePso(psoDesc, reflectAlphaPipeline_, "reflectAlphaPipeline_"))) {
 			logger::warn("[RayTracing] The alpha-tested reflection ray query shader was rejected by the driver ({}); reflection rays ignore cut-outs", HrString(hr));
 			reflectAlphaPipeline_.Reset();
 		}
 		// (48f) Capture Materials: the RT_MATERIAL variants (the surface record). Without them the rays run the 48e variants (no material record).
-		psoDesc.CS.pShaderBytecode = g_TraceReflectMatCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TraceReflectMatCS);
+		psoDesc.CS.pShaderBytecode = g_TraceReflectMatRulesCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TraceReflectMatRulesCS);
 		if (FAILED(hr = CreatePso(psoDesc, reflectMatPipeline_, "reflectMatPipeline_"))) {
 			logger::warn("[RayTracing] The reflection material shader was rejected by the driver ({}); reflection materials unavailable", HrString(hr));
 			reflectMatPipeline_.Reset();
 		}
-		psoDesc.CS.pShaderBytecode = g_TraceReflectMatAlphaCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_TraceReflectMatAlphaCS);
+		psoDesc.CS.pShaderBytecode = g_TraceReflectMatAlphaRulesCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TraceReflectMatAlphaRulesCS);
 		if (PsoPresent(reflectMatPipeline_) && FAILED(hr = CreatePso(psoDesc, reflectMatAlphaPipeline_, "reflectMatAlphaPipeline_"))) {
 			logger::warn("[RayTracing] The alpha-tested reflection material shader was rejected by the driver ({}); frames with cut-outs run without materials",
 				HrString(hr));
 			reflectMatAlphaPipeline_.Reset();
-		}
-		// (R1 / R2) The new rules' twins. A missing one: the old kernel runs, which ignores the new rules' flags.
-		const std::pair<const void*, std::size_t> rules[4] = { { g_TraceReflectRulesCS, sizeof(g_TraceReflectRulesCS) }, { g_TraceReflectAlphaRulesCS, sizeof(g_TraceReflectAlphaRulesCS) },
-			{ g_TraceReflectMatRulesCS, sizeof(g_TraceReflectMatRulesCS) }, { g_TraceReflectMatAlphaRulesCS, sizeof(g_TraceReflectMatAlphaRulesCS) } };
-		for (std::size_t i = 0; i < std::size(rules); ++i) {
-			psoDesc.CS.pShaderBytecode = rules[i].first;
-			psoDesc.CS.BytecodeLength = rules[i].second;
-			if (FAILED(hr = CreatePso(psoDesc, reflectRulesPipeline_[i], kReflectRulesNames[i]))) {
-				logger::warn("[RayTracing] The reflection shader {} with the new rules was rejected by the driver ({}); reflections keep the old rules there", i, HrString(hr));
-				reflectRulesPipeline_[i].Reset();
-			}
 		}
 		return true;
 	}
@@ -4113,13 +4018,8 @@ namespace RayTracingRT
 		ID3D12PipelineState* pipeline = alpha ? reflectAlphaPipeline_.Get() : reflectPipeline_.Get();
 		if (material)
 			pipeline = alpha ? reflectMatAlphaPipeline_.Get() : reflectMatPipeline_.Get();
-		// (R1 / R2) The new rules (TraceReflectCS kFlagRayStart, kFlagCharTable).
-		const std::size_t variant = (alpha ? 1u : 0u) + (material ? 2u : 0u);
-		const bool rules = (std::bit_cast<std::uint32_t>(a_input.reflect->constants.params[1]) & 0x600000u) != 0u && reflectRulesPipeline_[variant];
-		if (rules)
-			pipeline = reflectRulesPipeline_[variant].Get();
 		// (S3.1a C5) Count Unanswered Lights: the Mat variants' count twins (the other variants have no sun or lamp rays).
-		const std::size_t countVariant = (alpha ? 1u : 0u) + (rules ? 2u : 0u);
+		const std::size_t countVariant = alpha ? 1u : 0u;
 		const bool count = material && countWanted_ && EnsureCountPipelines() && countReflectPipeline_[countVariant];
 		a_context.reflectCounted = count;
 		countReflectLast_ = count;
@@ -4686,11 +4586,8 @@ namespace RayTracingRT
 		pointFault_.clear();
 		pointPipeline_.Reset();
 		pointAlphaPipeline_.Reset();
-		for (auto& p : pointRulesPipeline_)  // (D9-56)
-			p.Reset();
 		pointAlphaLastFrame_ = false;
 		hairPipeline_.Reset();  // (53aj)
-		hairRulesPipeline_.Reset();  // (A2)
 		for (auto& p : countPointPipeline_)  // (S3.1a C5)
 			p.Reset();
 		countHairPipeline_.Reset();
@@ -4722,8 +4619,6 @@ namespace RayTracingRT
 		aoFault_.clear();
 		aoPipeline_.Reset();
 		aoAlphaPipeline_.Reset();
-		for (auto& p : aoRulesPipeline_)  // (D9-56)
-			p.Reset();
 		aoRootSignature_.Reset();
 		aoFence11_.Reset();
 		aoFence_.Reset();
@@ -4779,8 +4674,6 @@ namespace RayTracingRT
 		// (48f) Capture Materials.
 		reflectMatPipeline_.Reset();
 		reflectMatAlphaPipeline_.Reset();
-		for (auto& p : reflectRulesPipeline_)
-			p.Reset();
 		reflectSurf0_ = {};
 		reflectSurf1_ = {};
 		reflectSurfBytes_ = 0;
@@ -4811,8 +4704,6 @@ namespace RayTracingRT
 		descriptorHeap_.Reset();
 		alphaPipeline_.Reset();
 		pipeline_.Reset();
-		for (auto& p : sunRulesPipeline_)  // (D9-56)
-			p.Reset();
 		// (45h) (49c) under the alpha lock (the loading-screen thread may be in RecordAlphaCopies)
 		std::scoped_lock alphaShutdownLock(alphaTexMutex_);
 		alphaTextures_.clear();
@@ -7042,12 +6933,8 @@ namespace RayTracingRT
 			if (dbgSun)
 				traceList->SetPipelineState(dbgSun);
 			else {
-				// (D9-56) The new rules' twin when the rules word (Params.y >> 10) carries kRulesRayStart (RayOrigin.hlsli, bit 10).
-				const bool sunRules = ((static_cast<std::uint32_t>(a_input.constants.params[1]) >> 10u) & (1u << 10u)) != 0u;
-				const std::size_t twin = (characterFrame ? 2u : 0u) + (alphaFrame ? 1u : 0u);
-				ID3D12PipelineState* old = characterFrame ? (alphaFrame ? charAlphaPipeline_.Get() : charPipeline_.Get()) : (alphaFrame ? alphaPipeline_.Get() : pipeline_.Get());
-				traceList->SetPipelineState(sunRules && sunRulesPipeline_[twin] ? sunRulesPipeline_[twin].Get() : old);
-				sunTransmitRead_ = sunRules && twin == 3u && sunRulesPipeline_[3];  // (A2) the only production variant that reads kFlagSunTransmit
+				traceList->SetPipelineState(characterFrame ? (alphaFrame ? charAlphaPipeline_.Get() : charPipeline_.Get()) : (alphaFrame ? alphaPipeline_.Get() : pipeline_.Get()));
+				sunTransmitRead_ = characterFrame && alphaFrame;  // the only production variant that reads kFlagSunTransmit
 			}
 			traceList->SetComputeRoot32BitConstants(0, kRootConstants, &a_input.constants, 0);
 			traceList->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());

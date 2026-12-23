@@ -78,13 +78,8 @@ Texture2D<uint> ReflectPrep : register(t5);
 RWTexture2D<uint> ReflectOut : register(u0);
 RWByteAddressBuffer RayCounter : register(u1);
 RWTexture2D<uint> ReflectDir : register(u2);  // (48d)
-// (S1.3 C0) Replay-only coverage counters (tools\screfrender\s13-definitions.md S13.3; empty unless RT_POLICY_COVER): RayCounter words 16 - 18
-// (row 12, filter 18 = the primary ray's character query).
-#define RL_COVER_BUF RayCounter
-#define RL_COVER_DEFAULT_ROW 12u
-#define RL_COVER_INDEX(r, f, e) (16u + (e))
 #include "RayLibCover.hlsli"
-// (S3.1a C4 / C5) Unanswered-light counters (count variants TraceReflectMat{,Alpha}Count and the cover build): RayCounter words 1 + site.
+// (S3.1a C4 / C5) Unanswered-light counters (count variants TraceReflectMat{,Alpha}Count): RayCounter words 1 + site.
 // Sites: 0 lamps in range of a hit that got no ray (all but the strongest, or every one when no lamp passes the gate), 1 hits whose sun
 // was not tested (spec-s31 N14).
 #define RL_UNANSWERED_BUF RayCounter
@@ -143,7 +138,6 @@ static const uint kFlagSunAlphaAll = 0x100000u;
 // third-person body is told by identity.
 // RT_NEW_RULES variants only (the Backend picks them by these flags). In the other variants the flags are 0 and the new code folds away: the DXIL is
 // batch54j's. A run-time test in one kernel moved 1 - 9 pixels of the old rules (the driver contracts the origin arithmetic differently).
-#if defined(RT_NEW_RULES)
 static const uint kFlagRayStart = 0x200000u;
 static const uint kFlagCharTable = 0x400000u;
 // (A2) "New Rules: Ray Start: One Start in Every Pass": a land pixel inside a character's bounds takes RayOrigin.hlsli's receiver start instead of the
@@ -151,22 +145,13 @@ static const uint kFlagCharTable = 0x400000u;
 // traced triangle at the pixel; the character ray starts on it (RayOriginProbeHit) with that triangle excluded by its id, TMin 0; a marked pixel the
 // probe misses keeps the mismatch TMin (RayOriginCharTMin); any other pixel is a world surface (the scene ray's start, TMin 0).
 static const uint kFlagOneStart = 0x1000000u;
-#else
-static const uint kFlagRayStart = 0u;
-static const uint kFlagCharTable = 0u;
-static const uint kFlagOneStart = 0u;
-#endif
 static const uint kFlagActorMarks = 0x800000u;  // DepthMask's two low bits are marks (RayOrigin.hlsli kRulesMarks)
 #include "RayOrigin.hlsli"
 #include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 /// The offset of a ray that starts at a hit (a_dist: the whole path).
 float HitOffset(float a_dist)
 {
-#if RO_NEW_PATH  // (A2) RayOriginTable.hlsli
 	return (asuint(C.Params.y) & kFlagRayStart) != 0u ? RayOriginTracedError(a_dist) : RayOriginOldBias(C.Bias.x, C.Bias.y, a_dist);
-#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
-	return (asuint(C.Params.y) & kFlagRayStart) != 0u ? RayOriginTracedError(a_dist) : C.Bias.x + C.Bias.y * a_dist;
-#endif
 }
 static const uint kRoughRecord = 0x2000u;
 static const uint kWaterRecord = 0x400u;  // (53f) ReflectOut bit 10: a water mirror ray
@@ -202,9 +187,7 @@ SamplerState AlphaSampler : register(s0);
 // (S1.3 C1) The cut-out test is RayLib's (RayLibAlpha.hlsli), with the reflection rule: no texel floor, the copy layers at mip 0.
 // (R3, spec-r3-r5 section 1.5) The dropped hair draw copy and duplicate sheets never block here; new-rules variants only (spec-r1-r2 A13: the
 // old variants keep their DXIL).
-#if defined(RT_NEW_RULES)
 #	define RL_ALPHA_SKIP_COPIES
-#endif
 #include "RayLibAlpha.hlsli"
 #endif
 
@@ -216,19 +199,8 @@ float3 PositionAt(int2 p, float depth)
 	return pos.xyz / pos.w;
 }
 
-#if RO_NEW_PATH
 // (A2) The octahedral decoders are Common/OctNormal.hlsli's (OctDecodeUnorm11, OctDecodeUnorm8): one per storage format.
 #include "../../../../package/Shaders/Common/OctNormal.hlsli"
-#else  // the old-rule production variants: the former copies (spec-r1-r2 A13), deleted with the old arm
-float3 OctDecode(float2 e)
-{
-	float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
-	const float t = saturate(-n.z);
-	n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
-	return normalize(n);
-}
-#	define OctDecodeUnorm8(a_w) OctDecode8(a_w)
-#endif
 
 // (48d) Octahedral encode of a unit vector (-1..1 per axis), the inverse of OctDecode.
 float2 OctEncode(float3 n)
@@ -242,12 +214,6 @@ float2 OctEncode(float3 n)
 
 #if defined(RT_MATERIAL)
 // (48f) MaterialAttributes.h PackOct8 / UnpackOct8.
-#if !RO_NEW_PATH  // the old-rule production variants: the former copy (spec-r1-r2 A13), deleted with the old arm
-float3 OctDecode8(uint e)
-{
-	return OctDecode(float2(e & 0xFFu, (e >> 8) & 0xFFu) / 255.0 * 2.0 - 1.0);
-}
-#endif
 uint OctEncode8(float3 n)
 {
 	const uint2 o = uint2(round(saturate(OctEncode(n) * 0.5 + 0.5) * 255.0));
@@ -542,7 +508,6 @@ float3 ImportanceSampleGGX(float2 E, float a2)
 #include "RayLibTrace.inl"
 #undef RL_SURFACE_RECORD
 
-#if defined(RT_NEW_RULES) && RO_SURFACE_HIT
 // (U1-2) The receiving surface's entry (SurfaceHit.hlsli): the character surface records and table with the deformation versions (Backend
 // kDynPointCharSurf / kDynPointCharTable: two more ranges of this pass's descriptor table, no root DWORD).
 ByteAddressBuffer CharSurface : register(t10);
@@ -553,8 +518,6 @@ ByteAddressBuffer CharSurfaceTable : register(t11);
 // from neighbours on its surface only: package/Shaders/Common/NoAnswerFill.hlsli). RayCounter word [9]: such pixels (Backend reflectNoAnswerPerFrame).
 static const uint kReflectNoAnswer = 0x40u;
 static const uint kReflectNoAnswerWord = 9u;
-#endif
-#if defined(RT_NEW_RULES)
 // (A2, kFlagOneStart) The flat receiver probe (RayLibFilters.inl RL_F_FLAT_RECEIVER, shared with TraceAOCS): of the character surfaces within a_tol
 // of the pixel along the probe, the one nearest to it; its triangle in g_roRecvId.
 // (contract E2) With the receiving surface's entry this is the switch-off arm of "New Rules: Character Table" alone.
@@ -569,7 +532,6 @@ static const uint kReflectNoAnswerWord = 9u;
 #define RL_MASK a_mask
 #include "RayLibTrace.inl"
 
-#if defined(RT_NEW_RULES) && RO_SURFACE_HIT
 // (U2) The hit's sun and lamp rays of the segment's arm: the same rows, from a ray segment (RayOriginTable.hlsli RaySegmentOf: the reflection
 // hit as a traced surface -- the hit, its record's normal, the traced bound of the whole path; a leaf card two-sided -- toward the sun to the
 // row's scene bound C.Params.z x 4, or toward the lamp's point with its fixture clearance 24 units + 3 % and its former "lit within 1 unit").
@@ -613,7 +575,6 @@ RaySurface ReflectHitSurface(float3 a_hitPos, float3 a_n, float a_path, bool a_t
 {
 	return RaySurfaceMake(a_hitPos, a_n, RayOriginTracedError(a_path), a_twoSided ? kRaySurfTwoSided : kRaySurfOpaque);
 }
-#endif
 
 /// (A2) The character ray of a land pixel whose receiver the probe found: closest hit, cut-outs solid (as the reflection's character ray), the receiving
 /// triangle (a_recv) excluded by its id -- the own-triangle rule of every other pass (RayOrigin.hlsli). a_recv.x = 0xFFFFFFFF: none excluded.
@@ -628,7 +589,6 @@ bool ReflectCharacterHit(float3 a_origin, float3 a_dir, float a_tMin, float a_tM
 	{
 		RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 		q.TraceRayInline(Scene, RAY_FLAG_NONE, a_mask, ray);
-		RL_COVER_EVENT(18u, 0u);
 		while (q.Proceed()) {
 			if (q.CandidateInstanceIndex() == a_recv.x && q.CandidateGeometryIndex() == a_recv.y && q.CandidatePrimitiveIndex() == a_recv.z)
 			{
@@ -637,7 +597,6 @@ bool ReflectCharacterHit(float3 a_origin, float3 a_dir, float a_tMin, float a_tM
 			}
 			q.CommitNonOpaqueTriangleHit();  // the nearest so far (the traversal goes on with the shorter ray)
 		}
-		RL_COVER_COMMIT(q, 18u);
 		o_id = uint3(q.CommittedInstanceIndex(), q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex());
 		o_bary = q.CommittedTriangleBarycentrics();
 		o_t = q.CommittedRayT();
@@ -646,15 +605,12 @@ bool ReflectCharacterHit(float3 a_origin, float3 a_dir, float a_tMin, float a_tM
 	// No receiver to exclude: the old query (opaque closest hit, one Proceed).
 	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, a_mask, ray);
-	RL_COVER_EVENT(18u, 0u);
 	q.Proceed();
-	RL_COVER_COMMIT(q, 18u);
 	o_id = uint3(q.CommittedInstanceIndex(), q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex());
 	o_bary = q.CommittedTriangleBarycentrics();
 	o_t = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
-#endif
 
 // Does the segment origin -> origin + dir * tMax pass the sphere?
 bool SphereOnSegment(float3 origin, float3 dir, float tMax, float4 sphere)
@@ -729,9 +685,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 	const uint flags = asuint(C.Params.y);
 	uint result = 0u;
 	uint traced = 0u;
-#if defined(RT_NEW_RULES) && RO_SURFACE_HIT
 	bool reflectNoAnswer = false;  // (U1-3)
-#endif
 	[branch] if (inside)
 	{
 		const float depth = abs(DepthMask[p]);
@@ -766,11 +720,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				Ng = float3(0.0, 0.0, 1.0);
 				dist = waterDist;
 				R = reflect(D, Ng);
-#if RO_NEW_PATH  // (A2) RayOriginTable.hlsli
 				origin = RayOriginScene(D * waterDist, Ng, (flags & kFlagRayStart) != 0u ? RayOriginDepthError(dist, length(PositionAt(p, 0.0))) : RayOriginOldBias(C.Bias.x, C.Bias.y, dist));
-#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
-				origin = D * waterDist + Ng * ((flags & kFlagRayStart) != 0u ? RayOriginDepthError(dist, length(PositionAt(p, 0.0))) : C.Bias.x + C.Bias.y * dist);
-#endif
 				tMax = C.Params.z * 2.0;
 			}
 			else
@@ -782,25 +732,10 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				const int2 pl = int2(max(p.x - 1, 0), p.y), pr = int2(min(p.x + 1, maxP.x), p.y);
 				const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
 				const float dl = abs(DepthMask[pl]), dr = abs(DepthMask[pr]), du = abs(DepthMask[pu]), dd = abs(DepthMask[pd]);
-#if RO_NEW_PATH
 				Ng = RtDepthNormal(P, depth, dl, dr, du, dd, PositionAt(pl, dl), PositionAt(pr, dr), PositionAt(pu, du), PositionAt(pd, dd), -D, kRtNormalFlip);  // (A2) Common/SurfaceNormal.hlsli
-#else  // the old-rule production variants: the former lines (spec-r1-r2 A13), deleted with the old arm
-				const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - PositionAt(pl, dl) : PositionAt(pr, dr) - P;
-				const float3 dy = abs(du - depth) < abs(dd - depth) ? P - PositionAt(pu, du) : PositionAt(pd, dd) - P;
-				Ng = cross(dy, dx);
-				const float nLen = length(Ng);
-				Ng = nLen > 1e-12 ? Ng / nLen : -D;
-				if (dot(Ng, D) > 0.0)
-					Ng = -Ng;
-#endif
 				// Last frame's smooth normal and roughness (AONormalPrepCS RT_REFLECT): 11 + 11 bits octahedral (0..1 = -1..1), 6 bits
 				// roughness, (53f) 2 bits confidence (0..3), 2 bits density class.
-#if RO_NEW_PATH
 				float3 N = OctDecodeUnorm11(prep);  // (A2) Common/OctNormal.hlsli
-#else
-				const float2 e = float2(prep & 0x7FFu, (prep >> 11) & 0x7FFu) / 2047.0 * 2.0 - 1.0;
-				float3 N = OctDecode(e);
-#endif
 				if (HR_Reject(0.0, 1.0, N, Ng, kHRReflectStale))  // (stage C) the one test
 					N = Ng;  // a normal that disagrees with the surface (stale, wrong reprojection): the facet
 				roughness = float((prep >> 22) & 0x3Fu) / 63.0;
@@ -826,11 +761,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 						R = Rg;
 				}
 				R = normalize(R);
-#if RO_NEW_PATH  // (A2) RayOriginTable.hlsli
 				origin = RayOriginScene(P, Ng, (flags & kFlagRayStart) != 0u ? RayOriginDepthError(dist, length(PositionAt(p, 0.0))) : RayOriginOldBias(C.Bias.x, C.Bias.y, dist));
-#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
-				origin = P + Ng * ((flags & kFlagRayStart) != 0u ? RayOriginDepthError(dist, length(PositionAt(p, 0.0))) : C.Bias.x + C.Bias.y * dist);
-#endif
 				// (48d) Rough Rays: Leaves Solid: the cut-out budget and the range fall smoothly with the roughness (no hard step).
 				[branch] if (flags & kFlagRoughSolid)
 				{
@@ -852,7 +783,6 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			}
 			const bool shortened = tMax < fullRange * 0.999 && (!water || (flags & kFlagRangeLimit));  // water: 53j never shortened
 			const float footprint = dist * 2.0 * C.RenderSize.w;
-#if defined(RT_NEW_RULES) && RO_SURFACE_HIT
 			// (U1-2 / U1-3) The receiving surface's entry (SurfaceHitAt) is asked BEFORE any ray, where the character table's arm below takes its
 			// receiver (the same condition: One Start, the new start, a land pixel, characters, the table, inside a character's bounds; with the
 			// table on and no water "characters" is kFlagCharacters alone): a pixel without an answer traces nothing. (54r F2) No view model rule
@@ -886,49 +816,29 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			reflectNoAnswer = reflSegArm && (!RaySurfaceValid(reflSurf) || reflSeg.state == kRaySegNone);
 			[branch] if (!reflectNoAnswer)
 			{
-#endif
 			uint type = kHitMiss;
 			float tHit = tMax;
 			const uint sceneMask = kSceneMask | ((flags & kFlagTerrain) ? kTerrainMask : 0u);
 #if defined(RT_MATERIAL)
 			uint surf0 = 0u, surf1 = kMatNone, vertexColor = 0u;
-#	if defined(RT_NEW_RULES) && RO_SURFACE_HIT
 			ClosestHit(origin, R, reflSegArm ? reflSeg.tMin : 0.0, tMax, sceneMask, footprint, budget, type, tHit, surf0, surf1, vertexColor);  // (U2-2) the segment's TMin in its arm
-#	else
-			ClosestHit(origin, R, 0.0, tMax, sceneMask, footprint, budget, type, tHit, surf0, surf1, vertexColor);
-#	endif
 #else
-#	if defined(RT_NEW_RULES) && RO_SURFACE_HIT
 			ClosestHit(origin, R, reflSegArm ? reflSeg.tMin : 0.0, tMax, sceneMask, footprint, budget, type, tHit);  // (U2-2) the segment's TMin in its arm
-#	else
-			ClosestHit(origin, R, 0.0, tMax, sceneMask, footprint, budget, type, tHit);
-#	endif
 #endif
 			// Characters: (53f) the player only when allowed (first person: "Show Yourself"); in first person never for land pixels near the
 			// camera (it sits inside the body); water rays start on the water.
 			const bool noPlayer = (flags & kFlagNoPlayer) != 0u;
 			const bool charTable = (flags & kFlagCharTable) != 0u;  // (R2)
-#if defined(RT_NEW_RULES) && RO_SURFACE_HIT
 			const bool viewModel = false;  // (54r F2) no view model rule
-#else
-			const bool viewModel = charTable && !water && dist < kRoFirstPersonNear && (flags & (kFlagFirstPerson | kFlagActorMarks)) == (kFlagFirstPerson | kFlagActorMarks) && (asuint(DepthMask[p]) & 3u) != 0u &&
-			                       SphereOnSegment(Pd, R, 0.0, C.Spheres[0]);  // the view model sits in the camera: inside the player's bounds
-#endif
 			const uint characterMask = (noPlayer || viewModel) ? kNpcMask : kCharacterMasks;
 			const bool characters = (flags & kFlagCharacters) && (water || charTable || !((flags & kFlagFirstPerson) && dist < kRoFirstPersonNear));
 			// (R1) A land pixel that may lie on a character keeps the old start and TMin for the character query.
 			const bool ownMesh = (flags & kFlagRayStart) != 0u && !water && (SphereOnSegment(origin, R, 0.0, C.Spheres[0]) || SphereOnSegment(origin, R, 0.0, C.Spheres[1]));
-#if RO_NEW_PATH  // (A2) RayOriginTable.hlsli (One Start off: the old rules' row, spec-r1-r2 A5)
 			const float3 charOrigin = ownMesh ? RayOriginScene(Pd, Ng, RayOriginOldBias(C.Bias.x, C.Bias.y, dist)) : origin;
-#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
-			const float3 charOrigin = ownMesh ? Pd + Ng * (C.Bias.x + C.Bias.y * dist) : origin;
-#endif
-#if defined(RT_NEW_RULES)
 			// (A2, kFlagOneStart) RayOrigin.hlsli's receiver start for the pixels the old start kept (ownMesh).
 			float3 charOriginA = charOrigin;
 			float charTMinA = ((flags & kFlagRayStart) != 0u && !ownMesh) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z);  // (A2) RayOriginTable.hlsli; Bias.z: the old rules' TMin (One Start off)
 			uint3 recvId = 0xFFFFFFFFu;
-#	if RO_SURFACE_HIT
 			// (U1-2) With the character table the receiver is the entry's (SurfaceHitAt, asked above before any ray): the same surface the sun and
 			// the lamps start from (asked inside the same bounds, with the receiver's own mask: the hidden first-person body is never one).
 			// (U1-3) A pixel without an answer never comes here (it traced nothing); the view model (R2) is a world pixel: no TMin stands in for a
@@ -945,9 +855,6 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				charTMinA = reflSeg.tMin;
 			}
 			[branch] if ((flags & kFlagOneStart) != 0u && ownMesh && characters && !charTable)
-#	else
-			[branch] if ((flags & kFlagOneStart) != 0u && ownMesh && characters)
-#	endif
 			{
 				g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 				const float err = RayOriginTracedError(dist);
@@ -962,10 +869,8 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				charTMinA = RayOriginCharTMin((!found && marked) ? kRoRecvMissed : (found ? kRoRecvFlat : kRoRecvWorld));
 				recvId = found ? g_roRecvId : uint3(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
 			}
-#endif
 			[branch] if (characters && ((!noPlayer && SphereOnSegment(origin, R, tHit, C.Spheres[0])) || SphereOnSegment(origin, R, tHit, C.Spheres[1])))
 			{
-#if defined(RT_NEW_RULES)
 				// (A2) The new rules' character ray: the start and TMin above, the receiving triangle excluded by its id (none outside kFlagOneStart:
 				// then this is the old query's answer -- the same opaque closest hit).
 				uint3 cId;
@@ -985,34 +890,6 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 					}
 #	endif
 				}
-#else
-				RayDesc ray;
-				ray.Origin = charOrigin;
-				ray.Direction = R;
-				ray.TMin = ((flags & kFlagRayStart) != 0u && !ownMesh) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z);
-				ray.TMax = tHit;
-				RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-				q.TraceRayInline(Scene, RAY_FLAG_NONE, characterMask, ray);
-				RL_COVER_EVENT(18u, 0u);
-				q.Proceed();
-				RL_COVER_COMMIT(q, 18u);
-				if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-					type = kHitCharacter;
-					tHit = q.CommittedRayT();
-#if defined(RT_MATERIAL)
-					vertexColor = 0u;  // (53o) characters: no vertex colour
-					// (48g) The shape's texcoords and material (no attributes: kMatCharacter as in 48f).
-					CharacterSurfaceRecord(q.CommittedInstanceIndex(), q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(), R,
-						surf0, surf1);
-					[branch] if (flags & kFlagCharNormal)
-					{
-						const float2 h = -R.xy;
-						const float3 nc = dot(h, h) > 1e-6 ? normalize(float3(normalize(h), -0.25 * R.z)) : -R;
-						surf1 = (surf1 & 0xFFFFu) | (OctEncode8(nc) << 16);  // (53p)
-					}
-#endif
-				}
-#endif
 			}
 			if (type == kHitMiss && shortened)
 				type = kHitRangeEnd;  // (48d) nothing within the shortened range: unknown, not the sky
@@ -1031,7 +908,6 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				// (R2) Characters shadow the scene at a hit. A hit on a character: its record's normal is not its surface's (48g, 53p), so it stays as it was (F1).
 				const uint sunMask = sceneMask | ((charTable && (flags & kFlagCharacters) != 0u && type != kHitCharacter) ? (noPlayer ? kNpcMask : kCharacterMasks) : 0u);
 				result |= kSunTested;
-#	if defined(RT_NEW_RULES) && RO_SURFACE_HIT
 				[branch] if (reflSegArm)  // (U2) the segment's arm: the hit's sun ray from its segment (the rules: as below)
 				{
 #		if defined(RT_ALPHA)
@@ -1063,7 +939,6 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				}
 				else
 				{
-#	endif
 #	if defined(RT_ALPHA)
 				// (53o) Foliage: a leaf card's sun ray tests the cut-outs on the way (and traces from the far side when it faces away).
 				const bool leaf = (flags & kFlagSunAlpha) && type == kHitCutout;
@@ -1090,9 +965,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 #	if defined(RT_ALPHA)
 				}
 #	endif
-#	if defined(RT_NEW_RULES) && RO_SURFACE_HIT
 				}
-#	endif
 			}
 			// (53h) Shadows for Off-screen Hits: one ray to the strongest lamp where it carries enough of the hit's light (bit 11 tested,
 			// bit 12 lit). The sun's part in the gate: its raw luminance x N.L, x its ray's answer when traced.
@@ -1114,7 +987,6 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				[branch] if (StrongestLamp(hitPos, n, sunTerm, flags, toLamp, lampDist))
 				{
 					result |= kLampTested;
-#	if defined(RT_NEW_RULES) && RO_SURFACE_HIT
 					[branch] if (reflSegArm)  // (U2) the segment's arm: to the lamp's point, its fixture clearance (24 units + 3 % of the lamp's distance, as before)
 					{
 						const RaySegment lampSeg = RaySegmentOf(ReflectHitSurface(hitPos, n, dist + tHit, false), RayTargetLamp(hitPos + toLamp, 24.0 + 0.03 * lampDist, 1.0));
@@ -1129,7 +1001,6 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 							result |= kLampLit;
 					}
 					else
-#	endif
 					if (LightVisibilityB(kLvReflectLamp)(hitPos, n, toLamp, lampDist, dist + tHit, sceneMask))
 						result |= kLampLit;
 				}
@@ -1150,13 +1021,11 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			ReflectSurf0[p] = surf0;
 			ReflectSurf1[p] = surf1;
 #endif
-#if defined(RT_NEW_RULES) && RO_SURFACE_HIT
 			}
 			else
 			{
 				result = kReflectNoAnswer;  // (U1-3) no ray: the record says the receiving surface is not known
 			}
-#endif
 		}
 		ReflectOut[p] = result;
 	}
@@ -1165,12 +1034,10 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 		uint previous;
 		RayCounter.InterlockedAdd(0, waveTraced, previous);
 	}
-#if defined(RT_NEW_RULES) && RO_SURFACE_HIT
 	const uint waveNoAnswer = WaveActiveCountBits(reflectNoAnswer);  // (U1-3) the diagnostics' count
 	if (WaveIsFirstLane() && waveNoAnswer > 0u) {
 		uint previousNoAnswer;
 		RayCounter.InterlockedAdd(kReflectNoAnswerWord * 4u, waveNoAnswer, previousNoAnswer);
 	}
 	RO_SEG_COUNTERS_FLUSH(RayCounter, 10u);  // (U2-3) RayCounter words 10 - 14: the ray segment's counters (Backend kReflectSegWord)
-#endif
 }

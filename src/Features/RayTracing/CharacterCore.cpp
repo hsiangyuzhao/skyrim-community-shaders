@@ -569,7 +569,7 @@ namespace RayTracingCharacterCore
 			(geometry->faceNormals ? RayTracingRT::SkinGeometry::kTessRequestFresh : RayTracingRT::SkinGeometry::kTessRequestPhong) : std::uint8_t{ 0 };  // (54o E2c)
 		// (54o E2d) The fork is the part's own normals rule: a head part is a face part (FacePart), so with the switch on its normals are the crease
 		// rule's and its smoothed copy is recomputed on the GPU by the same shared rule and clusters (kTessRequestFresh); with it off, 54n.
-		// (S1.1b) The twin samples of a cut-out: the same vertices as the Backend's per-frame rule (DetectHairTwins), recorded at capture.
+		// (S1.1b) The twin samples of a cut-out: the same vertices as the Backend's per-frame rule (UpdateDrawCopies), recorded at capture.
 		if (alphaTested && !geometry->vertices.empty()) {
 			const std::size_t count = geometry->vertices.size();
 			for (std::uint32_t i = 0; i < RayTracingRT::kHairTwinSamples; ++i) {

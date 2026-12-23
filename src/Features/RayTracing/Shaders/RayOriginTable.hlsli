@@ -1,15 +1,5 @@
 #ifndef RAY_ORIGIN_TABLE_HLSLI
 #define RAY_ORIGIN_TABLE_HLSLI
-// (A2 contract) RO_NEW_PATH: this variant runs the new rules (the RT_NEW_RULES twins) or both rule sets (the diagnostic twins: Ray Probe / debug views,
-// the capture record, Count Unanswered Lights, the replay policies). There every ray start, TMin, normal and decoder comes from the one table and the
-// shared helpers. 0: an old-rule production variant, the only place where the former literal copies are still compiled (spec-r1-r2 A13: they keep
-// its DXIL byte-identical); they are deleted with the old arm after the baseline is confirmed.
-#if defined(RT_NEW_RULES) || defined(SUN_DEBUG) || defined(PL_DEBUG) || defined(PL_NEARSKIP) || defined(RT_COUNT_UNANSWERED) || defined(RT_POLICY_HAIR_TWIN) || \
-	defined(RT_POLICY_SCENE_OFFSET) || defined(RT_POLICY_COVER) || defined(RT_POLICY_RECORD3)
-#	define RO_NEW_PATH 1
-#else
-#	define RO_NEW_PATH 0
-#endif
 // (A2) RayOrigin, part 1: the receiver table (constants, error bounds, kinds, starts, character TMin, the smooth lift). No ray queries: Visibility.hlsli
 // includes this part at its top (its constants are the library's), RayOrigin.hlsli (part 2, the restart queries) where it always was, so the
 // kernels' intrinsic order and their old variants' DXIL stay as they were (spec-r1-r2 A13).
@@ -70,16 +60,7 @@ static const float kRoProbeReach = 4.0;
 #define RayOriginReceiverTolerance(a_dist, a_charTable) \
 	((a_charTable) ? kRoMeshTolerance + g_roDepthErr : min(kRoMeshTolerance + kRoMeshTolPerUnit * (a_dist), kRoMeshTolMax))
 
-// ---- (U1-2, refout contract "character RT shadow" U1) The receiving surface's ONE entry (Visibility.hlsli SurfaceHitAt): which variants compile it.
-// The RT_NEW_RULES twins and the plugin's own diagnostic variants; never an old-rule production variant (RO_NEW_PATH 0) and never a replay policy
-// build (RT_POLICY_*): those keep the former probe byte for byte until the old path's cleanup unit (contract E1).
-#if (defined(RT_NEW_RULES) || defined(SUN_DEBUG) || defined(PL_DEBUG) || defined(PL_NEARSKIP) || defined(RT_COUNT_UNANSWERED)) && !defined(RT_POLICY_HAIR_TWIN) && \
-	!defined(RT_POLICY_SCENE_OFFSET) && !defined(RT_POLICY_COVER) && !defined(RT_POLICY_RECORD3)
-#	define RO_SURFACE_HIT 1
-#else
-#	define RO_SURFACE_HIT 0
-#endif
-#if RO_SURFACE_HIT
+// ---- (U1-2, refout contract "character RT shadow" U1) The receiving surface's ONE entry (SurfaceHit.hlsli SurfaceHitAt).
 // The acceptance of a traced surface as the drawn one is an ERROR INTERVAL, not a tuned distance (the report's section 3.2): the drawn point and the
 // traced point are the same point when they lie within the sum of
 //   the depth error       the drawn point's own bound: RayOriginDepthError (its transform's rounding and the depth reconstruction's steps);
@@ -92,7 +73,6 @@ static const float kRoProbeReach = 4.0;
 static const float kRoMinFacing = 1.0 / 64.0;
 #define RayOriginProjectionError(a_r, a_cos) ((a_r) * kRoDepthSteps * sqrt(saturate(1.0 - (a_cos) * (a_cos))) / max((a_cos), kRoMinFacing))
 #define RayOriginSurfaceTolerance(a_depthErr, a_projErr, a_tracedErr, a_deform) ((a_depthErr) + (a_projErr) + (a_tracedErr) + (a_deform))
-#endif
 
 // The receiver's kind (Visibility.hlsli BodyRecv.smooth; the AO, hair and reflection passes take the same kinds).
 static const uint kRoRecvWorld = 0u;   // a world surface (or no character at the pixel)
@@ -101,7 +81,6 @@ static const uint kRoRecvFlat = 2u;    // an opaque character triangle without a
 static const uint kRoRecvCard = 3u;    // a drawn character cut-out (a hair card, lace): the probe hit, off the card to the ray's side
 static const uint kRoRecvMissed = 4u;  // a marked character pixel without a traced surface at it (another pose / LOD of the drawn mesh)
 static const uint kRoRecvHair = 5u;    // kRoRecvCard, and hair
-#if RO_SURFACE_HIT
 // (U1-3) NO ANSWER: the receiving surface's entry (SurfaceHit.hlsli SurfaceHitAt) could not tell the pixel's surface (a traced character surface met on
 // the view ray in front of the pixel and none accepted, more than one surface, the surface at the pixel of an older version without a bound). The passes trace
 // nothing from such a pixel: it is a missing sample, filled from a valid neighbour on its surface or, without one, left to its channel's answer
@@ -112,7 +91,6 @@ static const uint kRoRecvNoAnswer = 6u;
 static const float kRoRecvBoundsMargin = 8.0;
 #define RayOriginInBounds(a_P, a_sphere) \
 	((a_sphere).w > 0.0 && dot((a_P) - (a_sphere).xyz, (a_P) - (a_sphere).xyz) <= ((a_sphere).w + kRoRecvBoundsMargin) * ((a_sphere).w + kRoRecvBoundsMargin))
-#endif
 
 /// The scene ray's start: the pixel, moved off its surface by the depth's error bound -- also on a character (its mesh is not in the scene; a foot sunk
 /// into the floor must not start below the floor).
@@ -163,7 +141,6 @@ static const float kRoSkinMapCap = 1.0;        // (54p item 5) Skin Facing From 
 // the fade's angle and N.L terms and the sheet test only in part: 8 - 18 % of those pixels lighten, mean +0.25 - 0.34 visibility).
 static const float kRoSkinFadeReach = 3.0;
 static const float kRoMateT = 0.25;            // (R3) a hair receiver's own front / back mate: this near (and its texcoord within kVisMateTexels)
-static const float kRoSheetT = 0.06;           // (53bb) a hit within this of the previous one on the same shape is its coincident back sheet
 /// (47x) The old rules' Close-Contact Shadows on Characters (point pass): the character TMin from this (units) up to the old character TMin
 /// where the light grazes the surface (N.L below kRoOldCloseContactGraze).
 static const float kRoOldCloseContactTMin = 2.0;
@@ -176,11 +153,6 @@ static const float kRoOldCloseContactGraze = 0.3;
 /// ray's start on the receiving surface (53ao: kVisNearEps; Hanika 2021 / Cycles offset the shadow ray only by a hair).
 static const float kRoOldSmoothLift = 0.02;
 static const float kRoNearStart = 0.05;
-/// (S0.4 replay policy RT_POLICY_SCENE_OFFSET, tools\screplay only) The scene ray's reference start: the Waechter-Binder scale alone (256 ULPs of
-/// the position's magnitude, 2^-23 per unit, no grazing term) along a_N, from a start a_from that production moved a_oldOff along a_N.
-static const float kRoSceneRefPerUnit = 256.0 / 8388608.0;
-static const uint kVisBbSceneRef = 2u;  // the rules word's bit 8 (g_visBb bit 1): the replay policy that selects RayOriginSceneRef (tools\screplay only)
-#define RayOriginSceneRef(a_from, a_N, a_oldOff, a_dist) RayOriginScene((a_from), (a_N), kRoSceneRefPerUnit * (a_dist) - (a_oldOff))
 
 /// The character ray's start toward a_dir: Visibility.hlsli ReceiverStart (its only definition): kRoRecvSmooth / kRoRecvFlat start where the probe made the
 /// start; a card (kRoRecvCard / kRoRecvHair) has two lit sides and starts off the hit to the ray's side by the traced error bound; any other pixel at
@@ -189,26 +161,15 @@ static const uint kVisBbSceneRef = 2u;  // the rules word's bit 8 (g_visBb bit 1
 /// The character ray's TMin. 0 for every receiver (the own triangle is excluded by its id, not by distance), except a marked pixel the probe missed:
 /// the traced mesh is known not to be the drawn one, the per-caster bias of Call of Duty: Modern Warfare (kMismatchTMin, the old character TMin).
 #define RayOriginCharTMin(a_kind) ((a_kind) == kRoRecvMissed ? kMismatchTMin : 0.0)
-#if RO_SURFACE_HIT
 /// (contract E2) The same row under the name of its only remaining producer in these variants: the switch-off arm of "New Rules: Character Table"
 /// (kRulesCharTable off: the former receiver probe, which still names a missed pixel kRoRecvMissed). With the table on the receiving surface's entry
 /// never makes that kind (a pixel without an answer is kRoRecvNoAnswer and is not traced), so this is 0 there.
-#	define RayOriginCharTMinTableOff(a_kind) RayOriginCharTMin(a_kind)
-#endif
+#define RayOriginCharTMinTableOff(a_kind) RayOriginCharTMin(a_kind)
 
 // ---- (U2, refout contract "character RT shadow" U2-1 / U2-2 / U2-3) THE ray segment: the ONE place where a visibility ray of the new rules gets its
 // start, direction, TMin and TMax (the sun, the lamps' slots and remainder, the direct fills, the hair pass, AO, the reflections' rays and their
-// sun and lamp rays, the fog's lamps and sun, the lamps on water). Which variants compile it: those with the receiving surface's entry
-// (RO_SURFACE_HIT) and the fog kernel (one DXIL, no old twin; it asks for it with RO_FOG_SEGMENT), never an old-rule production variant and never
-// a replay policy build (contract E1: they keep their DXIL byte for byte). Its callers use it only in the arm whose switches are on (New Rules: Ray
+// sun and lamp rays, the fog's lamps and sun, the lamps on water). Its callers use it only in the arm whose switches are on (New Rules: Ray
 // Start, Character Table and, where the pass has it, One Start); a switched-off arm keeps its former start (contract E2).
-#if RO_SURFACE_HIT || (defined(RO_FOG_SEGMENT) && !defined(RT_POLICY_HAIR_TWIN) && !defined(RT_POLICY_SCENE_OFFSET) && !defined(RT_POLICY_COVER) && \
-						!defined(RT_POLICY_RECORD3))
-#	define RO_RAY_SEGMENT 1
-#else
-#	define RO_RAY_SEGMENT 0
-#endif
-#if RO_RAY_SEGMENT
 // The receiving surface as the segment takes it (U2-1: the surface position of the receiving surface's record, its unit geometric normal Ng to the
 // side it was seen from, its position error bound per axis). A character receiver: SurfaceHit.hlsli RaySurfaceOf (the entry's record; (contract S)
 // an opaque one with its outer side, the reference normal); a world pixel: its depth-buffer point, the depth
@@ -470,9 +431,6 @@ void RaySegCountHit(RaySegment a_g, bool a_blocked, float a_tHit)
 			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 3u, g_roSegBehind)                                         \
 			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 4u, g_roSegEmpty)                                          \
 		}
-#else
-#	define RO_SEG_SELF_HIT(a_dir)
-#endif
 
 // The flat receiver probe's answer (RayLibFilters.inl RL_F_FLAT_RECEIVER: TraceAOCS ReceiverProbe, TraceReflectCS ReflectReceiverProbe; the passes
 // without the surface records): the receiving triangle (instance, geometry, primitive), excluded from its own rays by id, and whether it is a cut-out.

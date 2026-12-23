@@ -844,7 +844,7 @@ namespace RayTracingCharacters
 
 	void Characters::AssignTwins(Actor& a_actor)
 	{
-		// (S1.1b, spec-s11 section 4) DetectHairTwins' rule at capture: two cut-outs of the actor's legacy hair class with equal vertex / triangle / bone
+		// (S1.1b, spec-s11 section 4) The draw copies' rule at capture: two cut-outs of the actor's legacy hair class with equal vertex / triangle / bone
 		// counts, the same bone nodes in the same order and every sampled rest position within 1e-3; the dropped copy has the higher raster
 		// threshold, else the later capture. Recorded (twinOf / twinRole); nothing consumes it.
 		std::vector<RayTracingShapeClass::TwinFacts> facts;

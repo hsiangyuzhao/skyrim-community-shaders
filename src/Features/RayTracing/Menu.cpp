@@ -1145,7 +1145,6 @@ void RayTracing::DrawDiagnostics()
 			                    !ContractInBuild()     ? " Light Limit Fix is not loaded, so lit surfaces read no ray-traced lamp or hair shadows (the visibility contract needs it); only the ray-side rules apply." :  // (54o, unification audit)
 			                    !activeThisFrame       ? " Ray Tracing does not run this frame." :
 			                    skinDraws.empty()      ? " No ray-traced characters this frame: only the ray start applies." :
-			                    settings.ReflectionsMode != 0 && !backend.ReflectRulesAvailable() ? " Reflections keep the old rules (their shader was rejected by the driver)." :
 			                    !ActorMarks()          ? " The character marks could not be made: your body may shadow your own arms in first person." :
 			                    bits != 3u             ? "" :
 			                    characters.PlayerHoldsLight() ? " You hold a light: your hand and the item are told by identity." :
@@ -1196,10 +1195,8 @@ void RayTracing::DrawDiagnostics()
 			} else {
 				const char* reflect = ran(oneStartReflectFrame) ? "running" :
 				                      settings.ReflectionsMode == 0          ? "not running: RT reflections are off" :
-				                      !backend.ReflectRulesAvailable()      ? "not running: the new-rules reflection shader was rejected by the driver" :
 				                                                              "not running: no reflection trace this frame";
 				const char* hair = ran(oneStartHairFrame) ? "running" :
-				                   !backend.HairRulesAvailable() ? "not running: the hair new-rules shader was rejected by the driver" :
 				                                                   "not running: no hair pass this frame (Hair: Own Shadow Rays off, or no character near)";
 				const char* water = ran(oneStartWaterFrame) ? "running (where lamps light water in view)" :
 				                    !pointWaterOn            ? "not running: Point Light Shadows on Water is unavailable" :

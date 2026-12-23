@@ -1,7 +1,6 @@
 #ifndef SURFACE_HIT_HLSLI
 #define SURFACE_HIT_HLSLI
-// (U1-2 / U1-3, contract "character RT shadow" U1) The receiving surface: ONE entry for every pass. Included only where RO_SURFACE_HIT is 1
-// (RayOriginTable.hlsli: the RT_NEW_RULES twins and the plugin's diagnostic variants).
+// (U1-2 / U1-3, contract "character RT shadow" U1) The receiving surface: ONE entry for every pass.
 //
 // The includer declares before including: RaytracingAccelerationStructure Scene; ByteAddressBuffer CharSurface / CharSurfaceTable (the character
 // surface records and table with the deformation versions: Backend kDynPointCharSurf / kDynPointCharTable); RayLib.hlsli and RayOrigin.hlsli

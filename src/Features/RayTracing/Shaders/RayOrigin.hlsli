@@ -45,9 +45,7 @@ static const float kRoSheetGapMax = 1.0;     // SheetPairing.h kWorldSheetGapCap
 static float3 g_roSheetOrigin = 1.0e30;      // the restarted ray's origin (no other ray starts there)
 static bool g_roSheetFront = false;          // the own triangle's CandidateTriangleFrontFace for the restarted ray's direction
 static float g_roSheetCos = 1.0;             // |dot(dir, own normal)|, at least 0.05
-#if RO_RAY_SEGMENT
 static bool g_roSheetWanted = false;         // (U2) WorldRestart asked for the sheet skip (the segment's arm names its start: RoRestartSegment)
-#endif
 float RoSheetGap(uint a_byte)
 {
 	return float(a_byte - kRoSheetGapBase) * (kRoSheetGapMax / float(255u - kRoSheetGapBase));
@@ -115,7 +113,6 @@ uint RoSmoothStart(uint3 a_id, float2 a_bary, float3x4 a_o2w, float3 a_p, float3
 	const float2 e0 = f16tof32(uint2(ew.x, ew.x >> 16u)), e1 = f16tof32(uint2(ew.y, ew.y >> 16u)), e2 = f16tof32(uint2(ew.z, ew.z >> 16u));
 	RAY_ORIGIN_SMOOTH_HEIGHTS(h0, h1, h2, b.x, b.y, b.z, e0, e1, e2);  // (A2) the one smooth start (RayOriginTable.hlsli)
 	const float3 lifted = RAY_ORIGIN_SMOOTH_LIFT(a_p, b.x, b.y, b.z, n0, n1, n2, s * h0, s * h1, s * h2);
-#if RO_RAY_SEGMENT
 	// (U2-1) The ray segment's arm: the restart's surface is the lifted point with its triangle's normal and the traced bound; its start is the
 	// segment's (RayOriginTable.hlsli RaySegmentOf). The switched-off arm: the former start (contract E2).
 	[branch] if (g_roSegArm)
@@ -127,9 +124,6 @@ uint RoSmoothStart(uint3 a_id, float2 a_bary, float3x4 a_o2w, float3 a_p, float3
 	{
 		o_origin = lifted + nf * g_roTracedErr;
 	}
-#else
-	o_origin = lifted + nf * g_roTracedErr;
-#endif
 	const float dn = dot(a_dir, nf);
 	[branch] if (dn < 0.0)
 	{
@@ -237,9 +231,7 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 		const uint smooth = RoSmoothStart(g_ownId, ownBary, ownO2W, ownPoint, dir, smoothOrigin, smoothSkip);
 		[branch] if (smooth != 0u)
 		{
-#if RO_RAY_SEGMENT
 			g_roSheetWanted = false;
-#endif
 			g_roSheetOrigin = 1.0e30;
 			o_origin = smoothOrigin;
 			o_skip = smoothSkip;
@@ -255,7 +247,6 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 	// Off the surface by the traced point's error bound, to the light's side of the traced triangle (the camera is on its visible side; without the
 	// triangle's answer, the depth normal's side), and along the ray past a twin whose normal is the other way round.
 	const float3 offSide = found ? -normalize(g_ownP) * (facing ? 1.0 : -1.0) : g_ownN * (side > 0.0 ? 1.0 : -1.0);
-#if RO_RAY_SEGMENT
 	// (U2-1) The ray segment's arm: the restart's surface is the traced point with the pixel's geometric normal (the depth normal, g_ownN) turned to
 	// the side the restarted ray leaves from -- the traced triangle's facing tells it (the light on the viewer's side: the visible side; a cut-out
 	// with the light behind it: its back), without the triangle the depth normal's side -- and the traced bound; its start, direction and interval
@@ -270,38 +261,29 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 	{
 		o_origin = ownPoint + (offSide + dir) * g_roTracedErr;
 	}
-#else
-	o_origin = ownPoint + (offSide + dir) * g_roTracedErr;
-#endif
 	// (fix54m F2) The restarted ray passes the own shape's reversed sheet (RO_SHEET_SKIP). Only with the own triangle found on a cut-out and the
 	// light on its visible side (looking from the cloth's other face, the sheet in the way is the cloth itself: that side keeps its shadow); the
 	// own triangle's facing for this direction tells which candidates are the other sheet.
 	[branch] if ((g_roFix & kRoFixSheet) != 0u && found && facing && (g_ownState & kOwnCut) != 0u)
 	{
-#if RO_RAY_SEGMENT
 		g_roSheetWanted = true;  // (U2) the segment's arm: RoRestartSegment names the restarted segment's start
-#endif
 		g_roSheetOrigin = o_origin;
 		g_roSheetFront = facing != ((g_ownState & kOwnFront) != 0u);
 		g_roSheetCos = max(abs(dot(dir, g_ownN)), 0.05);
 	}
 	else
 	{
-#if RO_RAY_SEGMENT
 		g_roSheetWanted = false;
-#endif
 		g_roSheetOrigin = 1.0e30;
 	}
 	return true;
 }
-#if RO_RAY_SEGMENT
 /// (U2) The restarted segment (the caller built it from g_roRestart: RayOriginTable.hlsli RaySegmentOf) names the start of the own reversed sheet's
 /// skip (RO_SHEET_SKIP) when WorldRestart asked for it: the start the ray is traced from, made once.
 void RoRestartSegment(RaySegment a_rs)
 {
 	g_roSheetOrigin = g_roSheetWanted ? a_rs.origin : 1.0e30;
 }
-#endif
 /// The callers without a smooth start (RTAO: RO_WORLD_SURF is not defined there, o_skip stays 0).
 bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
 {

@@ -69,7 +69,7 @@ StructuredBuffer<PLSource> Sources : register(t3);
 RWTexture2D<unorm float4> PLVis : register(u0);
 RWTexture2D<unorm float4> PLIdx : register(u1);
 RWByteAddressBuffer RayCounter : register(u2);  // rays traced (monotonic, read back for the F7 trace)
-// (S3.1a C4 / C5) Unanswered-light counters (RayLibCover.hlsli RL_UNANSWERED_ADD; only the count variants and the cover build): RayCounter
+// (S3.1a C4 / C5) Unanswered-light counters (RayLibCover.hlsli RL_UNANSWERED_ADD; only the count variants): RayCounter
 // words 56 + site. Sites: 0 N1 pixels (inside the rectangle, no source reaches the pixel), 1 N2 pairs (sources reaching the pixel with
 // no slot ray), 2 N3 pixels (with the remainder on: sources without a slot reach the pixel, no remainder sample), 3 N8 water pairs (water
 // pixels traced from the water surface x their lights in slots 4 - 5 or without a slot), 4 N8 water pixels not traced, 5 hair pixels with
@@ -162,16 +162,6 @@ void DbgHeaderStore3(uint a_word, float3 a_value)
 #	define DBG_AFTER(q, logOpaque)
 #	define DBG_RAY(kind)
 #	define DBG_ALPHA(a, thr)
-#endif
-// (S1.3 C0) Replay-only coverage counters (tools\screfrender\s13-definitions.md S13.3; empty unless RT_POLICY_COVER): the debug probe record's
-// register (u7, the point table's kDynDbgProbe range; also TraceHairCS), DbgProbe itself in the debug variants. Rows: slot 2 (the default),
-// remainder 3, water 4, near-skip 11; TraceHairCS sets 5 (hair) / 1 (the hair-pass sun ray).
-#if defined(PL_DEBUG)
-#	define RL_COVER_BUF DbgProbe
-#endif
-#define RL_COVER_REG u7
-#ifndef RL_COVER_DEFAULT_ROW
-#	define RL_COVER_DEFAULT_ROW 2u
 #endif
 #include "RayLibCover.hlsli"
 
@@ -750,23 +740,10 @@ float ExitDistance(float3 origin, float3 dir)
 #define RL_FLAGS rayFlags
 #define RL_MASK mask
 #define RL_FOOTPRINT footprint
-#define RL_AFTER_TRACE RL_COVER_EVENT_IF((mask & 0x06u) != 0u, 5u, 0u);
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-#	define RL_LOCALS VisSheet sheet = VisSheetNew();  // (54e)
-// (54e) Hair Density Counted Once (hair records only; the scene's cut-outs never match).
-#	define RL_ON_CANDIDATE                                                                                                         \
-		RL_COVER_EVENT_IF((mask & 0x06u) != 0u, 5u, 1u);                                                                          \
-		if (VisLayerSkip(sheet, q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) { \
-			DBG_CAND(q, kVerdictRejected, kRuleAlpha);                                                                            \
-			continue;                                                                                                             \
-		}
-#else
-#	define RL_ON_CANDIDATE RL_COVER_EVENT_IF((mask & 0x06u) != 0u, 5u, 1u); RO_SHEET_SKIP(q)  // (fix54m F2)
-#endif
+#	define RL_ON_CANDIDATE RO_SHEET_SKIP(q)  // (fix54m F2)
 #define RL_ON_COMMIT DBG_CAND(q, kVerdictCommitted, kRuleNone);
 #define RL_ON_REJECT DBG_CAND(q, kVerdictRejected, kRuleAlpha);
 #define RL_EPILOGUE                                   \
-	RL_COVER_COMMIT_IF((mask & 0x06u) != 0u, q, 5u); \
 	DBG_AFTER(q, true);                               \
 	tHit = q.CommittedRayT();                         \
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -863,21 +840,10 @@ bool FitNormal(int2 p, int s, float depth, float3 P, float3 V, int2 maxP, out fl
 	const int2 pl = int2(max(p.x - s, 0), p.y), pr = int2(min(p.x + s, maxP.x), p.y);
 	const int2 pu = int2(p.x, max(p.y - s, 0)), pd = int2(p.x, min(p.y + s, maxP.y));
 	const float dl = abs(DepthMask[pl]), dr = abs(DepthMask[pr]), du = abs(DepthMask[pu]), dd = abs(DepthMask[pd]);
-#if RO_NEW_PATH
 	o_n = RtDepthNormal(P, depth, dl, dr, du, dd, PositionAt(pl, dl), PositionAt(pr, dr), PositionAt(pu, du), PositionAt(pd, dd), V, kRtNormalFlip | kRtNormalZero);  // (A2) Common/SurfaceNormal.hlsli
 	const bool made = any(o_n != 0.0);
 	o_n = made ? o_n : V;
 	return made;
-#else  // the old-rule production variants: the former lines (spec-r1-r2 A13), deleted with the old arm
-	const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - PositionAt(pl, dl) : PositionAt(pr, dr) - P;
-	const float3 dy = abs(du - depth) < abs(dd - depth) ? P - PositionAt(pu, du) : PositionAt(pd, dd) - P;
-	const float3 n = cross(dy, dx);
-	const float len = length(n);
-	o_n = len > 1e-12 ? n / len : V;
-	if (dot(o_n, V) < 0.0)
-		o_n = -o_n;
-	return len > 1e-12;
-#endif
 }
 
 // (49m) What a slot's rays share (split out of the slot loop: the main ray and the edge rays use it; the values are the 49j ones unless
@@ -918,11 +884,7 @@ SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, float3 NRank,
 		g.offset = bias * (1.0 + saturate(1.0 - ndl / kGrazeStart));  // (49m) Grazing-Angle Offset
 	}
 	// A point on the emitter's disc facing the surface.
-#if RO_NEW_PATH  // (A2) the new rules: the scene start of RayOriginTable.hlsli
 	const float3 L0 = g.rayTarget - ((g_visAy & kRulesRayStart) != 0u ? RayOriginScene(P, N, g_roDepthErr) : RayOriginAlong(P, N, g.offset));
-#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
-	const float3 L0 = g.rayTarget - (P + N * g.offset);
-#endif
 	const float len0 = length(L0);
 	const float3 Ln = L0 / max(len0, 1e-3);
 	const float3 helper = abs(Ln.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
@@ -932,13 +894,8 @@ SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, float3 NRank,
 	g.emitter = SourceEmitter(src, isAim, g.softBeam, len0, beamTan);  // (50a) + the Soft fill's per-pixel disc clamp
 	// (47x) Close-Contact Shadows on Characters: TMin 2 units, back to Bias.z (6) where the light grazes the surface. (49m) Grazing-Angle
 	// Offset: 2 / N.L, within [2, Bias.z].
-#if RO_NEW_PATH  // (A2) the new rules take the character TMin from RayOriginTable.hlsli (per receiver, in CharacterTable); this is the old rules' ramp
 	g.charTMin = (g_visAy & kRulesRayStart) != 0u ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z);
 	[branch] if ((flags & kFlagCloseContact) && (g_visAy & kRulesRayStart) == 0u)
-#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
-	g.charTMin = C.Bias.z;
-	[branch] if (flags & kFlagCloseContact)
-#endif
 	{
 		[branch] if (flags & kFlagGrazeOffset)
 			g.charTMin = clamp(kRoOldCloseContactTMin / max(ndl, 1e-3), min(kRoOldCloseContactTMin, RayOriginOldCharTMin(C.Bias.z)), RayOriginOldCharTMin(C.Bias.z));
@@ -1152,7 +1109,6 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 	return blocked;
 }
 
-#if RO_RAY_SEGMENT
 // (U2) The pixel's receiving surface for the ray segment (set in main in the segment's arm, from the receiver: SurfaceHit.hlsli RaySurfaceOf).
 static RaySurface g_plSurf;
 /// (U2) The segment toward a lamp's point (RayOriginTable.hlsli RaySegmentOf): the fixture clearance PLSource.Info.y, the carrier's yield
@@ -1340,7 +1296,6 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 	o_tHit = tHit;
 	return blocked;
 }
-#endif
 
 // (49m) One ray of a slot from origin toward the point rayTarget + (T cos + B sin) sqrt(u.x) emitter (split out of the slot loop, unchanged:
 // the main ray and the edge rays). Returns true = blocked (o_tHit; 0 = into the surface without a ray), false = lit; o_skip: the surface lies
@@ -1355,12 +1310,10 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	bool bodyBeam, bool bodyLamp, float3 bodyN, float bodyMargin, uint bodyRules, bool clothCand, inout BodyRecv recv, inout uint rays,
 	out float o_tHit, out float o_len, out bool o_skip, out float o_shadow)
 {
-#if RO_RAY_SEGMENT
 	[branch] if (g_roSegArm)  // (U2) the segment's arm (New Rules: Ray Start and Character Table)
 	{
 		return SlotRaySeg(src, g, u, P, N, dist, flags, characters, beamSmooth, bodyRules, recv, rays, o_tHit, o_len, o_skip, o_shadow);
 	}
-#endif
 	[branch] if ((g_visAy & kRulesRayStart) != 0u)  // (R1 / R2)
 	{
 		return SlotRayNew(src, g, u, P, N, dist, flags, characters, beamSmooth, bodyRules, recv, rays, o_tHit, o_len, o_skip, o_shadow);
@@ -1389,21 +1342,6 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	// (46c) A window beam's light is far outside: the ray ends where it leaves the captured interior. (46x) So does an aimed fill's.
 	if (g.beamLike)
 		tMax = min(tMax, ExitDistance(origin, dir));
-#if defined(RT_POLICY_SCENE_OFFSET)
-	// (S0.4 round 4) Replay-only: the scene ray alone starts at the Waechter-Binder offset scale (the character / water rays keep production's).
-	float3 sceneOrigin = origin, sceneDir = dir;
-	float sceneTMax = tMax;
-	[branch] if ((g_visBb & kVisBbSceneRef) != 0u)
-	{
-		sceneOrigin = RayOriginSceneRef(origin, N, g.offset, dist);  // (A2) RayOriginTable
-		const float3 Ls = target - sceneOrigin;
-		const float lenS = length(Ls);
-		sceneDir = Ls / max(lenS, 1e-3);
-		sceneTMax = lenS - asfloat(src.Info.y);
-		if (g.beamLike)
-			sceneTMax = min(sceneTMax, ExitDistance(sceneOrigin, sceneDir));
-	}
-#endif
 #if defined(PL_DEBUG)
 	DbgLightStore3(2u, origin);
 	DbgLightStore3(5u, origin - P);
@@ -1511,11 +1449,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	[branch] if (!intoSurface)
 	{
 		DBG_RAY(kRayScene);
-#if defined(RT_POLICY_SCENE_OFFSET)
-		blocked = Blocked(sceneOrigin, sceneDir, sceneTMax, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
-#else
 		blocked = Blocked(origin, dir, tMax, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
-#endif
 		rays += 1u;
 #if defined(PL_DEBUG)
 		DbgListRay(origin, dir, 0.0, tMax, kSceneMask, kRayListScene);
@@ -1627,12 +1561,10 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			{
 				g_visTransmit = false;  // (53ax) a diagnostic ray: its candidates do not belong to the sample's transmittance
 				float tNear;
-				RL_COVER_PUSH(11u);  // (S1.3 C0) coverage row kPointNearSkip
 				if (owner != 0u)
 					g_nearSkip = BlockedExcept(origin, dir, min(g.charTMin, tMax), ownLight ? kNpcMask : kCharacterMasks, nearTMin, footprint, owner, ownerTMax, tNear);
 				else
 					g_nearSkip = Blocked(origin, dir, min(g.charTMin, tMax), ownLight ? kNpcMask : kCharacterMasks, nearTMin, footprint, RAY_FLAG_NONE, tNear);
-				RL_COVER_POP();
 				g_visTransmit = g_visTransmitOn;
 			}
 #endif
@@ -1775,11 +1707,7 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 	const float3 W = normalize(PositionAt(p, 0.5)) * waterDist;
 	const float3 N = float3(0.0, 0.0, 1.0);
 	const bool newRules = (g_visAy & kRulesRayStart) != 0u;  // (R1) the error bound of the water surface's own depth
-#if RO_NEW_PATH
 	const float3 origin = newRules ? RayOriginScene(W, N, RayOriginDepthError(waterDist, length(PositionAt(p, 0.0)))) : RayOriginScene(W, N, RayOriginOldBias(C.Bias.x, C.Bias.y, waterDist));  // (A2) RayOriginTable.hlsli (One Start off: the old rules' row)
-#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
-	const float3 origin = W + N * (newRules ? RayOriginDepthError(waterDist, length(PositionAt(p, 0.0))) : C.Bias.x + C.Bias.y * waterDist);
-#endif
 	const bool characters = (flags & kFlagCharacters) && ((g_visAy & kRulesCharTable) != 0u || !((flags & kFlagFirstPerson) && waterDist < kRoFirstPersonNear));  // (R2) water is a world surface
 	const float footprint = waterDist * 2.0 * C.RenderSize.w;
 	[unroll] for (uint k = 0u; k < 4u; ++k)
@@ -1851,7 +1779,6 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 	return vis;
 }
 
-#if RO_RAY_SEGMENT
 // (U2) TraceFromWater of the segment's arm: the water point is a world receiving surface (this frame's view ray at waterDist, normal up, the depth
 // error bound of the water's own distance); every lamp's scene ray and character query from one segment to its sampled point (RayOriginTable.hlsli
 // RaySegmentOf). The rules around the rays (a light below the water lit, the character table, the source strength) as TraceFromWater has them.
@@ -1919,13 +1846,11 @@ float4 TraceFromWaterSeg(int2 p, uint4 idx, float waterDist, uint flags, float n
 	}
 	return vis;
 }
-#endif
 
 // (50n) Memoryless Per-Pixel Choice: the sun gate's sun visibility, spatially filtered: the mean of this frame's sun rays (SunVisibility.x, one
 // binary sample per pixel) over 3 x 3 taps at a 2-pixel stride (a 5 x 5 footprint), each tap only where it shows this surface (its distance from
 // the camera within 2 % + 4 units of P's, the history test of the denoisers). One binary ray per pixel made the gate flicker per pixel and frame
 // in sun penumbrae (a point light passing / failing it with the noise); the filtered value is this frame's data only (no history).
-#if RO_SURFACE_HIT
 // (U1-3) RayCounter words 384 - 387 (Backend kPointNoAnswerWord ..., between the coverage words and PL_NEARSKIP's kNearSkipWordBase): [384] pixels
 // of this pass without an answer, [385] the hair pass's skin receivers without one, [386] of them filled from the group, [387] fallen back.
 static const uint kNoAnswerWord = 384u, kHairNoAnswerWord = 385u, kHairFilledWord = 386u, kHairFallbackWord = 387u;
@@ -1936,8 +1861,6 @@ static const uint kHairLampFallbackWord = 388u;
 // [389 - 393] this pass's rays (not counted by the PL_NEARSKIP variants: their per-pixel words start at kNearSkipWordBase), [394 - 398] the hair pass's
 // (Backend kPointSegWord / kHairSegWord).
 static const uint kPointSegWord = 389u, kHairSegWord = 394u;
-#endif
-#if RO_SURFACE_HIT
 // (U1-3) The sun trace's no-answer codes (RayTracing/Common.hlsli RTSunFilled / RTSunFallback: .y 128 / 255 filled from its surface, 255 / 255
 // fallen back to the engine's mask). Neither is a sample of the gate's filter; at the pixel itself a fallen-back sun has no ray-traced answer
 // (0: no sun term, the gate skips no lamp on it), a filled one its filled value. Read only on the frames whose sun output carries the codes
@@ -1955,7 +1878,6 @@ float SunGateAt(float4 a_sun)
 {
 	return g_sunCodes && a_sun.y * 255.0 > 254.5 ? 0.0 : a_sun.x;
 }
-#endif
 float FilteredSunVisibility(int2 p, float dist, int2 maxP)
 {
 	float sum = 0.0, count = 0.0;
@@ -1968,61 +1890,33 @@ float FilteredSunVisibility(int2 p, float dist, int2 maxP)
 			[branch] if (dq > 0.0 && dq < 0.999999)
 			{
 				const float distQ = length(PositionAt(q, dq));
-#if RO_SURFACE_HIT
 				const float4 sunQ = SunVisibility[q];
 				if (HR_AcceptAt(distQ - dist, dist, 0.0, kHRNear) && !SunNoSample(sunQ)) {  // (stage C) the one test; (U1-3) no code
 					sum += sunQ.x;
 					count += 1.0;
 				}
-#else
-				if (HR_AcceptAt(distQ - dist, dist, 0.0, kHRNear)) {  // (stage C) the one test
-					sum += SunVisibility[q].x;
-					count += 1.0;
-				}
-#endif
 			}
 		}
 	}
-#if RO_SURFACE_HIT
 	return count > 0.0 ? sum / count : SunGateAt(SunVisibility[p]);
-#else
-	return count > 0.0 ? sum / count : SunVisibility[p].x;
-#endif
 }
 
 // (53aj) TraceHairCS.hlsl includes this file for its helpers (PL_HAIR_PASS) and has a main of its own.
 #if !defined(PL_HAIR_PASS)
-// (D9-56) The new rules' own variants (RT_NEW_RULES, picked by the Backend when the rules word has kRulesRayStart), as TraceShadowsCS: the old
-// variants see none of the new rules' bits (RayTracing::TraceRulesWord sets kRulesCharTable / kRulesCarried / kRulesMarks only with
-// kRulesRayStart) and no family bits (RayTracing::FamilyBits is non-zero only under the new rules: FamilyWhyNot), so R1 / R2 and the R6 table
-// code fold away; the new variants see kRulesRayStart always. The debug tools (PL_DEBUG), the capture record (PL_NEARSKIP), Count Unanswered
-// Lights (RT_COUNT_UNANSWERED) and the replay-only policies keep both at run time (diagnostic shaders, one kernel for either rule set).
-#if defined(RT_NEW_RULES)
-#	define PL_RULES_ARM 1
-#elif defined(PL_DEBUG) || defined(PL_NEARSKIP) || defined(RT_COUNT_UNANSWERED) || defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET) || \
-	defined(RT_POLICY_COVER) || defined(RT_POLICY_RECORD3)
-#	define PL_RULES_ARM 2
-#else
-#	define PL_RULES_ARM 0
-#endif
+// The production variants (RT_NEW_RULES) see kRulesRayStart always; the diagnostic variants (PL_DEBUG, PL_NEARSKIP, RT_COUNT_UNANSWERED) take the
+// word as it was sent.
 uint PointRulesWord()
 {
 	const uint w = uint(C.Params.y) >> 10u;
-#if PL_RULES_ARM == 1
+#if defined(RT_NEW_RULES)
 	return w | kRulesRayStart;
-#elif PL_RULES_ARM == 2
-	return w;
 #else
-	return w & ~(kRulesRayStart | kRulesCharTable | kRulesCarried | kRulesMarks);
+	return w;
 #endif
 }
 uint PointFamilyBits()
 {
-#if PL_RULES_ARM == 0
-	return 0u;
-#else
 	return Sources[kFamHeaderRecord].Info.x;
-#endif
 }
 
 groupshared float3 gsMin[64];
@@ -2142,14 +2036,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #else
 	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth);  // (fix54m) 0 in the old variants
 #endif
-#if RO_SURFACE_HIT
 	g_skinRelief = SKIN_RELIEF_OF(PointFamilyBits(), kFamSkinReliefShift);  // (contract T) Skin: Shallow Relief Tolerance
-#endif
 #if defined(VIS_SKIN_MAP)
 	g_roFix |= (PointFamilyBits() & kFamSkinFade) != 0u ? kRoFixSkinFade : 0u;  // (V1 F2) family bit 18 by name (bit 17 above the shift is kFamOneStart)
-#endif
-#if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies
-	g_visBb = (g_visAy >> 7u) & 7u;  // (S0.4 round 6) + bit 9 kVisBbSheet  // bit 7 kVisBbTwin, bit 8 kVisBbSceneRef (set only by tools\screplay)
 #endif
 	[branch] if ((paramWord & kParamHairDensity) != 0u)
 	{
@@ -2314,11 +2203,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		DbgProbe.Store((kProbeLightBase + kProbeRecvLight * kProbeLightWords + 32u) * 4u, 0u);
 	}
 	if (dbgPixelOut && (!valid || all(mask == 0u)))
-#if defined(RT_POLICY_RECORD3)
-		DbgPixel[p] = uint4(0x80000000u, 0u, 0u, 0u);  // no traced light here
-#else
 		DbgPixel[p] = uint2(0x80000000u, 0u);  // no traced light here
-#endif
 #endif
 	if (!valid || all(mask == 0u)) {
 		RL_UNANSWERED_ADD(0u, valid ? 1u : 0u);  // (S3.1a) N1
@@ -2339,13 +2224,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	}
 #if defined(RT_NEW_RULES) || defined(PL_DEBUG)
 	// (54n D1) Soft Terminator on Characters: the pixel's shading normal (applied only to character receivers with a horizon, SlotRayNew).
-#	if RO_SURFACE_HIT
 	// (U3-1 / U3-3) Only for the switch-off arm of New Rules: Character Table (contract E2: SlotRayNew's trace-side term and the Skin Facing rule); the
 	// segment's arm (Ray Start and Character Table both on) reads no shading normal.
 	[branch] if ((g_roFix & (kRoFixSoftTerm | kRoFixSkinMap)) != 0u && (g_visAy & (kRulesRayStart | kRulesCharTable)) != (kRulesRayStart | kRulesCharTable))
-#	else
-	[branch] if ((g_roFix & (kRoFixSoftTerm | kRoFixSkinMap)) != 0u)  // (54p item 5) the Skin Facing rule reads it too
-#	endif
 	{
 		g_shadeN = VisShadeNormalDecode(asuint(ShadeNormal[p]));
 	}
@@ -2356,21 +2237,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const int2 pl = int2(max(p.x - 1, 0), p.y), pr = int2(min(p.x + 1, maxP.x), p.y);
 	const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
 	const float dl = abs(DepthMask[pl]), dr = abs(DepthMask[pr]), du = abs(DepthMask[pu]), dd = abs(DepthMask[pd]);
-#if RO_NEW_PATH
 	const float dist = length(P);
 	const float3 V = dist > 0.0 ? -P / dist : float3(0, 0, 1);
 	const float3 N = RtDepthNormal(P, depth, dl, dr, du, dd, PositionAt(pl, dl), PositionAt(pr, dr), PositionAt(pu, du), PositionAt(pd, dd), V, kRtNormalFlip);  // (A2) Common/SurfaceNormal.hlsli
-#else  // the old-rule production variants: the former lines (spec-r1-r2 A13), deleted with the old arm
-	const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - PositionAt(pl, dl) : PositionAt(pr, dr) - P;
-	const float3 dy = abs(du - depth) < abs(dd - depth) ? P - PositionAt(pu, du) : PositionAt(pd, dd) - P;
-	const float dist = length(P);
-	const float3 V = dist > 0.0 ? -P / dist : float3(0, 0, 1);
-	float3 N = cross(dy, dx);
-	const float nLen = length(N);
-	N = nLen > 1e-12 ? N / nLen : V;
-	if (dot(N, V) < 0.0)
-		N = -N;
-#endif
 	// (47x, kFlagCurvedRanking) The ranking's normal: the 1-pixel normal averaged with one fitted over the 2-pixel neighbours (per axis
 	// the side with the smaller depth step, as above), unless the wider one straddles an edge (more than 60 degrees apart); the ray
 	// origin, the surface probe and the sun gate keep the 1-pixel normal.
@@ -2382,24 +2251,10 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		const int2 pl2 = int2(max(p.x - 2, 0), p.y), pr2 = int2(min(p.x + 2, maxP.x), p.y);
 		const int2 pu2 = int2(p.x, max(p.y - 2, 0)), pd2 = int2(p.x, min(p.y + 2, maxP.y));
 		const float dl2 = abs(DepthMask[pl2]), dr2 = abs(DepthMask[pr2]), du2 = abs(DepthMask[pu2]), dd2 = abs(DepthMask[pd2]);
-#if RO_NEW_PATH  // (A2) Common/SurfaceNormal.hlsli: no normal = none to average in
 		const float3 N2 = RtDepthNormal(P, depth, dl2, dr2, du2, dd2, PositionAt(pl2, dl2), PositionAt(pr2, dr2), PositionAt(pu2, du2), PositionAt(pd2, dd2), V,
 			kRtNormalFlip | kRtNormalZero);
 		if (any(N2 != 0.0) && HR_Accept(0.0, 1.0, N2, N, kHRNormal60))  // (stage C) the one test (54p merge: also in A2's new-path copy)
 			NRank = normalize(N + N2);
-#else  // the old-rule production variants: the former lines (spec-r1-r2 A13), deleted with the old arm
-		const float3 dx2 = abs(dl2 - depth) < abs(dr2 - depth) ? P - PositionAt(pl2, dl2) : PositionAt(pr2, dr2) - P;
-		const float3 dy2 = abs(du2 - depth) < abs(dd2 - depth) ? P - PositionAt(pu2, du2) : PositionAt(pd2, dd2) - P;
-		float3 N2 = cross(dy2, dx2);
-		const float n2Len = length(N2);
-		if (n2Len > 1e-12) {
-			N2 /= n2Len;
-			if (dot(N2, V) < 0.0)
-				N2 = -N2;
-			if (HR_Accept(0.0, 1.0, N2, N, kHRNormal60))  // (stage C) the one test
-				NRank = normalize(N + N2);
-		}
-#endif
 	}
 	// (46y) Is this surface a traced caster (an occluder for other pixels' Screen Space Point Light Shadows)?
 	bool rtSurface = false;
@@ -2417,23 +2272,17 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const bool softCut = (flags & kFlagSoftCut) != 0u;         // (49m)
 	// (53r) No Patches on Bodies: a body pixel (character skin, marked by PrepareCS in DepthMask's lowest mantissa bit; only with a body
 	// switch on is the bit a mark) and its switches.
-#if RO_SURFACE_HIT
 	// (F2-D) The new rules' arm (Ray Start and Character Table): a body pixel is the entry's alone (below: its opaque receiver), never last frame's mark.
 	bool bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && (g_visAy & (kRulesRayStart | kRulesCharTable)) != (kRulesRayStart | kRulesCharTable) &&
 	                 (asuint(DepthMask[p]) & 1u) != 0u;
-#else
-	bool bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && (asuint(DepthMask[p]) & 1u) != 0u;
-#endif
 	const bool newRules = (g_visAy & kRulesRayStart) != 0u;    // (R1)
 	const bool charTable = (g_visAy & kRulesCharTable) != 0u;  // (R2)
 	const bool firstPerson = (flags & kFlagFirstPerson) != 0u;
 	g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 	g_roTracedErr = RayOriginTracedError(dist);
-#if RO_SURFACE_HIT
 	g_surfHit = SurfaceHitNone();
 	g_surfPixel = SURFACE_PIXEL_AT(p, depth);  // (U1-2) the pixel as the receiving surface's entry sees it, the same in every pass
 	g_sunCodes = (flags & kFlagSunCodes) != 0u;  // (U1-3) the sun output carries its no-answer codes this frame
-#endif
 	const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kRoFirstPersonNear));
 	RL_UNANSWERED_ADD(7u, ((flags & kFlagCharacters) && !characters) ? 1u : 0u);  // (S3.1a) N12
 	// (53v item 6) No Shadow Ghost Next to Bodies: with characters in the BVH a marked pixel takes the body rules only where the receiver probe
@@ -2452,25 +2301,16 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		}
 #if defined(VIS_SKIN_MAP)
 		// (54p item 5) Skin Facing From the Normal Map: does the rule run at this pixel (skin mark bit 0, the receiver, its shading normal)?
-#	if RO_SURFACE_HIT
 		// (U3-1) Only in the switch-off arm of New Rules: Character Table (contract E2); the segment's arm reads no normal map.
 		[branch] if ((g_roFix & kRoFixSkinMap) != 0u && !charTable)
-#	else
-		[branch] if ((g_roFix & kRoFixSkinMap) != 0u)
-#	endif
 		{
 			SkinMapBegin(recv, (g_visAy & kRulesMarks) != 0u && (asuint(DepthMask[p]) & 1u) != 0u, g_shadeN);
 		}
 #endif
-#if RO_SURFACE_HIT
 		// (54r F2) No view model rule (as the sun: TraceShadowsCS): a pixel without an answer traces no lamp (NO ANSWER, below); g_viewModel stays
 		// false. The first-person view's marks are left out where they are made (PrepareCS).
-#else
-		g_viewModel = firstPerson && charTable && recv.smooth == kRecvMissed && PointInSphere(P, C.Spheres[0], 0.0) && dist < kRoFirstPersonNear;  // it sits in the camera: inside the player's bounds
-#endif
 		bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && BodyRecvOpaque(recv);  // the ranking's body rules
 	}
-#if RO_SURFACE_HIT
 	// (U1-3) NO ANSWER: the receiving surface's entry could not tell this pixel's surface. No lamp is traced from it (no TMin stands in for the
 	// missing surface). It is written with the existing codes for "no ray-traced answer here" -- no slot, no remainder sample (Lighting goes on
 	// with the lamps' own shadows) -- marked as a pixel WITHOUT an answer in fields those codes leave unread: PLVis 0 (an empty pixel has 1) and,
@@ -2490,11 +2330,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	{
 #	if defined(PL_DEBUG)
 		if (dbgPixelOut)
-#		if defined(RT_POLICY_RECORD3)
-			DbgPixel[p] = uint4(0x80000000u, 0u, 0u, 0u);  // no traced light here
-#		else
 			DbgPixel[p] = uint2(0x80000000u, 0u);  // no traced light here
-#		endif
 #	endif
 		PLVis[p] = 0.0;
 		PLIdx[p] = 0.0;
@@ -2516,7 +2352,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		}
 		return;
 	}
-#endif
 	[branch] if (!newRules && bodyPixel && characters && (bodyRules & kBody2OnBody) != 0u)
 	{
 #if defined(PL_DEBUG)
@@ -2689,16 +2524,10 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// (53t item 4) Hair and Clothing: Same as Skin: a pixel the mark misses, inside a traced character's bounds (the receiver probe decides, in
 	// SlotRay, on first need).
 	// (53w) Without characters in the BVH: the actor mark (kBody2ClothMark, DepthMask bit 1).
-#if RO_SURFACE_HIT
 	// (F2-D) In the new rules' arm no mark names a character: without characters in the BVH there is none to find (a world pixel).
 	const bool clothCand = softCut && (bodyRules & kBody2Cloth) != 0u && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && !bodyPixel &&
 	                       (characters ? (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin)) :
 	                                     (!(newRules && charTable) && (bodyRules & kBody2ClothMark) != 0u && (asuint(DepthMask[p]) & 2u) != 0u));
-#else
-	const bool clothCand = softCut && (bodyRules & kBody2Cloth) != 0u && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && !bodyPixel &&
-	                       (characters ? (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin)) :
-	                                     ((bodyRules & kBody2ClothMark) != 0u && (asuint(DepthMask[p]) & 2u) != 0u));
-#endif
 	// (53r) The receiving character for the body rules' rays (53v: once per pixel, at this one probe site; with item 6 the skin pixels already
 	// have it from before the ranking). Hair / clothing candidates accept an alpha-tested key (item 4); item 6 keeps every probe at the pixel.
 	[branch] if (recv.code == kBodyKeyUnknown && characters && (bodyPixel || clothCand))
@@ -2742,11 +2571,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	float sunGate = 0.0;
 	[branch] if (C.Sun.w > 0.0)
 	{
-#if RO_SURFACE_HIT
 		const float sunVisibility = memoryless ? FilteredSunVisibility(p, dist, maxP) : SunGateAt(SunVisibility[p]);  // (U1-3)
-#else
-		const float sunVisibility = memoryless ? FilteredSunVisibility(p, dist, maxP) : SunVisibility[p].x;
-#endif
 		const float sunTerm = C.Sun.w * saturate(dot(N, C.Sun.xyz)) * sunVisibility;
 		sunGate = sunTerm * C.Extra.z;
 		threshold = max(threshold, sunGate);
@@ -2865,9 +2690,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	}
 	float dbgBestC = -1.0;
 	uint2 dbgRec = uint2(0x80000000u, 0u);
-#if defined(RT_POLICY_RECORD3)
-	uint dbgRec3 = 0u, dbgRec4 = 0u;
-#endif
 #endif
 	[unroll] for (uint k = 0u; k < 6u; ++k)
 	{
@@ -2973,7 +2795,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #if defined(PL_NEARSKIP)
 		g_nearSkip = false;
 #endif
-		RL_COVER_ROW(2u);  // (S1.3 C0) coverage row kPointSlot
 		const bool blocked = LightVisibilityB(kLvPointSlot)(src, g, RayOriginAlong(P, N, g.offset), u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
 			darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
 #if defined(PL_NEARSKIP)
@@ -2988,24 +2809,18 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			const uint2 dr = DbgPixelRecord(skip ? 3u : (blocked ? 2u : 1u), k, blocked ? shadowAmount : 0.0);
 			if (dbgLightSel != kDbgLightStrongest || bestC[k] > dbgBestC) {
 				dbgRec = dr;
-#if defined(RT_POLICY_RECORD3)
-				dbgRec3 = g_dbgRuleMask;
-				dbgRec4 = g_dbgRelClassMask;
-#endif
 				dbgBestC = bestC[k];
 			}
 		}
 		g_dbgPix = false;
 		g_dbgLight = 0xFFFFFFFFu;
 #endif
-#if RO_RAY_SEGMENT
 		[branch] if (g_roSegVoid)  // (U2-3) no valid segment: this light has no ray-traced sample here (an empty slot: its own shadow)
 		{
 			g_roSegVoid = false;
 			idxA[k] = 0u;
 			continue;
 		}
-#endif
 		if (skip)
 			continue;  // the surface is inside the clearance: lit
 		if (blocked) {
@@ -3172,7 +2987,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #if defined(PL_DEBUG)
 				g_dbgLight = 0xFFFFFFFFu;
 #endif
-				RL_COVER_ROW(3u);  // (S1.3 C0) coverage row kPointRemainder
 				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, RayOriginAlong(P, N, g.offset), u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
 					darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
 				const bool shadowed = blocked && !skip;
@@ -3208,13 +3022,11 @@ uint OpeningProbe(PLSource pr, uint a_i)
 					rem.z = saturate((log2(max(sumG, 1e-30)) + kRemWeightLog2Bias) * (1.0 / kRemWeightLog2Range));
 				}
 				rem.w = shadowed ? min(sqrt(saturate(((flags & kFlagBeamOpening) && g.softBeam ? tHit * g.encScale : tHit) / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) : 1.0;
-#if RO_RAY_SEGMENT
 				[branch] if (g_roSegVoid)  // (U2-3) no valid segment: no remainder sample
 				{
 					g_roSegVoid = false;
 					rem = float4(1.0, 0.0, 0.0, 1.0);
 				}
-#endif
 			}
 		}
 		PLRem[p] = rem;
@@ -3315,7 +3127,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				DbgLightStore(49u, 6u);
 				DbgLightStore(36u, asuint(sumR));
 #endif
-				RL_COVER_ROW(3u);  // (S1.3 C0) coverage row kPointRemainder
 				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, RayOriginAlong(P, N, g.offset), u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
 					darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
 #if defined(PL_DEBUG)
@@ -3338,13 +3149,11 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				}
 				rem.z = float((setHash ^ (setHash >> 8u) ^ (setHash >> 16u) ^ (setHash >> 24u)) & 0xFFu) / 255.0;
 				rem.w = shadowed ? min(sqrt(saturate(((flags & kFlagBeamOpening) && g.softBeam ? tHit * g.encScale : tHit) / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) : 1.0;
-#if RO_RAY_SEGMENT
 				[branch] if (g_roSegVoid)  // (U2-3) no valid segment: no remainder sample
 				{
 					g_roSegVoid = false;
 					rem = float4(1.0, 0.0, 0.0, 1.0);
 				}
-#endif
 			}
 		}
 		PLRem[p] = rem;
@@ -3494,11 +3303,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	}
 #if defined(PL_DEBUG)
 	if (dbgPixelOut)
-#if defined(RT_POLICY_RECORD3)
-		DbgPixel[p] = uint4(dbgRec, dbgRec3, dbgRec4);
-#else
 		DbgPixel[p] = dbgRec;
-#endif
 	DbgHeaderStore(61u, rays);
 	DbgHeaderStore(3u, (g_dbgProbePx ? DbgProbe.Load(3u * 4u) : 0u) | (remainder ? 512u : 0u) | (wide ? 1024u : 0u) | (softCut ? 2048u : 0u));
 #endif
@@ -3514,14 +3319,10 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	[branch] if (flags & kFlagWater)
 	{
 		const float waterDist = WaterDist[p];
-		RL_COVER_ROW(4u);  // (S1.3 C0) coverage row kPointWater
 		if (waterDist > 1.0 && waterDist < dist - max(2.0, 0.01 * dist) && any((idx & 0x7Fu) != 0u) && idx.x != 0xFFu)  // (53v) not a debug-view pixel
 #if defined(RL_UNANSWERED_ON)
 		{
 #endif
-#if PL_RULES_ARM == 0  // the old variants: their DXIL stays byte-identical (spec-r1-r2 A13)
-			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, (bodyRules & kBody2WaterTMin0) != 0u ? 0.0 : RayOriginOldCharTMin(C.Bias.z), waterRays);
-#elif RO_RAY_SEGMENT  // (U2) the segment's arm (Ray Start, Character Table and One Start in Every Pass: the switches that governed the water rays'
 			// start and character TMin) takes TraceFromWaterSeg; any of them off: as before (contract E2: One Start off keeps the 6-unit TMin unless kBody2WaterTMin0)
 		{
 			[branch] if (g_roSegArm && (PointFamilyBits() & kFamOneStart) != 0u)
@@ -3529,9 +3330,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			else
 				PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, ((bodyRules & kBody2WaterTMin0) != 0u || (PointFamilyBits() & kFamOneStart) != 0u) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z), waterRays);
 		}
-#else  // (A2) One Start in Every Pass: a water point is a world receiver (RayOriginCharTMin)
-			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, ((bodyRules & kBody2WaterTMin0) != 0u || (PointFamilyBits() & kFamOneStart) != 0u) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z), waterRays);
-#endif
 #if defined(RL_UNANSWERED_ON)
 			// (S3.1a) N8: the lights reaching the pixel that the water trace does not trace (slots 4 - 5, no slot).
 			const uint lvWaterSlots = (idxA[0] != 0u ? 1u : 0u) + (idxA[1] != 0u ? 1u : 0u) + (idxA[2] != 0u ? 1u : 0u) + (idxA[3] != 0u ? 1u : 0u);
@@ -3553,7 +3351,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		uint previous;
 		RayCounter.InterlockedAdd(0, waveRays, previous);
 	}
-#if RO_SURFACE_HIT && !defined(PL_NEARSKIP)
+#if !defined(PL_NEARSKIP)
 	RO_SEG_COUNTERS_FLUSH(RayCounter, kPointSegWord);  // (U2-3)
 #endif
 }
