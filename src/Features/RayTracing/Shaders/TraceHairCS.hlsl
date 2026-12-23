@@ -67,9 +67,7 @@ static const uint kTransEntry = 0x80000000u;  // HairLayer.x of a skin (transmis
 // VisDensityBlocks; the density x 255 in bits 8 - 15 of Params.x). Own clothing's Shadow Strength does not apply in this pass: cut-outs
 // other than hair are tested at their ray-tracing alpha test.
 static const uint kHairDensityShift = 8u;
-static uint g_hairBudgetRays = 0u;  // (53az) this pixel's character rays that went past the cut-out budget (RayCounter word 12)
-static const uint kHairRayWord = 8u;      // RayCounter words: [8] rays of this pass (not in [0]: the point trace's count stays its own), [9] hair pixels answered
-static const uint kHairPixelWord = 9u;
+static uint g_hairBudgetRays = 0u;  // (53az) this pixel's character rays that went past the cut-out budget (kAzHairBudgetWord)
 static const uint kHairSkinReliefShift = 19u;  // (contract T) bits 19 - 26: Skin: Shallow Relief Tolerance, thousandths of a unit (SurfaceHit.hlsli g_skinRelief)
 static uint g_recvMask = 0x06u;           // (R2) the receiver probes' mask
 static const uint kHairProbeBudget = 32u; // rejected (undrawn) cut-out candidates of the camera probe; past it: no answer
@@ -479,7 +477,7 @@ groupshared float gsHairDist[64];
 		RL_UNANSWERED_ADD(6u, lvNone);
 #endif
 	}
-	// (53az) RayCounter words [12] hair-pass rays past the cut-out budget, [14] unreadable cut-out records met.
+	// (53az) Hair-pass rays past the cut-out budget, unreadable cut-out records met.
 	{
 		const uint budgetSum = WaveActiveSum(g_hairBudgetRays);
 		const uint unreadSum = WaveActiveSum(g_visCntUnreadable);

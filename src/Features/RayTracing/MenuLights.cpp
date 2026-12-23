@@ -329,7 +329,7 @@ void RayTracing::DrawPointLightPage()
 					ImGui::Text("Shows whether the hair pass of 'Hair: Own Shadow Rays' (and Advanced Skin's 'Transmission Not Cut by Shadows', which");
 					ImGui::Text("  uses the same layer) actually runs, and if not, why. 'waiting' only means there was nothing to trace this frame.");
 				}
-				// (53az) RayCounter words 12 - 14 (per frame).
+				// (53az) RayCounter kAzHairBudgetWord, kAzBudgetWord, kAzUnreadWord (per frame).
 				{
 					const auto& zs = backend.GetStats();
 					auto num = [](std::int64_t a_v) { return a_v >= 0 ? std::format("{}", a_v) : std::string("?"); };

@@ -26,6 +26,7 @@
 
 #include "Utils/FrameTrace.h"  // (46p) VramOwner, RtPrepWork
 #include "MaterialAttributes.h"  // (48f) kNoMaterial, attribute layout
+#include "Shaders/RayCounterWords.hlsli"  // the RayCounter words, one text for the trace shaders and here
 #include "RayProbe.h"           // (53z) the debug tools' probe capture
 #include "CharacterVertexNormals.h"  // (54o E2c) SkinShape::faceTopology
 #include "BackendRecord.h"      // (54c) the fidelity pair's recorder seam
@@ -565,7 +566,7 @@ namespace RayTracingRT
 		// PointRemainderReady() (the caller sets the shader's flag).
 		bool remainder = false;
 		// (53s) Merge Far Lights: Not Through Walls: kPointPairs wall-test records (RayTracingPointLights::Selector::PairRecords; zero = none),
-		// appended to the sources at record kPointPairRecord; the trace's first 8 x 8 group answers them into counter words kPointPairWordBase..
+		// appended to the sources at record kPointPairRecord; the trace's first 8 x 8 group answers them into the counter words kPairWordBase...
 		const void* pairs = nullptr;
 		// (53am) Window Beams: Softness From the Opening: kPointOpeningProbes probe records, then kPointOpenings opening records (one per
 		// source slot; RayTracingBeamOpening::Record), appended at record kPointOpeningProbeRecord (null = zeros: no probe, no opening).
@@ -596,7 +597,6 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kPointReprojectRecord = 64;  // (47z) TracePointLightsCS kReprojectRecord (after the 64 sources)
 	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the reprojection record)
 	inline constexpr std::uint32_t kPointPairs = 64;            // (53s) TracePointLightsCS kPairRecords (= RayTracingPointLights::kPairRays)
-	inline constexpr std::uint32_t kPointPairWordBase = 192;    // (53s) TracePointLightsCS kPairWordBase (free words 192 - 255 of the counter)
 	// (R6, spec-r6-r8 2.3 "lights past the table also read R") Under the header's kFamLightSelection the wall-test area (deleted from the new
 	// arm) holds the GROUP-ONLY sources: the valid lights past the table, strongest first, full GpuSource records (keep byte = presence, strength
 	// byte 0), passed in PointLightInput::pairs. They never take a slot (no PLIdx id, no tag source, no denoiser history); they join the ratio
@@ -608,8 +608,6 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kPointOpeningProbes = 2;         // (53am) TracePointLightsCS kOpeningProbeSlots (= BeamOpening kProbeSlots)
 	inline constexpr std::uint32_t kPointOpeningRecord = 131;       // (53am) TracePointLightsCS kOpeningRecordBase (+ the source slot)
 	inline constexpr std::uint32_t kPointOpenings = 64;             // (53am) one per source slot
-	inline constexpr std::uint32_t kPointOpeningWordBase = 10;      // (53am) TracePointLightsCS kOpeningWordBase (free counter words 10 - 63; 8 / 9 = (53aj) hair)
-	inline constexpr std::uint32_t kPointOpeningWords = 46;         // (53am) kPointOpeningProbes x BeamOpening kWordsPerProbe
 	static_assert(kPointPairRecord + kPointPairs == kPointOpeningProbeRecord && kPointOpeningProbeRecord + kPointOpeningProbes == kPointOpeningRecord);
 	// (R6 / R7, spec-r6-r8 0.2) After the opening records: the family header, kPointSpheres actor spheres (2 per record), kPointCapsuleRecords
 	// stand-in capsule records (2 capsules each). TracePointLightsCS / TraceHairCS / TraceFogCS: RayLibFamilies.hlsli (same numbers).
@@ -967,37 +965,37 @@ namespace RayTracingRT
 		// rays traced per frame (counter read back with the timestamps; -1 = not known), last frame traced or not.
 		float lastPointGpuMs = -1.0f;
 		std::int64_t pointRaysPerFrame = -1;
-		std::int64_t pointWaterRaysPerFrame = -1;  // (47j) of those, traced from the water surface (RayCounter word 2)
+		std::int64_t pointWaterRaysPerFrame = -1;  // (47j) of those, traced from the water surface
 		bool pointTracedLastFrame = false;
 		// (46g) Point lights: pixels whose top-K source set changed per frame (-1 = not known); window beams per slot: sampled cone
 		// pixels traced / blocked per frame (1 of 16 pixels), beamSamples counts the read-backs.
 		std::int64_t pointChurnPerFrame = -1;
-		// (48c) Extra Lights Where Crowded (RayCounter words 3 - 5, counted only on frames that ran it; -1 = not known): pixels with a traced
+		// (48c) Extra Lights Where Crowded (counted only on frames that ran it; -1 = not known): pixels with a traced
 		// light, of which with an extra rank traced, and pixels where an extra rank 4 - 5 passed its cut (needs the slot 4 - 5 textures).
 		std::int64_t pointTracedPixelsPerFrame = -1, pointExtraPixelsPerFrame = -1, pointExtraWideWantPerFrame = -1;
-		std::int64_t pointWindowPixelsPerFrame = -1, pointWindowDisplacePerFrame = -1;  // (53p) words 6 / 7: pixels with a window fill traced, of which it pushed a non-window light out of the top K
-		std::int64_t hairRaysPerFrame = -1, hairPixelsPerFrame = -1;  // (53aj) words 8 / 9: Hair: Own Shadow Rays rays, hair pixels answered (per point-trace read-back)
-		// (S3.1a C5) Count Unanswered Lights, per frame (-1 = the count variants did not run): RayCounter words 56 - 63 of the point trace
-		// (sites of RayLibCover.hlsli / TracePointLightsCS) and words 1 - 2 of the reflection counter.
+		std::int64_t pointWindowPixelsPerFrame = -1, pointWindowDisplacePerFrame = -1;  // (53p) pixels with a window fill traced, of which it pushed a non-window light out of the top K
+		std::int64_t hairRaysPerFrame = -1, hairPixelsPerFrame = -1;  // (53aj) Hair: Own Shadow Rays: rays, hair receivers (per point-trace read-back)
+		// (S3.1a C5) Count Unanswered Lights, per frame (-1 = the count variants did not run): RayCounter kUnansweredWord.. of the point trace
+		// (sites of RayLibCover.hlsli / TracePointLightsCS) and kReflectUnansweredWord.. of the reflections'.
 		std::array<std::int64_t, 8> unansweredPoint{ -1, -1, -1, -1, -1, -1, -1, -1 };
 		std::array<std::int64_t, 2> unansweredReflect{ -1, -1 };
 		// (U1-3) Pixels without an answer per frame (the receiving surface's entry could not tell their surface: no ray), counted in the traces
 		// (-1 = not known): the sun (its own counter: of them filled from a valid neighbour in the trace's group / fallen back to the engine's
-		// mask), the point lights (point word 384), the hair pass's skin receivers (words 385 - 387: of them filled / fallen back: no entry),
-		// RTAO (its word 1), the reflections (their word 9). The D3D11 consumers count their own fills (RayTracing::NaCounterValues).
+		// mask), the point lights, the hair pass's skin receivers (of them filled / fallen back: no entry),
+		// RTAO, the reflections. The D3D11 consumers count their own fills (RayTracing::NaCounterValues).
 		std::int64_t sunNoAnswerPerFrame = -1, sunFilledPerFrame = -1, sunFallbackPerFrame = -1;
 		std::int64_t pointNoAnswerPerFrame = -1;
-		std::int64_t hairNoAnswerPerFrame = -1, hairFilledPerFrame = -1, hairFallbackPerFrame = -1, hairLampFallbackPerFrame = -1;  // (word 388: filled, lamp fields fallen back)
+		std::int64_t hairNoAnswerPerFrame = -1, hairFilledPerFrame = -1, hairFallbackPerFrame = -1, hairLampFallbackPerFrame = -1;  // (LampFallback: filled, lamp fields fallen back)
 		std::int64_t aoNoAnswerPerFrame = -1, reflectNoAnswerPerFrame = -1;
 		// (U2-3) The ray segment's counters per frame (RayOriginTable.hlsli RO_SEG_COUNTERS_FLUSH; -1 = not known), per pass: [pass][0] candidates on the
 		// receiving triangle itself from a start on the side the ray goes to (expected 0), [1] from an opaque character's outer side with the ray staying
 		// there, Ng . dir > 0 (expected 0), [2] from its outer side with the ray crossing its own plane, Ng . dir <= 0 (diagnostic), [3] blocking hits at or behind the light's point, [4] segments with an empty interval.
-		// Passes: kSegSun (sun counter words 3 - 7), kSegPoint (point words 389 - 393), kSegHair (394 - 398), kSegAO (RTAO words 2 - 6),
-		// kSegReflect (reflection words 10 - 14), kSegFog (fog words 8 - 12, per read-back: the fog kernels count no frames of their own).
+		// Passes: kSegSun (sun counter words 3 - 7), kSegPoint (RayCounter kPointSegWord), kSegHair (kHairSegWord), kSegAO (kAoSegWord),
+		// kSegReflect (kReflectSegWord), kSegFog (fog words 8 - 12, per read-back: the fog kernels count no frames of their own).
 		static constexpr std::size_t kSegSun = 0, kSegPoint = 1, kSegHair = 2, kSegAO = 3, kSegReflect = 4, kSegFog = 5, kSegPasses = 6, kSegCounters = 5;
 		std::array<std::array<std::int64_t, kSegCounters>, kSegPasses> segPerFrame{ { { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 } } };
-		std::int64_t azHairBudgetRaysPerFrame = -1, azPointBudgetPerFrame = -1, azUnreadablePerFrame = -1;  // (53az) words 12 / 13 / 14
-		// (50f) Word 3 (pixels with a traced light) is counted on every point trace now. The newest read-back: the point trace it belongs to
+		std::int64_t azHairBudgetRaysPerFrame = -1, azPointBudgetPerFrame = -1, azUnreadablePerFrame = -1;  // (53az) kAzHairBudgetWord / kAzBudgetWord / kAzUnreadWord
+		// (50f) The pixels with a traced light are counted on every point trace now. The newest read-back: the point trace it belongs to
 		// (PointLightInput serial, 0 = none yet) and how many traces it covered (1 = that trace's own count, contexts are collected in
 		// submission order); the latest point trace submitted; the newest trace whose read-back had an extra rank 4 - 5 wanting slots 4 - 5.
 		std::uint64_t pointCounterReadTrace = 0;
@@ -1011,10 +1009,10 @@ namespace RayTracingRT
 		std::uint32_t coverageCount = 0;
 		std::uint64_t coverageSamples = 0;
 		// (53s) Not Through Walls: the last read-back's wall-test words (token << 2 | 1 open / 2 blocked), pairSamples counts the read-backs.
-		std::array<std::uint32_t, kPointPairs> pairWords{};
+		std::array<std::uint32_t, RayCounterWords::kPairWordBaseCount> pairWords{};
 		std::uint64_t pairSamples = 0;
 		// (53am) Softness From the Opening: the last read-back's probe words (BeamOpening.h layout), openingSamples counts the read-backs.
-		std::array<std::uint32_t, kPointOpeningWords> openingWords{};
+		std::array<std::uint32_t, RayCounterWords::kOpeningWordBaseCount> openingWords{};
 		std::uint64_t openingSamples = 0;
 		// (46f) RTAO: GPU ms of its dispatch (not inside lastGpuMs' trace), rays per frame (read back late; -1 = not known), last frame traced or not.
 		float lastAOGpuMs = -1.0f;
@@ -3409,25 +3407,21 @@ namespace RayTracingRT
 		static constexpr DXGI_FORMAT kWaterSurfaceFormat = DXGI_FORMAT_R32_UINT;        // (R8) asuint of the water's camera distance (InterlockedMin), 0xFFFFFFFF = none
 		static constexpr DXGI_FORMAT kWaterOwnFormat = DXGI_FORMAT_R16G16B16A16_UINT;  // (R8) the water's own lights: 7 bits source, 9 bits visibility
 		std::uint32_t pointWidth_ = 0, pointHeight_ = 0;
-		ComPtr<ID3D12Resource> pointCounter_;          // default heap, UAV: rays traced (monotonic, wraps)
-		ComPtr<ID3D12Resource> pointCounterReadback_;  // per context one uint32 copy of it
+		ComPtr<ID3D12Resource> pointCounter_;          // default heap, UAV (monotonic words, wrap)
+		ComPtr<ID3D12Resource> pointCounterReadback_;  // per context a copy of it
 		const std::uint32_t* pointCounterMapped_ = nullptr;
 		std::uint32_t pointCounterLast_ = 0;
-		// (46g) Counter words (TracePointLightsCS RayCounter): [0] rays, [1] pixels whose top-K source set changed, from
-		// kPointBeamBase per slot: sampled cone pixels traced / blocked of a window beam. The whole block is read back per context.
-		// (47w) From kPointCoverageBase per slot: an engine shadow-map light's lit pixels / of which not in the pixel's top K.
-		static constexpr std::uint32_t kPointCounterWords = 399, kPointBeamBase = 64, kPointBeamSlots = 64, kPointCoverageBase = 256;
-		static constexpr std::uint32_t kReflectReadWords = 15;  // (S3.1a C5) the reflection counter words read back per submission: 0 and 1 - 8; (U1-3) 9 no answer; (U2-3) 10 - 14 the segment's counters
-		static constexpr std::uint32_t kPointNoAnswerWord = 384, kHairNoAnswerWord = 385, kHairFilledWord = 386, kHairFallbackWord = 387;  // (U1-3) TracePointLightsCS / TraceHairCS
-		static constexpr std::uint32_t kHairLampFallbackWord = 388;  // (U1-3) TraceHairCS: filled skin receivers whose lamp fields stay "none" (fallen back)
-		static constexpr std::uint32_t kPointSegWord = 389, kHairSegWord = 394;  // (U2-3) TracePointLightsCS / TraceHairCS: the ray segment's five counters each
-		static constexpr std::uint32_t kAOReadWords = 7;  // (U1-3) the RTAO counter words read back per submission: 0 rays, 1 no-answer pixels; (U2-3) 2 - 6 the segment's counters
+		// The words of the three RayCounter buffers: Shaders/RayCounterWords.hlsli. The point trace's is read back whole per context, the other two up to their last row.
+		static constexpr std::uint32_t kPointCounterWords = RayCounterWords::kPointCounterWords, kPointBeamSlots = 64;
+		static constexpr std::uint32_t kReflectReadWords = RayCounterWords::kReflectSegWord + RayCounterWords::kReflectSegWordCount;
+		static constexpr std::uint32_t kAOReadWords = RayCounterWords::kAoSegWord + RayCounterWords::kAoSegWordCount;
 		static constexpr std::uint32_t kSunReadWords = 8;  // (U1-3) the sun counter (TraceShadowsCS u3): 0 no-answer pixels, 1 filled, 2 fallen back; (U2-3) 3 - 7 the segment's counters
-		static_assert(kHairLampFallbackWord < kPointCounterWords);
-		static_assert(kHairSegWord + 5 <= kPointCounterWords);
-		static_assert(kPointBeamBase + kPointBeamSlots * 2 <= kPointCoverageBase && kPointCoverageBase + kPointBeamSlots * 2 <= kPointCounterWords);
-		static_assert(kPointBeamBase + kPointBeamSlots * 2 <= kPointPairWordBase && kPointPairWordBase + kPointPairs <= kPointCoverageBase);  // (53s)
-		static_assert(kPointOpeningWordBase >= 10 && kPointOpeningWordBase + kPointOpeningWords <= kPointBeamBase);  // (53am) words 0 - 7 the counts, 8 / 9 (53aj) TraceHairCS
+		// What the readers index by, against the rows' word counts.
+		static_assert(RayCounterWords::kBeamWordBaseCount == kPointBeamSlots * 2 && RayCounterWords::kCoverageWordBaseCount == kPointBeamSlots * 2);
+		static_assert(RayCounterWords::kPairWordBaseCount == kPointPairs && RayCounterWords::kOpeningProbeSlots == kPointOpeningProbes);
+		static_assert(RayCounterWords::kUnansweredWordCount == std::tuple_size_v<decltype(Stats::unansweredPoint)> && RayCounterWords::kReflectUnansweredWordCount >= std::tuple_size_v<decltype(Stats::unansweredReflect)>);
+		static_assert(RayCounterWords::kPointSegWordCount == Stats::kSegCounters && RayCounterWords::kHairSegWordCount == Stats::kSegCounters &&
+					  RayCounterWords::kAoSegWordCount == Stats::kSegCounters && RayCounterWords::kReflectSegWordCount == Stats::kSegCounters);
 		std::array<std::uint32_t, kPointCounterWords> pointCounterWords_{};
 		std::uint64_t pointCounterLastFrame_ = 0;
 		bool pointCounterValid_ = false;
@@ -3512,10 +3506,10 @@ namespace RayTracingRT
 		[[nodiscard]] RefNormalWriter SurfIdWriterOf(const FrameInput& a_input, bool a_sunDispatch, bool a_pointInTraceList) const;
 		void StageSurfId(RefNormalWriter a_writer);
 		std::uint32_t aoWidth_ = 0, aoHeight_ = 0;
-		ComPtr<ID3D12Resource> aoCounter_;          // default heap, UAV: rays traced (monotonic, wraps)
+		ComPtr<ID3D12Resource> aoCounter_;          // default heap, UAV (monotonic words, wrap)
 		ComPtr<ID3D12Resource> aoCounterReadback_;  // per context kAOReadWords uint32 copies of it
-		std::uint32_t aoNoAnswerLast_ = 0;  // (U1-3) word 1 at the last read
-		std::array<std::uint32_t, 5> aoSegLast_{};  // (U2-3) words 2 - 6 at the last read
+		std::uint32_t aoNoAnswerLast_ = 0;  // (U1-3) kAoNoAnswerWord at the last read
+		std::array<std::uint32_t, 5> aoSegLast_{};  // (U2-3) kAoSegWord.. at the last read
 		const std::uint32_t* aoCounterMapped_ = nullptr;
 		std::uint32_t aoCounterLast_ = 0;
 		std::uint64_t aoCounterLastFrame_ = 0;
@@ -3588,11 +3582,11 @@ namespace RayTracingRT
 		void WriteFogDescriptors();
 		bool RecordFogList(CommandContext& a_context, std::size_t a_index, const FrameInput& a_input, bool a_alphaFrame, D3D12_GPU_DESCRIPTOR_HANDLE a_block);
 		std::uint32_t reflectWidth_ = 0, reflectHeight_ = 0;
-		ComPtr<ID3D12Resource> reflectCounter_;          // default heap, UAV: [0] pixels traced (monotonic, wraps)
+		ComPtr<ID3D12Resource> reflectCounter_;          // default heap, UAV (monotonic words, wrap)
 		ComPtr<ID3D12Resource> reflectCounterReadback_;  // per context one uint32 copy of it
 		const std::uint32_t* reflectCounterMapped_ = nullptr;
 		std::uint32_t reflectCounterLast_ = 0;
-		std::array<std::uint32_t, kReflectReadWords> reflectCounterWords_{};  // (S3.1a C5) the last read-back's words 0 - 8
+		std::array<std::uint32_t, kReflectReadWords> reflectCounterWords_{};  // (S3.1a C5) the last read-back
 		std::uint64_t reflectCounterLastFrame_ = 0;
 		bool reflectCounterValid_ = false;
 		std::uint64_t reflectFrame_ = 0;

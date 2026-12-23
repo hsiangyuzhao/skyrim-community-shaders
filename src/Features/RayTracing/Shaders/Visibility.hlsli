@@ -95,7 +95,7 @@ bool VisIsHair(uint a_id)
 //   VisUnreadableBlocks  a character cut-out whose record cannot be read at the hit (the primitive past its record's triangles, a non-finite texcoord)
 //                        is not a solid plate: hair class blocks kVisUnreadableHair x Hair Shadow Density, other character cut-outs the clothing
 //                        Shadow Strength; world records stay solid.
-// g_visCntUnreadable / g_visRayBudget: per-thread counts for the status line (RayCounter words 12 - 14).
+// g_visCntUnreadable / g_visRayBudget: per-thread counts for the status line (RayCounter kAzHairBudgetWord, kAzBudgetWord, kAzUnreadWord).
 
 /// (53az) A character cut-out whose alpha cannot be read here: blocks? (counted; a world record: solid).
 bool VisUnreadableBlocks(uint a_id, uint a_prim, float3 a_dir)

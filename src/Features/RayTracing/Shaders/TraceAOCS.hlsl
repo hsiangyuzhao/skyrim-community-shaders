@@ -80,7 +80,8 @@ ConstantBuffer<AOConstants> C : register(b0);
 RaytracingAccelerationStructure Scene : register(t0);
 Texture2D<float> DepthMask : register(t1);
 RWTexture2D<float4> AOOut : register(u0);  // (47h) float: RGBA16F, or RGBA8 (kFlagDither8)
-RWByteAddressBuffer RayCounter : register(u1);  // rays traced (monotonic, read back for the F7 trace)
+RWByteAddressBuffer RayCounter : register(u1);  // its words: RayCounterWords.hlsli
+#include "RayCounterWords.hlsli"
 Texture2D<float> AONormals : register(t5);   // (47j) kFlagSmoothNormals: AONormalPrepCS output (packed octahedral world normal, 0 = none)
 // (49a) kFlagBent "RT Specular Occlusion": the mean of the near AO rays' directions weighted by whether each was open (world,
 // camera-relative), rgb = x 0.5 + 0.5, a = 1 where traced (0 elsewhere). RGBA8, shared with D3D11 (RTSpecOccCS, RTSpecOcc.hlsli).
@@ -402,7 +403,7 @@ uint2 SwizzledGroup(uint2 a_group)
 	float4 bentResult = float4(0.5, 0.5, 0.5, 0.0);  // (49a) kFlagBent: not traced
 	float capT = -1.0;   // (50p) kFlagCaptureHit: the recorded blocker distance (-1 = the pixel was not traced)
 	uint capBits = 0u;
-	uint aoNoAnswerPixels = 0u;  // (U1-3) this pixel had no answer (RayCounter word 1)
+	uint aoNoAnswerPixels = 0u;  // (U1-3) this pixel had no answer (kAoNoAnswerWord)
 	[branch] if (depth < 0.999999 && depth > 0.0)
 	{
 		const float3 P = PositionAt(p, depth);
@@ -689,12 +690,12 @@ uint2 SwizzledGroup(uint2 a_group)
 	const uint waveRays = WaveActiveSum(rays);
 	if (WaveIsFirstLane() && waveRays > 0u) {
 		uint previous;
-		RayCounter.InterlockedAdd(0, waveRays, previous);
+		RayCounter.InterlockedAdd(kAoRayWord * 4u, waveRays, previous);
 	}
-	const uint waveNoAnswer = WaveActiveSum(aoNoAnswerPixels);  // (U1-3) RayCounter word 1: pixels without an answer (Backend aoNoAnswerPerFrame)
+	const uint waveNoAnswer = WaveActiveSum(aoNoAnswerPixels);  // (U1-3) pixels without an answer (Backend aoNoAnswerPerFrame)
 	if (WaveIsFirstLane() && waveNoAnswer > 0u) {
 		uint previousNoAnswer;
-		RayCounter.InterlockedAdd(4u, waveNoAnswer, previousNoAnswer);
+		RayCounter.InterlockedAdd(kAoNoAnswerWord * 4u, waveNoAnswer, previousNoAnswer);
 	}
-	RO_SEG_COUNTERS_FLUSH(RayCounter, 2u);  // (U2-3) RayCounter words 2 - 6: the ray segment's counters (Backend kAoSegWord)
+	RO_SEG_COUNTERS_FLUSH(RayCounter, kAoSegWord);  // (U2-3)
 }

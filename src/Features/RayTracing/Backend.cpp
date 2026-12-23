@@ -2918,7 +2918,7 @@ namespace RayTracingRT
 		D3D12_RESOURCE_BARRIER toCopy = Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		a_list->ResourceBarrier(1, &toCopy);
 		a_list->CopyBufferRegion(pointCounterReadback_.Get(), sizeof(std::uint32_t) * kPointCounterWords * a_index, pointCounter_.Get(), 0,
-			sizeof(std::uint32_t) * kPointCounterWords);  // (46g) rays, top-K churn, per-slot beam pixels
+			sizeof(std::uint32_t) * kPointCounterWords);
 		D3D12_RESOURCE_BARRIER toUav = Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		a_list->ResourceBarrier(1, &toUav);
 		TsResolve(a_list, a_index, TsBit(Schedule::TsLayout::Pair::kHair));  // (S3.3 review SF1) the hair pair, at the end of the point work
@@ -3103,7 +3103,7 @@ namespace RayTracingRT
 				return false;
 			}
 		}
-		aoCounter_ = CreateBuffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
+		aoCounter_ = CreateBuffer(sizeof(std::uint32_t) * RayCounterWords::kAoCounterWords, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
 		aoCounterReadback_ = CreateBuffer(sizeof(std::uint32_t) * kAOReadWords * kContexts, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
 		void* mapped = nullptr;
 		if (!aoCounter_ || !aoCounterReadback_ || FAILED(aoCounterReadback_->Map(0, nullptr, &mapped)) || !mapped) {
@@ -3439,7 +3439,7 @@ namespace RayTracingRT
 		// The ray counter's value after this frame, into this context's read-back slot.
 		D3D12_RESOURCE_BARRIER toCopy = Transition(aoCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		list->ResourceBarrier(1, &toCopy);
-		list->CopyBufferRegion(aoCounterReadback_.Get(), sizeof(std::uint32_t) * kAOReadWords * a_index, aoCounter_.Get(), 0, sizeof(std::uint32_t) * kAOReadWords);  // (U1-3) + word 1
+		list->CopyBufferRegion(aoCounterReadback_.Get(), sizeof(std::uint32_t) * kAOReadWords * a_index, aoCounter_.Get(), 0, sizeof(std::uint32_t) * kAOReadWords);
 		D3D12_RESOURCE_BARRIER toUav = Transition(aoCounter_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		list->ResourceBarrier(1, &toUav);
 		if (timestampHeap_ && timestampReadback_)
@@ -3629,7 +3629,7 @@ namespace RayTracingRT
 			logger::warn("[RayTracing] RT reflections: {}", reflectFault_);
 			return false;
 		}
-		reflectCounter_ = CreateBuffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
+		reflectCounter_ = CreateBuffer(sizeof(std::uint32_t) * RayCounterWords::kReflectCounterWords, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
 		reflectCounterReadback_ = CreateBuffer(sizeof(std::uint32_t) * kReflectReadWords * kContexts, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
 		void* mapped = nullptr;
 		if (!reflectCounter_ || !reflectCounterReadback_ || FAILED(reflectCounterReadback_->Map(0, nullptr, &mapped)) || !mapped) {
@@ -3916,7 +3916,7 @@ namespace RayTracingRT
 		D3D12_RESOURCE_BARRIER toCopy = Transition(reflectCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		a_list->ResourceBarrier(1, &toCopy);
 		a_list->CopyBufferRegion(reflectCounterReadback_.Get(), sizeof(std::uint32_t) * kReflectReadWords * a_index, reflectCounter_.Get(), 0,
-			sizeof(std::uint32_t) * kReflectReadWords);  // (S3.1a C5) word 0 and the Count Unanswered Lights words 1 - 8; (U1-3) 9
+			sizeof(std::uint32_t) * kReflectReadWords);
 		D3D12_RESOURCE_BARRIER toUav = Transition(reflectCounter_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		a_list->ResourceBarrier(1, &toUav);
 		if (timestampHeap_ && timestampReadback_)
@@ -5172,50 +5172,51 @@ namespace RayTracingRT
 		}
 		// (46b) The point-light trace of this submission: its ray counter (rays per frame since the last read)
 		// and its two timestamps (read below with the others).
+		namespace Rcw = RayCounterWords;
 		const bool pointPending = context.pointPending;
 		context.pointPending = false;
 		if (pointPending && pointCounterMapped_) {
 			const std::uint32_t* words = pointCounterMapped_ + static_cast<std::size_t>(kPointCounterWords) * a_index;
-			const std::uint32_t value = words[0];
+			const std::uint32_t value = words[Rcw::kRayWord];
 			if (pointCounterValid_ && context.pointFrame > pointCounterLastFrame_) {
 				const auto frames = static_cast<std::uint32_t>(context.pointFrame - pointCounterLastFrame_);
+				auto perFrame = [&](std::uint32_t a_word) { return static_cast<std::int64_t>(static_cast<std::uint32_t>(words[a_word] - pointCounterWords_[a_word]) / frames); };
 				stats_.pointRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(value - pointCounterLast_) / frames);
 				// (46g) Top-K churn and the window beams' sampled pixels (traced / blocked), per frame.
-				// (S3.1a C5) Count Unanswered Lights: words 56 - 63 per frame when this submission ran the count variants (-1 otherwise).
-				for (std::size_t w = 0; w < stats_.unansweredPoint.size(); ++w)
-					stats_.unansweredPoint[w] = context.pointCounted ? static_cast<std::int64_t>(static_cast<std::uint32_t>(words[56 + w] - pointCounterWords_[56 + w]) / frames) : -1;
-				stats_.pointChurnPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[1] - pointCounterWords_[1]) / frames);
-				stats_.pointWaterRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[2] - pointCounterWords_[2]) / frames);  // (47j)
-				// (48c) Extra Lights Where Crowded (words 4 - 5 move only on frames that ran it: the caller knows whether it did). (50f) Word 3
-				// (pixels with a traced light) on every point trace.
-				stats_.pointTracedPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[3] - pointCounterWords_[3]) / frames);
-				stats_.pointExtraPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[4] - pointCounterWords_[4]) / frames);
-				stats_.pointExtraWideWantPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[5] - pointCounterWords_[5]) / frames);
-				stats_.pointWindowPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[6] - pointCounterWords_[6]) / frames);  // (53p)
-				stats_.pointWindowDisplacePerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[7] - pointCounterWords_[7]) / frames);
-				stats_.hairRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[8] - pointCounterWords_[8]) / frames);  // (53aj)
-				stats_.hairPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[9] - pointCounterWords_[9]) / frames);
-				stats_.azHairBudgetRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[12] - pointCounterWords_[12]) / frames);  // (53az)
-				stats_.azPointBudgetPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[13] - pointCounterWords_[13]) / frames);
-				stats_.azUnreadablePerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[14] - pointCounterWords_[14]) / frames);
+				// (S3.1a C5) Count Unanswered Lights: per frame when this submission ran the count variants (-1 otherwise).
+				for (std::uint32_t w = 0; w < Rcw::kUnansweredWordCount; ++w)
+					stats_.unansweredPoint[w] = context.pointCounted ? perFrame(Rcw::kUnansweredWord + w) : -1;
+				stats_.pointChurnPerFrame = perFrame(Rcw::kChurnWord);
+				stats_.pointWaterRaysPerFrame = perFrame(Rcw::kWaterRayWord);  // (47j)
+				// (48c) Extra Lights Where Crowded (its two counts move only on frames that ran it: the caller knows whether it did). (50f) The pixels
+				// with a traced light: on every point trace.
+				stats_.pointTracedPixelsPerFrame = perFrame(Rcw::kTracedPixelWord);
+				stats_.pointExtraPixelsPerFrame = perFrame(Rcw::kExtraPixelWord);
+				stats_.pointExtraWideWantPerFrame = perFrame(Rcw::kExtraWideWantWord);
+				stats_.pointWindowPixelsPerFrame = perFrame(Rcw::kWindowPixelWord);  // (53p)
+				stats_.pointWindowDisplacePerFrame = perFrame(Rcw::kWindowDisplaceWord);
+				stats_.hairRaysPerFrame = perFrame(Rcw::kHairRayWord);  // (53aj)
+				stats_.hairPixelsPerFrame = perFrame(Rcw::kHairPixelWord);
+				stats_.azHairBudgetRaysPerFrame = perFrame(Rcw::kAzHairBudgetWord);  // (53az)
+				stats_.azPointBudgetPerFrame = perFrame(Rcw::kAzBudgetWord);
+				stats_.azUnreadablePerFrame = perFrame(Rcw::kAzUnreadWord);
 				// (U1-3) Pixels without an answer: the point trace's, the hair pass's skin receivers' (of them filled / fallen back).
-				auto perFrame = [&](std::uint32_t a_word) { return static_cast<std::int64_t>(static_cast<std::uint32_t>(words[a_word] - pointCounterWords_[a_word]) / frames); };
-				stats_.pointNoAnswerPerFrame = perFrame(kPointNoAnswerWord);
-				stats_.hairNoAnswerPerFrame = perFrame(kHairNoAnswerWord);
-				stats_.hairFilledPerFrame = perFrame(kHairFilledWord);
-				stats_.hairFallbackPerFrame = perFrame(kHairFallbackWord);
-				stats_.hairLampFallbackPerFrame = perFrame(kHairLampFallbackWord);
+				stats_.pointNoAnswerPerFrame = perFrame(Rcw::kNoAnswerWord);
+				stats_.hairNoAnswerPerFrame = perFrame(Rcw::kHairNoAnswerWord);
+				stats_.hairFilledPerFrame = perFrame(Rcw::kHairFilledWord);
+				stats_.hairFallbackPerFrame = perFrame(Rcw::kHairFallbackWord);
+				stats_.hairLampFallbackPerFrame = perFrame(Rcw::kHairLampFallbackWord);
 				for (std::uint32_t i = 0; i < Stats::kSegCounters; ++i) {  // (U2-3) the ray segment's counters
-					stats_.segPerFrame[Stats::kSegPoint][i] = perFrame(kPointSegWord + i);
-					stats_.segPerFrame[Stats::kSegHair][i] = perFrame(kHairSegWord + i);
+					stats_.segPerFrame[Stats::kSegPoint][i] = perFrame(Rcw::kPointSegWord + i);
+					stats_.segPerFrame[Stats::kSegHair][i] = perFrame(Rcw::kHairSegWord + i);
 				}
 				// (50f) Which trace(s) this read-back covers; a want in any of them (the undivided count) marks the newest.
 				stats_.pointCounterReadTrace = context.pointFrame;
 				stats_.pointCounterReadTraces = frames;
-				if (words[5] != pointCounterWords_[5])
+				if (words[Rcw::kExtraWideWantWord] != pointCounterWords_[Rcw::kExtraWideWantWord])
 					stats_.pointExtraWideWantTrace = context.pointFrame;
 				for (std::uint32_t slot = 0; slot < kPointBeamSlots; ++slot) {
-					const std::uint32_t w = kPointBeamBase + slot * 2;
+					const std::uint32_t w = Rcw::kBeamWordBase + slot * 2;
 					stats_.beamTraced[slot] = static_cast<std::uint32_t>(words[w] - pointCounterWords_[w]) / frames;
 					stats_.beamBlocked[slot] = static_cast<std::uint32_t>(words[w + 1] - pointCounterWords_[w + 1]) / frames;
 				}
@@ -5227,7 +5228,7 @@ namespace RayTracingRT
 					const auto& key = context.coverage[c];
 					if (!key.light || key.slot >= kPointBeamSlots)
 						continue;
-					const std::uint32_t w = kPointCoverageBase + key.slot * 2;
+					const std::uint32_t w = Rcw::kCoverageWordBase + key.slot * 2;
 					auto& out = stats_.coverage[stats_.coverageCount++];
 					out.light = key.light;
 					out.lit = static_cast<std::uint32_t>(words[w] - pointCounterWords_[w]) / frames;
@@ -5237,10 +5238,10 @@ namespace RayTracingRT
 					++stats_.coverageSamples;
 			}
 			// (53s) Not Through Walls: this submission's wall-test answers (the words hold their tokens: any read-back may carry them).
-			std::copy_n(words + kPointPairWordBase, kPointPairs, stats_.pairWords.begin());
+			std::copy_n(words + Rcw::kPairWordBase, Rcw::kPairWordBaseCount, stats_.pairWords.begin());
 			++stats_.pairSamples;
 			// (53am) Softness From the Opening: this submission's probe answers (tokens in their first words: any read-back may carry them).
-			std::copy_n(words + kPointOpeningWordBase, kPointOpeningWords, stats_.openingWords.begin());
+			std::copy_n(words + Rcw::kOpeningWordBase, Rcw::kOpeningWordBaseCount, stats_.openingWords.begin());
 			++stats_.openingSamples;
 			if (!pointCounterValid_ || context.pointFrame > pointCounterLastFrame_) {
 				pointCounterLast_ = value;
@@ -5253,19 +5254,20 @@ namespace RayTracingRT
 		if (context.aoPending) {
 			context.aoPending = false;
 			if (aoCounterMapped_) {
-				const std::uint32_t value = aoCounterMapped_[static_cast<std::size_t>(kAOReadWords) * a_index];
-				const std::uint32_t noAnswer = aoCounterMapped_[static_cast<std::size_t>(kAOReadWords) * a_index + 1u];  // (U1-3)
+				const std::uint32_t* awords = aoCounterMapped_ + static_cast<std::size_t>(kAOReadWords) * a_index;
+				const std::uint32_t value = awords[Rcw::kAoRayWord];
+				const std::uint32_t noAnswer = awords[Rcw::kAoNoAnswerWord];  // (U1-3)
 				if (aoCounterValid_ && context.aoFrame > aoCounterLastFrame_) {
 					stats_.aoRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(value - aoCounterLast_) / (context.aoFrame - aoCounterLastFrame_));
 					stats_.aoNoAnswerPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(noAnswer - aoNoAnswerLast_) / (context.aoFrame - aoCounterLastFrame_));
 					for (std::size_t i = 0; i < Stats::kSegCounters; ++i)  // (U2-3) the ray segment's counters
-						stats_.segPerFrame[Stats::kSegAO][i] = static_cast<std::int64_t>(static_cast<std::uint32_t>(aoCounterMapped_[static_cast<std::size_t>(kAOReadWords) * a_index + 2u + i] - aoSegLast_[i]) / (context.aoFrame - aoCounterLastFrame_));
+						stats_.segPerFrame[Stats::kSegAO][i] = static_cast<std::int64_t>(static_cast<std::uint32_t>(awords[Rcw::kAoSegWord + i] - aoSegLast_[i]) / (context.aoFrame - aoCounterLastFrame_));
 				}
 				if (!aoCounterValid_ || context.aoFrame > aoCounterLastFrame_) {
 					aoCounterLast_ = value;
 					aoNoAnswerLast_ = noAnswer;
 					for (std::size_t i = 0; i < Stats::kSegCounters; ++i)
-						aoSegLast_[i] = aoCounterMapped_[static_cast<std::size_t>(kAOReadWords) * a_index + 2u + i];
+						aoSegLast_[i] = awords[Rcw::kAoSegWord + i];
 					aoCounterLastFrame_ = context.aoFrame;
 					aoCounterValid_ = true;
 				}
@@ -5289,17 +5291,17 @@ namespace RayTracingRT
 			context.reflectPending = false;
 			if (reflectCounterMapped_) {
 				const std::uint32_t* rwords = reflectCounterMapped_ + static_cast<std::size_t>(kReflectReadWords) * a_index;  // (S3.1a C5)
-				const std::uint32_t value = rwords[0];
+				const std::uint32_t value = rwords[Rcw::kReflectPixelWord];
 				if (reflectCounterValid_ && context.reflectFrame > reflectCounterLastFrame_)
 				{
 					stats_.reflectPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(value - reflectCounterLast_) / (context.reflectFrame - reflectCounterLastFrame_));
-					for (std::size_t w = 0; w < stats_.unansweredReflect.size(); ++w)  // (S3.1a C5) words 1 - 2, -1 when no count variant ran
+					for (std::size_t w = 0; w < stats_.unansweredReflect.size(); ++w)  // (S3.1a C5) -1 when no count variant ran
 						stats_.unansweredReflect[w] = context.reflectCounted ?
-						                                  static_cast<std::int64_t>(static_cast<std::uint32_t>(rwords[1 + w] - reflectCounterWords_[1 + w]) / (context.reflectFrame - reflectCounterLastFrame_)) :
+						                                  static_cast<std::int64_t>(static_cast<std::uint32_t>(rwords[Rcw::kReflectUnansweredWord + w] - reflectCounterWords_[Rcw::kReflectUnansweredWord + w]) / (context.reflectFrame - reflectCounterLastFrame_)) :
 						                                  -1;
-					stats_.reflectNoAnswerPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(rwords[9] - reflectCounterWords_[9]) / (context.reflectFrame - reflectCounterLastFrame_));  // (U1-3)
+					stats_.reflectNoAnswerPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(rwords[Rcw::kReflectNoAnswerWord] - reflectCounterWords_[Rcw::kReflectNoAnswerWord]) / (context.reflectFrame - reflectCounterLastFrame_));  // (U1-3)
 					for (std::size_t i = 0; i < Stats::kSegCounters; ++i)  // (U2-3) the ray segment's counters
-						stats_.segPerFrame[Stats::kSegReflect][i] = static_cast<std::int64_t>(static_cast<std::uint32_t>(rwords[10 + i] - reflectCounterWords_[10 + i]) / (context.reflectFrame - reflectCounterLastFrame_));
+						stats_.segPerFrame[Stats::kSegReflect][i] = static_cast<std::int64_t>(static_cast<std::uint32_t>(rwords[Rcw::kReflectSegWord + i] - reflectCounterWords_[Rcw::kReflectSegWord + i]) / (context.reflectFrame - reflectCounterLastFrame_));
 				}
 				if (!reflectCounterValid_ || context.reflectFrame > reflectCounterLastFrame_) {
 					reflectCounterLast_ = value;

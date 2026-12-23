@@ -197,6 +197,7 @@ set(CS_RT_RAYLIB_INCLUDE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/CharVersionRule.hlsli"  # (54r F1 / F3) the version entry's rule (included by CharacterNormals.hlsli and the C++)
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayOriginTable.hlsli"  # (A2) its table (included by RayOrigin.hlsli and Visibility.hlsli)
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibConstants.hlsli"  # (A2 r9) the shared kernel constants
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayCounterWords.hlsli"  # the RayCounter words (included by the trace shaders and by Backend.h)
     "${CMAKE_SOURCE_DIR}/package/Shaders/Common/SurfaceNormal.hlsli"  # (A2) the one depth normal (included by RayOrigin.hlsli)
     "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"  # (A2) the octahedral decoders
 )

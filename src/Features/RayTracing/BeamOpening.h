@@ -32,8 +32,6 @@ namespace RayTracingBeamOpening
 	inline constexpr std::uint32_t kPasses = 2;          // passes per beam (two rotated Vogel sets: 128 rays)
 	inline constexpr std::uint32_t kRaysPerWord = 3;     // 10 bits per ray: bit 9 = crossed a cut-out, bits 0 - 8 = depth code
 	inline constexpr std::uint32_t kWordsPerProbe = 1 + (kProbeRays + kRaysPerWord - 1) / kRaysPerWord;  // token + 22 ray words
-	inline constexpr std::uint32_t kWordBase = 10;       // free counter words 10 - 63 (TracePointLightsCS kOpeningWordBase; 8 / 9 are TraceHairCS's)
-	static_assert(kWordBase + kProbeSlots * kWordsPerProbe <= 64);
 	inline constexpr std::uint32_t kCodeNotEntered = 0;  // the ray never entered the interior's box
 	inline constexpr std::uint32_t kCodeNoHit = 511;     // it left the box (or the light's range) without a hit: open
 	inline constexpr std::uint32_t kCodeMax = 510;       // hits: 1 .. 510 = t / tNorm x 509 + 1
@@ -442,7 +440,7 @@ namespace RayTracingBeamOpening
 			}
 		}
 
-		/// The counter words kWordBase .. (kProbeSlots x kWordsPerProbe) of a read-back.
+		/// The probes' answers of a read-back: kProbeSlots x kWordsPerProbe words (RayCounterWords kOpeningWordBase).
 		void Feed(const std::uint32_t* a_words, std::uint32_t a_frame)
 		{
 			for (std::uint32_t j = 0; j < kProbeSlots; ++j) {

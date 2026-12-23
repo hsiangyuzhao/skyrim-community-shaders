@@ -16,7 +16,7 @@
 // Output (shared R32_UINT; the debug views and (48d) the SSRT specular ray march's gap fill): 0 = not traced; else bit 7 set, bits 0-2
 // the hit type (kHitMiss .. kHitRangeEnd), bits 3-5 the prep's normal confidence (0..7), bits 16-31 the hit distance (f16, units; 0 for a
 // miss). (48d) ReflectDir (u2, shared R32_UINT): the ray direction, octahedral 16 + 16 bits (unorm, 0..65535 = -1..1); written with it.
-// RayCounter[0]: pixels traced (monotonic, read back for F7).
+// RayCounter (u1): the counts (RayCounterWords.hlsli, the reflection table).
 //
 // (48d) Which pixels: only those the prep selected (importance p = g(roughness) x saturate(lum(reflectance) / 0.04), stochastic with a
 // rolling noise; AONormalPrepCS). "Rough Rays: Leaves Solid" (kFlagRoughSolid): above roughness ~0.35 the cut-out candidate budget falls
@@ -77,13 +77,14 @@ Texture2D<float> DepthMask : register(t1);
 Texture2D<uint> ReflectPrep : register(t5);
 RWTexture2D<uint> ReflectOut : register(u0);
 RWByteAddressBuffer RayCounter : register(u1);
+#include "RayCounterWords.hlsli"
 RWTexture2D<uint> ReflectDir : register(u2);  // (48d)
 #include "RayLibCover.hlsli"
-// (S3.1a C4 / C5) Unanswered-light counters (count variants TraceReflectMat{,Alpha}Count): RayCounter words 1 + site.
+// (S3.1a C4 / C5) Unanswered-light counters (count variants TraceReflectMat{,Alpha}Count): RayCounter words kReflectUnansweredWord + site.
 // Sites: 0 lamps in range of a hit that got no ray (all but the strongest, or every one when no lamp passes the gate), 1 hits whose sun
 // was not tested (spec-s31 N14).
 #define RL_UNANSWERED_BUF RayCounter
-#define RL_UNANSWERED_BASE 1u
+#define RL_UNANSWERED_BASE kReflectUnansweredWord
 #if defined(RL_UNANSWERED_ON)
 static uint g_lvLampsLit = 0u;  // lamps with a score at this hit (LampScore)
 #endif
@@ -445,9 +446,8 @@ ByteAddressBuffer CharSurfaceTable : register(t11);
 #	include "SurfaceHit.hlsli"
 // (U1-3) NO ANSWER: the record of a pixel whose receiving surface the entry could not tell. Nothing is traced from it (kTraced clear: every
 // reader goes on with its own reflection, as for a pixel this pass did not trace); the consumers tell it from 0 (SSRT's band resolve fills it
-// from neighbours on its surface only: package/Shaders/Common/NoAnswerFill.hlsli). RayCounter word [9]: such pixels (Backend reflectNoAnswerPerFrame).
+// from neighbours on its surface only: package/Shaders/Common/NoAnswerFill.hlsli). kReflectNoAnswerWord: such pixels (Backend reflectNoAnswerPerFrame).
 static const uint kReflectNoAnswer = 0x40u;
-static const uint kReflectNoAnswerWord = 9u;
 // (U2) The hit's sun and lamp rays: rows kReflectSun_Plain / kReflectSun_Alpha / kReflectLamp, from a ray segment (RayOriginTable.hlsli RaySegmentOf: the reflection
 // hit as a traced surface -- the hit, its record's normal, the traced bound of the whole path; a leaf card two-sided -- toward the sun to the
 // row's scene bound C.Params.z x 4, or toward the lamp's point with its fixture clearance 24 units + 3 % and its former "lit within 1 unit").
@@ -871,12 +871,12 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 	const uint waveTraced = WaveActiveSum(traced);
 	if (WaveIsFirstLane() && waveTraced > 0u) {
 		uint previous;
-		RayCounter.InterlockedAdd(0, waveTraced, previous);
+		RayCounter.InterlockedAdd(kReflectPixelWord * 4u, waveTraced, previous);
 	}
 	const uint waveNoAnswer = WaveActiveCountBits(reflectNoAnswer);  // (U1-3) the diagnostics' count
 	if (WaveIsFirstLane() && waveNoAnswer > 0u) {
 		uint previousNoAnswer;
 		RayCounter.InterlockedAdd(kReflectNoAnswerWord * 4u, waveNoAnswer, previousNoAnswer);
 	}
-	RO_SEG_COUNTERS_FLUSH(RayCounter, 10u);  // (U2-3) RayCounter words 10 - 14: the ray segment's counters (Backend kReflectSegWord)
+	RO_SEG_COUNTERS_FLUSH(RayCounter, kReflectSegWord);  // (U2-3)
 }

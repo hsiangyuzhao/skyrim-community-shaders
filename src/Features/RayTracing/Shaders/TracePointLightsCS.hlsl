@@ -68,14 +68,15 @@ StructuredBuffer<PLSource> Sources : register(t3);
 #include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 RWTexture2D<unorm float4> PLVis : register(u0);
 RWTexture2D<unorm float4> PLIdx : register(u1);
-RWByteAddressBuffer RayCounter : register(u2);  // rays traced (monotonic, read back for the F7 trace)
+RWByteAddressBuffer RayCounter : register(u2);  // its words: RayCounterWords.hlsli
+#include "RayCounterWords.hlsli"
 // (S3.1a C4 / C5) Unanswered-light counters (RayLibCover.hlsli RL_UNANSWERED_ADD; only the count variants): RayCounter
-// words 56 + site. Sites: 0 N1 pixels (inside the rectangle, no source reaches the pixel), 1 N2 pairs (sources reaching the pixel with
+// words kUnansweredWord + site. Sites: 0 N1 pixels (inside the rectangle, no source reaches the pixel), 1 N2 pairs (sources reaching the pixel with
 // no slot ray), 2 N3 pixels (with the remainder on: sources without a slot reach the pixel, no remainder sample), 3 N8 water pairs (water
 // pixels traced from the water surface x their lights in slots 4 - 5 or without a slot), 4 N8 water pixels not traced, 5 hair pixels with
 // an unanswered field (TraceHairCS, the proxy), 6 unanswered hair fields, 7 unused.
 #define RL_UNANSWERED_BUF RayCounter
-#define RL_UNANSWERED_BASE 56u
+#define RL_UNANSWERED_BASE kUnansweredWord
 // (47i) "Point Light Shadows on Water" (kFlagWater): last frame's water, as the distance from the camera of the water surface
 // seen at each pixel (0 = no water in front of the opaque surface there; RayTracing/WaterPrepCS.hlsl after the water draws).
 // The water point is rebuilt along this frame's view ray at that distance, and the pixel's own traced sources (PLIdx, same
@@ -268,22 +269,9 @@ uint PLFrame()
 	return uint(C.Params.y) & 1023u;
 }
 static const float kClothBoundsMargin = 8.0;  // (item 4) the character spheres grown by this much for the probe test
-static const uint kAyBodyWord = 10u;   // (53ay) RayCounter word [10]: body pixels, added to whatever the word holds. No reader takes the count. The opening probe's token is the
-                                       //   same word (kOpeningWordBase) and BeamOpening.h Feed takes an answer only where the token matches, so on frames with body pixels
-                                       //   slot 0's answer may be dropped (if this add lands after the probe's Store) and asked again: without the add the beams' softness could change.
-static const uint kAzHairBudgetWord = 12u;  // (53az) RayCounter words: [12] hair-pass rays past the cut-out budget (TraceHairCS),
-static const uint kAzBudgetWord = 13u;      //   [13] point samples past it, [14] unreadable cut-out records met (point + hair pass)
-static const uint kAzUnreadWord = 14u;
-static const uint kTracedPixelWord = 3u;     // (48c) RayCounter words: [3] pixels with a traced light ((50f) every trace),
-static const uint kExtraPixelWord = 4u;      //   [4] of which with at least one extra rank traced,
-static const uint kExtraWideWantWord = 5u;   //   [5] pixels where an extra rank 4 - 5 passed its cut (traced, or not for want of PLWide)
 static const uint kReprojectRecord = 64u;  // Backend kPointReprojectRecord
 static const uint kSunOutProbed = 64u, kSunOutRtSurfaceRaw = 128u;  // TraceShadowsCS kOutProbed / kOutRtSurfaceRaw
 static const float kStickyBonus = 1.5;
-static const uint kChurnWord = 1u;           // (46g) RayCounter words: [1] pixels whose source set changed
-static const uint kWaterRayWord = 2u;        // (47j) RayCounter word [2]: the rays traced from the water surface (also in [0])
-static const uint kBeamWordBase = 64u;       // ... from 64: per slot, sampled beam cone pixels traced / blocked
-static const uint kCoverageWordBase = 256u;  // (47w) ... from 256: per slot, lit pixels / of which not in the pixel's top K (Backend kPointCoverageBase)
 static const uint kSourceNative = 4u;  // (47w) RayTracingPointLights::kSourceNative: holds an engine shadow-map light
 static const uint kSourceEmitter = 128u;   // (46x) Spot.w = this source's emitter radius
 // (50a) RayTracingPointLights::kSourceFill: a Soft fill light (Lights Without a Visible Flame), with kSourceEmitter (Spot.w = its emitter
@@ -292,18 +280,15 @@ static const uint kSourceEmitter = 128u;   // (46x) Spot.w = this source's emitt
 // sample behind its own plane (and a receiver closer than the radius does not sample the far side of the disc around itself).
 static const uint kSourceFill = 512u;
 static const float kFillDiscFraction = 0.5;
-// (53p) RayTracingPointLights::kSourceWindowFill (a window fill traced soft: the displacement count, words 6 / 7). 2048u: (53p) kSourceShaft
+// (53p) RayTracingPointLights::kSourceWindowFill (a window fill traced soft: the displacement count, kWindowPixelWord / kWindowDisplaceWord). 2048u: (53p) kSourceShaft
 // (Light Shafts: Soft), deleted in 53r.
 static const uint kSourceWindowFill = 1024u;
-static const uint kWindowPixelWord = 6u;     // (53p) RayCounter words: [6] pixels with a window fill traced, [7] of which it displaced a non-window light
-static const uint kWindowDisplaceWord = 7u;
 // (53s) Merge Far Lights: Not Through Walls (RayTracingPointLights::Selector::PairRecords): the first 8 x 8 group's threads each answer one
 // wall test before their pixel work: Sources[kPairRecordBase + gi] = PosRadius (one light, camera-relative; w its clearance), Atten (the
 // other light; w its clearance), Info.x = token (0 = none). The ray between them, each end its clearance short of its light, against the
 // static scene (kSceneMask, cut-outs culled in every variant): RayCounter word kPairWordBase + gi = token << 2 | (2 blocked, 1 open).
 static const uint kPairRecordBase = 65u;  // Backend kPointPairRecord
 static const uint kPairRecords = 64u;     // Backend kPointPairs
-static const uint kPairWordBase = 192u;   // Backend kPointPairWordBase
 // (53am) "Window Beams: Softness From the Opening" (kFlagBeamOpening; RayTracing BeamOpening.h). The sky seen through a beam's opening is its
 // emitter: a beam source with kSourceOpening has an opening record at Sources[kOpeningRecordBase + its slot] (PosRadius: the opening's centre,
 // camera-relative, w its equivalent radius sqrt(area / pi); Atten.xyz: the opening plane's normal toward the room = the spot direction). Per
@@ -315,10 +300,7 @@ static const uint kPairWordBase = 192u;   // Backend kPointPairWordBase
 static const uint kFlagBeamOpening = 16u;
 static const uint kSourceOpening = 2048u;            // RayTracingPointLights::kSourceOpening
 static const uint kOpeningProbeBase = 129u;          // Backend kPointOpeningProbeRecord
-static const uint kOpeningProbeSlots = 2u;           // BeamOpening kProbeSlots
 static const uint kOpeningRecordBase = 131u;         // Backend kPointOpeningRecord (+ the source's slot)
-static const uint kOpeningWordBase = 10u;            // BeamOpening kWordBase (free counter words 10 - 63; 8 / 9 = TraceHairCS kHairRayWord / kHairPixelWord)
-static const uint kOpeningWordsPerProbe = 23u;       // BeamOpening kWordsPerProbe
 static const float kOpenTanMax = 0.36397023;         // BeamOpening kTanMax (tan 20 deg)
 
 // (53q) Steady Light Shadows (RayTracingPointLights::kSourceStrengthShift / kSourceKeepShift): Info.x bits 24 - 31 = (1 - strength) x 255
@@ -941,16 +923,6 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 // binary sample per pixel) over 3 x 3 taps at a 2-pixel stride (a 5 x 5 footprint), each tap only where it shows this surface (its distance from
 // the camera within 2 % + 4 units of P's, the history test of the denoisers). One binary ray per pixel made the gate flicker per pixel and frame
 // in sun penumbrae (a point light passing / failing it with the noise); the filtered value is this frame's data only (no history).
-// (U1-3) RayCounter words 384 - 387 (Backend kPointNoAnswerWord ..., after the coverage words): [384] pixels
-// of this pass without an answer, [385] the hair pass's skin receivers without one, [386] of them filled from the group, [387] fallen back.
-static const uint kNoAnswerWord = 384u, kHairNoAnswerWord = 385u, kHairFilledWord = 386u, kHairFallbackWord = 387u;
-// (U1-3) [388] of the hair pass's filled skin receivers, those with lamps traced at the pixel: their lamp fields stay "none" (the donor's
-// slots are another pixel's ranking), so those lamps take Lighting's path without a hair-pass answer: fallen back.
-static const uint kHairLampFallbackWord = 388u;
-// (U2-3) The ray segment's counters (RayOriginTable.hlsli RO_SEG_COUNTERS_FLUSH: receiving-triangle hits, from an opaque character's outer side staying there / across its own plane, hits behind the light, empty intervals):
-// [389 - 393] this pass's rays, [394 - 398] the hair pass's
-// (Backend kPointSegWord / kHairSegWord).
-static const uint kPointSegWord = 389u, kHairSegWord = 394u;
 // (U1-3) The sun trace's no-answer codes (RayTracing/Common.hlsli RTSunFilled / RTSunFallback: .y 128 / 255 filled from its surface, 255 / 255
 // fallen back to the engine's mask). Neither is a sample of the gate's filter; at the pixel itself a fallen-back sun has no ray-traced answer
 // (0: no sun term, the gate skips no lamp on it), a filled one its filled value. Read only on the frames whose sun output carries the codes
@@ -2106,7 +2078,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			RayCounter.InterlockedAdd(kTracedPixelWord * 4u, tracedCount, previousTraced);
 		}
 	}
-	// (53az) RayCounter words [13] point samples past the cut-out budget, [14] unreadable cut-out records met (point trace + hair pass).
+	// (53az) Point samples past the cut-out budget, unreadable cut-out records met.
 	{
 		const uint budgetSum = WaveActiveSum(g_cntBudgetRays);
 		const uint unreadSum = WaveActiveSum(g_visCntUnreadable);
@@ -2114,14 +2086,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			uint previousAz;
 			RayCounter.InterlockedAdd(kAzBudgetWord * 4u, budgetSum, previousAz);
 			RayCounter.InterlockedAdd(kAzUnreadWord * 4u, unreadSum, previousAz);
-		}
-	}
-	// (53ay) RayCounter word [10]: body pixels this frame (kept for the opening probe's sake: kAyBodyWord).
-	{
-		const uint bodyCount = WaveActiveCountBits(bodyPixel);
-		if (WaveIsFirstLane() && bodyCount > 0u) {
-			uint previousBody;
-			RayCounter.InterlockedAdd(kAyBodyWord * 4u, bodyCount, previousBody);
 		}
 	}
 	// (48c) Extra Lights Where Crowded: per wave, the pixels with an extra rank traced / wanting PLWide for one (F7 rt_pl_extra_pct with the
@@ -2247,7 +2211,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const uint waveRays = WaveActiveSum(rays);
 	if (WaveIsFirstLane() && waveRays > 0u) {
 		uint previous;
-		RayCounter.InterlockedAdd(0, waveRays, previous);
+		RayCounter.InterlockedAdd(kRayWord * 4u, waveRays, previous);
 	}
 	RO_SEG_COUNTERS_FLUSH(RayCounter, kPointSegWord);  // (U2-3)
 }

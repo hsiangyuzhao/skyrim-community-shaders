@@ -6999,6 +6999,7 @@ void RayTracing::UpdateBeamOpenings(const float a_traceRect[4], double a_camX, d
 	}
 	const std::uint32_t frame = globals::state->frameCount;
 	const auto& bs = backend.GetStats();
+	static_assert(RayTracingBeamOpening::kProbeSlots == RayTracingRT::RayCounterWords::kOpeningProbeSlots && RayTracingBeamOpening::kWordsPerProbe == RayTracingRT::RayCounterWords::kOpeningWordsPerProbe);
 	if (bs.openingSamples != beamOpeningSamplesSeen) {
 		beamOpeningSamplesSeen = bs.openingSamples;
 		beamOpenings.Feed(bs.openingWords.data(), frame);

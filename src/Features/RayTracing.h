@@ -1958,7 +1958,7 @@ private:
 	bool pointMotionCarryOn = false;
 	void CarrySkippedMotion();
 	std::uint32_t pointHistFrame = 0;  // State::frameCount of the last denoise (its HistDist is the moving test's when it was last frame)
-	// (50f) The trace's own count of pixels with a traced light (Backend read-back word 3): the game frame of each point trace (by its
+	// (50f) The trace's own count of pixels with a traced light (Backend pointTracedPixelsPerFrame): the game frame of each point trace (by its
 	// serial), the newest read-back shown once in F7 (rt_pl_id_pixels / rt_pl_id_age).
 	std::array<std::pair<std::uint64_t, std::uint32_t>, 16> pointTraceFrames{};
 	std::uint64_t pointIdReadSeen = 0;
