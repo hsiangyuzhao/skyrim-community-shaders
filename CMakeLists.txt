@@ -322,33 +322,6 @@ add_custom_command(
 set(CS_RT_POINT_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/TracePointLightsCS.hlsl"
 )
-# (50i) The capture-only near-skip record (PL_NEARSKIP), with and without RT_ALPHA: used only while a point-light capture runs.
-set(CS_RT_POINT_NEARSKIP_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TracePointLightsNearSkipCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_POINT_NEARSKIP_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
-        PL_NEARSKIP=1 -Fh "${CS_RT_POINT_NEARSKIP_SHADER_HEADER}" -Vn
-        g_TracePointLightsNearSkipCS "${CS_RT_POINT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_POINT_SHADER_SOURCE}" ${CS_RT_VISIBILITY_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TracePointLightsCS with PL_NEARSKIP, cs_6_5)"
-    VERBATIM
-)
-set(CS_RT_POINT_NEARSKIP_ALPHA_SHADER_HEADER
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TracePointLightsNearSkipAlphaCS.dxil.h"
-)
-add_custom_command(
-    OUTPUT "${CS_RT_POINT_NEARSKIP_ALPHA_SHADER_HEADER}"
-    COMMAND
-        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
-        RT_ALPHA=1 -D PL_NEARSKIP=1 -Fh "${CS_RT_POINT_NEARSKIP_ALPHA_SHADER_HEADER}" -Vn
-        g_TracePointLightsNearSkipAlphaCS "${CS_RT_POINT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_POINT_SHADER_SOURCE}" ${CS_RT_VISIBILITY_INCLUDE}
-    COMMENT "Compiling Ray Tracing DXIL (TracePointLightsCS with RT_ALPHA and PL_NEARSKIP, cs_6_5)"
-    VERBATIM
-)
 # (53aj) Hair: Own Shadow Rays: the hair pass (TraceHairCS includes TracePointLightsCS for its helpers; always RT_ALPHA).
 set(CS_RT_HAIR_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/TraceHairCS.hlsl"
@@ -481,8 +454,6 @@ endforeach()
 foreach(_cs_count_variant
     "TracePointLightsCountCS;POINT;"
     "TracePointLightsAlphaCountCS;POINT;-DRT_ALPHA=1"
-    "TracePointLightsNearSkipCountCS;POINT;-DPL_NEARSKIP=1"
-    "TracePointLightsNearSkipAlphaCountCS;POINT;-DRT_ALPHA=1;-DPL_NEARSKIP=1"
     "TraceHairCountCS;HAIR;-DRT_ALPHA=1"
     "TraceReflectMatRulesCountCS;REFLECT;-DRT_MATERIAL=1"
     "TraceReflectMatAlphaRulesCountCS;REFLECT;-DRT_MATERIAL=1;-DRT_ALPHA=1")
@@ -534,8 +505,6 @@ target_sources(
         ${CS_RT_COUNT_SHADER_HEADERS}
         ${CS_RT_RULES_SHADER_HEADERS}
         ${CS_RT_DEBUG_SHADER_HEADERS}
-        "${CS_RT_POINT_NEARSKIP_SHADER_HEADER}"
-        "${CS_RT_POINT_NEARSKIP_ALPHA_SHADER_HEADER}"
         "${CS_RT_SKIN_SHADER_HEADER}"
         "${CS_RT_SKIN_SURFACE_SHADER_HEADER}"
         "${CS_RT_SKIN_MERGED_SHADER_HEADER}"

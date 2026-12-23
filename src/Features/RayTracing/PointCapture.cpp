@@ -835,27 +835,6 @@ namespace RayTracingPointCapture
 		}
 	}
 
-	void Capture::AttachData(std::uint32_t a_frame, const char* a_name, const char* a_register, DXGI_FORMAT a_format, std::uint32_t a_width,
-		std::uint32_t a_height, std::vector<std::uint8_t> a_data)
-	{
-		// (50i) Data read back elsewhere (the point trace's near-skip record, D3D12): written as one more texture of the record.
-		for (auto it = inFlight_.rbegin(); it != inFlight_.rend(); ++it) {
-			if ((*it)->frame != a_frame)
-				continue;
-			Texture texture;
-			texture.name = a_name;
-			texture.reg = a_register;
-			texture.format = texture.viewFormat = a_format;
-			texture.width = texture.fullWidth = a_width;
-			texture.height = texture.fullHeight = a_height;
-			texture.texelBytes = TexelBytes(a_format);
-			texture.data = std::move(a_data);
-			texture.read = true;
-			(*it)->textures.push_back(std::move(texture));
-			return;
-		}
-	}
-
 	void Capture::CopyExtra(ID3D11View* a_view, bool a_uav, const char* a_name, const char* a_register)
 	{
 		if (state_ != State::Capturing || !current_ || !current_->denoised || !a_view)

@@ -110,7 +110,7 @@ namespace RayTracingRT
 		ReleasePointWaterTextures,
 		EnsurePointWideTextures,
 		ReleasePointWideTextures,
-		ReadPointNearSkip,
+		RetiredCaptureRead,  // no call: its number stays taken (older recordings carry it, with two std::uint32_t arguments)
 		TakeProbeResult,
 		ReleaseDebugTools,
 		EnsurePointDepthPrev,

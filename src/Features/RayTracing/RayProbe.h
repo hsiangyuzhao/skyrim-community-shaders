@@ -101,8 +101,8 @@ namespace RayProbe
 		kRayNear = 9,
 		kRayKinds
 	};
-	inline constexpr const char* kRayKindNames[kRayKinds] = { "scene ray", "character ray", "own-body ray", "own-body smooth-start ray", "receiver probe",
-		"listing: scene", "listing: characters", "sun scene ray", "sun character ray", "near-skip check" };
+	inline constexpr const char* kRayKindNames[kRayKinds] = { "scene ray", "character ray", "own-body ray", "unused", "unused",
+		"listing: scene", "listing: characters", "sun scene ray", "sun character ray" };
 	[[nodiscard]] inline const char* RayKindName(std::uint32_t a_kind) { return a_kind < kRayKinds ? kRayKindNames[a_kind] : "?"; }
 
 	// --- The class table (DebugTools.hlsli DbgTable): header words, then per TLAS instance uint2, then per member geometry one word.

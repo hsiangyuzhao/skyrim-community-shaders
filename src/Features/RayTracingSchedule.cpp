@@ -848,7 +848,7 @@ void RayTracing::DrawScheduleStatus()
 			sigmaLine = prewarmSigmaState;
 		line(!sigmaFault.empty(), "SIGMA instance: " + sigmaLine);
 	}
-	line(false, "Not prewarmed: diagnostics on demand (debug views and overlays, capture packs, the count / near-skip / debug-tool pipelines); "
+	line(false, "Not prewarmed: diagnostics on demand (debug views and overlays, capture packs, the count / debug-tool pipelines); "
 	            "SSGI, SSRT REBLUR / SVGF and the volumetric fog compile their own shaders");
 	// GPU scopes (D3D12 timestamps, always on; a few frames old).
 	{

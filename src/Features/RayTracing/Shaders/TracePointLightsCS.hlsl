@@ -175,12 +175,6 @@ static const uint kFlagCoverage = 512u;
 // away from a light the smooth shading normal is still lit by, rank that light (47w: the 1-pixel depth normal, N.L > 0).
 static const uint kFlagCurvedRanking = 1024u;
 static const float kRankWrap = 0.4;
-#if defined(PL_NEARSKIP)
-// (50i) Capture-only variant (Point Lights > Diagnostics > Capture Shadow Pipeline Frames; the normal variants are compiled without it): one word per
-// pixel in RayCounter (Backend binds a larger copy of the counter buffer for these frames) from word kNearSkipWordBase, (frame & 0xFFFF) << 16 | the
-// slots whose ray was lit only because the character ray skipped a nearer character hit: 0, every character ray starts at TMin 0.
-static const uint kNearSkipWordBase = 384u;  // Backend kPointCounterWords
-#endif
 // (47z) Window Beams: Respect Their Range: a window beam ranks 0 past its radius (PosRadius.w; the per-group sphere test already used it, so
 // whole 8x8 tiles gained / lost a full-strength beam: stair steps in the candidate / traced-light regions) and stays out of the share
 // cut's total (its full strength pushed the pixel's other lights under the minimum share). The coverage count takes the same Contribution.
@@ -960,14 +954,14 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 // binary sample per pixel) over 3 x 3 taps at a 2-pixel stride (a 5 x 5 footprint), each tap only where it shows this surface (its distance from
 // the camera within 2 % + 4 units of P's, the history test of the denoisers). One binary ray per pixel made the gate flicker per pixel and frame
 // in sun penumbrae (a point light passing / failing it with the noise); the filtered value is this frame's data only (no history).
-// (U1-3) RayCounter words 384 - 387 (Backend kPointNoAnswerWord ..., between the coverage words and PL_NEARSKIP's kNearSkipWordBase): [384] pixels
+// (U1-3) RayCounter words 384 - 387 (Backend kPointNoAnswerWord ..., after the coverage words): [384] pixels
 // of this pass without an answer, [385] the hair pass's skin receivers without one, [386] of them filled from the group, [387] fallen back.
 static const uint kNoAnswerWord = 384u, kHairNoAnswerWord = 385u, kHairFilledWord = 386u, kHairFallbackWord = 387u;
 // (U1-3) [388] of the hair pass's filled skin receivers, those with lamps traced at the pixel: their lamp fields stay "none" (the donor's
 // slots are another pixel's ranking), so those lamps take Lighting's path without a hair-pass answer: fallen back.
 static const uint kHairLampFallbackWord = 388u;
 // (U2-3) The ray segment's counters (RayOriginTable.hlsli RO_SEG_COUNTERS_FLUSH: receiving-triangle hits, from an opaque character's outer side staying there / across its own plane, hits behind the light, empty intervals):
-// [389 - 393] this pass's rays (not counted by the PL_NEARSKIP variants: their per-pixel words start at kNearSkipWordBase), [394 - 398] the hair pass's
+// [389 - 393] this pass's rays, [394 - 398] the hair pass's
 // (Backend kPointSegWord / kHairSegWord).
 static const uint kPointSegWord = 389u, kHairSegWord = 394u;
 // (U1-3) The sun trace's no-answer codes (RayTracing/Common.hlsli RTSunFilled / RTSunFallback: .y 128 / 255 filled from its surface, 255 / 255
@@ -1392,7 +1386,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		const uint emptiedNow = WaveActiveCountBits(any(prevIdx != 0u) || any(prevIdx2 != 0u));
 		if (WaveIsFirstLane()) {
 			uint previousNoAnswer;
-#	if !defined(PL_NEARSKIP)  // its larger counter copy holds per-pixel words from kNearSkipWordBase: this frame is not counted
 			RayCounter.InterlockedAdd(kNoAnswerWord * 4u, unanswered, previousNoAnswer);
 #	endif
 			if (emptiedNow > 0u)
@@ -2251,9 +2244,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	DbgHeaderStore(3u, (g_dbgProbePx ? DbgProbe.Load(3u * 4u) : 0u) | (remainder ? 512u : 0u) | (wide ? 1024u : 0u) | (softCut ? 2048u : 0u));
 #endif
 	PLVis[p] = vis;
-#if defined(PL_NEARSKIP)
-	RayCounter.Store((kNearSkipWordBase + uint(p.y) * uint(C.RenderSize.x) + uint(p.x)) * 4u, (PLFrame() & 0xFFFFu) << 16u);
-#endif
 	PLIdx[p] = float4(idx) / 255.0;
 	[branch] if (wide)  // (48a) slots 4 - 5
 		PLWide[p] = float4(float2(idx2) / 255.0, visA[4], visA[5]);
@@ -2288,7 +2278,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		uint previous;
 		RayCounter.InterlockedAdd(0, waveRays, previous);
 	}
-#if !defined(PL_NEARSKIP)
 	RO_SEG_COUNTERS_FLUSH(RayCounter, kPointSegWord);  // (U2-3)
 #endif
 }

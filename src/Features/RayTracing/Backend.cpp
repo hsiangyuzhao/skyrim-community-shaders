@@ -25,8 +25,6 @@
 #include "RayTracing/TracePointLightsRulesCS.dxil.h"
 // (46c) The same with RT_ALPHA: alpha-tested instances (Window Shadows Ultimate's window masks) tested against their cut-out.
 #include "RayTracing/TracePointLightsAlphaRulesCS.dxil.h"
-#include "RayTracing/TracePointLightsNearSkipAlphaCS.dxil.h"  // (50i)
-#include "RayTracing/TracePointLightsNearSkipCS.dxil.h"       // (50i)
 #include "RayTracing/TracePointLightsDebugAlphaCS.dxil.h"     // (53z)
 #include "RayTracing/TracePointLightsDebugCS.dxil.h"          // (53z)
 #include "RayTracing/TraceShadowsDebugAlphaCS.dxil.h"         // (53z)
@@ -54,8 +52,6 @@
 #include "RayTracing/TraceHairCountCS.dxil.h"
 #include "RayTracing/TracePointLightsAlphaCountCS.dxil.h"
 #include "RayTracing/TracePointLightsCountCS.dxil.h"
-#include "RayTracing/TracePointLightsNearSkipAlphaCountCS.dxil.h"
-#include "RayTracing/TracePointLightsNearSkipCountCS.dxil.h"
 #include "RayTracing/TraceReflectMatAlphaRulesCountCS.dxil.h"
 #include "RayTracing/TraceReflectMatRulesCountCS.dxil.h"
 
@@ -540,19 +536,19 @@ namespace RayTracingRT
 	{
 		// (54r F4) A task still in the queue finishes into its own job and is dropped.
 		for (auto list : { std::span<std::shared_ptr<DiagJob>>(dbgJobs_), std::span<std::shared_ptr<DiagJob>>(countJobs_),
-				 std::span<std::shared_ptr<DiagJob>>(nearSkipJobs_), std::span<std::shared_ptr<DiagJob>>(knownAnswerJobs_) })
+				 std::span<std::shared_ptr<DiagJob>>(knownAnswerJobs_) })
 			for (auto& j : list)
 				j.reset();
 		knownAnswerRoot_.Reset();
 		knownAnswerPso_.Reset();
-		dbgPreparing_ = countPreparing_ = nearSkipPreparing_ = false;
+		dbgPreparing_ = countPreparing_ = false;
 	}
 
 	bool Backend::DiagnosticsPreparing() const
 	{
 		auto pending = [](const std::shared_ptr<DiagJob>& j) { return j && !j->done.load(std::memory_order_acquire); };
 		for (auto list : { std::span<const std::shared_ptr<DiagJob>>(dbgJobs_), std::span<const std::shared_ptr<DiagJob>>(countJobs_),
-				 std::span<const std::shared_ptr<DiagJob>>(nearSkipJobs_), std::span<const std::shared_ptr<DiagJob>>(knownAnswerJobs_) })
+				 std::span<const std::shared_ptr<DiagJob>>(knownAnswerJobs_) })
 			for (const auto& j : list)
 				if (pending(j))
 					return true;
@@ -609,8 +605,8 @@ namespace RayTracingRT
 	void Backend::StartPsoWorkers()
 	{
 		// Largest first (longest-processing-time order: the shortest wall time when every job must finish; the bytecode size stands in for
-		// the driver's compile time). (54o) Only the start-up set: the diagnostic pipelines (Count Unanswered Lights, Capture Shadow Pipeline
-		// Frames' near-skip, the debug tools) are made when the user turns that diagnostic on (CreatePso, counted as a diagnostic).
+		// the driver's compile time). (54o) Only the start-up set: the diagnostic pipelines (Count Unanswered Lights, the debug
+		// tools) are made when the user turns that diagnostic on (CreatePso, counted as a diagnostic).
 		std::stable_sort(psoJobs_.begin(), psoJobs_.end(), [](const PsoJob& a, const PsoJob& b) { return a.desc.CS.BytecodeLength > b.desc.CS.BytecodeLength; });
 		const auto production = static_cast<std::uint32_t>(psoJobs_.size());
 		std::uint32_t workers = 0;  // (54o) the plugin: the ShaderCache's compile queue runs them (no threads of the backend's own)
@@ -1609,9 +1605,6 @@ namespace RayTracingRT
 		const Variant variants[] = {
 			{ &countPointPipeline_[0], pointRootSignature_.Get(), g_TracePointLightsCountCS, sizeof(g_TracePointLightsCountCS), "TracePointLightsCountCS" },
 			{ &countPointPipeline_[1], pointRootSignature_.Get(), g_TracePointLightsAlphaCountCS, sizeof(g_TracePointLightsAlphaCountCS), "TracePointLightsAlphaCountCS" },
-			{ &countPointPipeline_[2], pointRootSignature_.Get(), g_TracePointLightsNearSkipCountCS, sizeof(g_TracePointLightsNearSkipCountCS), "TracePointLightsNearSkipCountCS" },
-			{ &countPointPipeline_[3], pointRootSignature_.Get(), g_TracePointLightsNearSkipAlphaCountCS, sizeof(g_TracePointLightsNearSkipAlphaCountCS),
-				"TracePointLightsNearSkipAlphaCountCS" },
 			{ &countHairPipeline_, pointRootSignature_.Get(), g_TraceHairCountCS, sizeof(g_TraceHairCountCS), "TraceHairCountCS" },
 			{ &countReflectPipeline_[0], reflectRootSignature_.Get(), g_TraceReflectMatRulesCountCS, sizeof(g_TraceReflectMatRulesCountCS), "TraceReflectMatRulesCountCS" },
 			{ &countReflectPipeline_[1], reflectRootSignature_.Get(), g_TraceReflectMatAlphaRulesCountCS, sizeof(g_TraceReflectMatAlphaRulesCountCS),
@@ -1641,7 +1634,7 @@ namespace RayTracingRT
 			logger::warn("[RayTracing] Count Unanswered Lights: {} of {} count variants missing ({}); the production shaders go on there", failed,
 				std::size(variants), countFailReason_);
 		else
-			logger::info("[RayTracing] Count Unanswered Lights: the 7 count variants were created");
+			logger::info("[RayTracing] Count Unanswered Lights: the {} count variants were created", std::size(variants));
 		countFailed_ = failed == std::size(variants);
 		countCreated_ = !countFailed_;
 		return countCreated_;
@@ -1679,78 +1672,6 @@ namespace RayTracingRT
 			return "not running: the last point-light trace used a debug tool's shader, or no trace ran (point lights or reflections off)";
 		return std::format("running (point lights and hair: {}; reflection hits: {}){}", countPointLast_ ? "yes" : "no", countReflectLast_ ? "yes" : "no",
 			countFailReason_.empty() ? std::string() : "; not counted: " + countFailReason_);
-	}
-
-	bool Backend::EnsurePointNearSkip(std::uint32_t a_width, std::uint32_t a_height, bool a_alpha)
-	{
-		// (50i) Capture Shadow Pipeline Frames: the PL_NEARSKIP pipelines (the point root signature, unchanged: the record goes into a larger
-		// buffer bound at the existing root UAV u2, so no root-signature change) and the buffers at the trace's size. Created on the first
-		// captured frame; a failure leaves the capture without the record (never the normal trace).
-		if (pointNearSkipFailed_ || !pointRootSignature_ || !pointCounter_ || a_width == 0 || a_height == 0)
-			return false;
-		if (!pointNearSkipPipeline_ || !pointNearSkipAlphaPipeline_) {
-			// (54r F4) Tasks of the compile queue (DiagnosticPso): a captured frame before they are in goes without the record.
-			const DiagReady plain = DiagnosticPso(nearSkipJobs_[0], pointNearSkipPipeline_, pointRootSignature_.Get(), g_TracePointLightsNearSkipCS,
-				sizeof(g_TracePointLightsNearSkipCS), "pointNearSkipPipeline_");
-			const DiagReady cut = DiagnosticPso(nearSkipJobs_[1], pointNearSkipAlphaPipeline_, pointRootSignature_.Get(), g_TracePointLightsNearSkipAlphaCS,
-				sizeof(g_TracePointLightsNearSkipAlphaCS), "pointNearSkipAlphaPipeline_");
-			nearSkipPreparing_ = plain == DiagReady::kPending || cut == DiagReady::kPending;
-			if (nearSkipPreparing_)
-				return false;
-			const HRESULT hr = plain == DiagReady::kFailed ? (nearSkipJobs_[0] ? nearSkipJobs_[0]->hr : E_FAIL) : (nearSkipJobs_[1] ? nearSkipJobs_[1]->hr : E_FAIL);
-			if (plain == DiagReady::kFailed || cut == DiagReady::kFailed) {
-				logger::warn("[RayTracing] The point-light near-skip capture shader was rejected ({}); captures go on without that record", HrString(hr));
-				pointNearSkipPipeline_.Reset();
-				pointNearSkipAlphaPipeline_.Reset();
-				pointNearSkipFailed_ = true;
-				return false;
-			}
-		}
-		if (a_alpha && !pointNearSkipAlphaPipeline_)
-			return false;
-		if (!pointNearSkip_ || pointNearSkipWidth_ != a_width || pointNearSkipHeight_ != a_height) {
-			if (pointNearSkip_)
-				Retire(pointNearSkip_, 0, nullptr);
-			if (pointNearSkipReadback_)
-				Retire(pointNearSkipReadback_, 0, nullptr);
-			pointNearSkip_.Reset();
-			pointNearSkipReadback_.Reset();
-			const std::uint64_t pixels = static_cast<std::uint64_t>(a_width) * a_height;
-			pointNearSkip_ = CreateBuffer((kPointNearSkipBase + pixels) * sizeof(std::uint32_t), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
-			pointNearSkipReadback_ = CreateBuffer(pixels * sizeof(std::uint32_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
-			if (!pointNearSkip_ || !pointNearSkipReadback_) {
-				pointNearSkip_.Reset();
-				pointNearSkipReadback_.Reset();
-				pointNearSkipFailed_ = true;
-				logger::warn("[RayTracing] The point-light near-skip capture buffers could not be created; captures go on without that record");
-				return false;
-			}
-			pointNearSkipWidth_ = a_width;
-			pointNearSkipHeight_ = a_height;
-		}
-		return true;
-	}
-
-	bool Backend::ReadPointNearSkip(std::uint32_t a_width, std::uint32_t a_height, std::vector<std::uint8_t>& o_words)
-	{
-		RecScope rec_(recorder_, RecOp::ReadPointNearSkip, a_width, a_height);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
-		// (50i) The last PL_NEARSKIP trace's words (after it completed): the slot bits where the word carries that trace's frame tag, else 0
-		// (pixels that trace did not reach keep an older frame's word).
-		if (!pointNearSkipRecorded_ || !pointNearSkipReadback_ || a_width != pointNearSkipWidth_ || a_height != pointNearSkipHeight_)
-			return false;
-		const std::size_t pixels = static_cast<std::size_t>(a_width) * a_height;
-		void* mapped = nullptr;
-		const D3D12_RANGE range{ 0, pixels * sizeof(std::uint32_t) };
-		if (FAILED(pointNearSkipReadback_->Map(0, &range, &mapped)) || !mapped)
-			return false;
-		o_words.resize(pixels * sizeof(std::uint32_t));
-		const auto* src = static_cast<const std::uint32_t*>(mapped);
-		auto* dst = reinterpret_cast<std::uint32_t*>(o_words.data());
-		for (std::size_t i = 0; i < pixels; ++i)
-			dst[i] = (src[i] >> 16u) == pointNearSkipTag_ ? (src[i] & 0x3Fu) : 0u;
-		const D3D12_RANGE none{ 0, 0 };
-		pointNearSkipReadback_->Unmap(0, &none);
-		return true;
 	}
 
 	void Backend::SetPointFault(std::string a_reason)
@@ -1975,7 +1896,7 @@ namespace RayTracingRT
 		D3D12_RESOURCE_BARRIER pre = Transition(hairLayer_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		a_list->ResourceBarrier(1, &pre);
 		TsBegin(a_list, ContextIndex(a_context), Schedule::TsLayout::Pair::kHair);  // (S3.3 C3) after the PLIdx barrier and the layer's transition: exact
-		// Every root parameter set here (the point trace may have run the variant without the alpha roots, or the near-skip counter copy at root 4).
+		// Every root parameter set here (the point trace may have run the variant without the alpha roots).
 		a_list->SetComputeRootSignature(pointRootSignature_.Get());
 		a_list->SetPipelineState(a_context.pointCounted && countHairPipeline_ ? countHairPipeline_.Get() : hairPipeline_.Get());  // (S3.1a C5)
 		a_list->SetComputeRoot32BitConstants(0, sizeof(PointTraceConstants) / 4, &constants, 0);
@@ -2236,13 +2157,6 @@ namespace RayTracingRT
 			Retire(pointCounter_, 0, nullptr);
 		if (pointCounterReadback_)
 			Retire(pointCounterReadback_, 0, nullptr);
-		if (pointNearSkip_)  // (50i)
-			Retire(pointNearSkip_, 0, nullptr);
-		if (pointNearSkipReadback_)
-			Retire(pointNearSkipReadback_, 0, nullptr);
-		pointNearSkip_.Reset();
-		pointNearSkipReadback_.Reset();
-		pointNearSkipRecorded_ = false;
 		pointCounter_.Reset();
 		pointCounterReadback_.Reset();
 		pointVis_ = {};
@@ -2549,7 +2463,7 @@ namespace RayTracingRT
 
 	std::function<std::vector<SelfTestReport::Item>()> Backend::SelfTestLazyJob()
 	{
-		// (54e) The device self-test: the pipeline states made on first use (Capture Shadow Pipeline Frames' near-skip record, the 53z debug variants).
+		// (54e) The device self-test: the pipeline states made on first use (the 53z debug variants).
 		// Made ones are reported as they are; the others are created with the same root signatures and dropped. Creating them takes seconds (about
 		// 2.8 s on an RTX 4070 Ti SUPER, warm driver cache), so this runs on a worker thread (pipeline creation is free-threaded; the job holds its
 		// own references to the device and root signatures, and the bytecode is static).
@@ -2562,8 +2476,6 @@ namespace RayTracingRT
 			std::size_t size;
 		};
 		std::vector<Entry> entries = {
-			{ "point near-skip", pointNearSkipPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsNearSkipCS, sizeof(g_TracePointLightsNearSkipCS) },
-			{ "point near-skip cut-outs", pointNearSkipAlphaPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsNearSkipAlphaCS, sizeof(g_TracePointLightsNearSkipAlphaCS) },
 			{ "debug sun", dbgSunPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugCS, sizeof(g_TraceShadowsDebugCS) },
 			{ "debug sun cut-outs", dbgSunAlphaPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugAlphaCS, sizeof(g_TraceShadowsDebugAlphaCS) },
 			{ "debug sun characters", dbgSunCharPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugCharCS, sizeof(g_TraceShadowsDebugCharCS) },
@@ -2809,33 +2721,16 @@ namespace RayTracingRT
 		// records are in this context's copy (a_alphaFrame); every other frame runs exactly the 46b shader (cut-outs culled).
 		const bool alpha = pl.alpha && a_alphaFrame && pointAlphaPipeline_ && alphaUv_ && a_context.alphaInfoBuffer;
 		pointAlphaLastFrame_ = alpha;
-		// (50i) Capture Shadow Pipeline Frames: the PL_NEARSKIP variant (same root signature: the larger counter copy at root u2). The counter
-		// words are copied in before and back after, so the F7 counts go on as with the normal variant.
-		const bool nearSkip = pl.nearSkip && EnsurePointNearSkip(a_input.renderWidth, a_input.renderHeight, alpha);
-		pointNearSkipRecorded_ = nearSkip;
-		if (nearSkip) {
-			pointNearSkipTag_ = static_cast<std::uint32_t>(pl.constants.params[1]) & 1023u;  // the frame (older recordings carry bits above it)
-			D3D12_RESOURCE_BARRIER pre[2] = { Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
-				Transition(pointNearSkip_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST) };
-			a_list->ResourceBarrier(2, pre);
-			a_list->CopyBufferRegion(pointNearSkip_.Get(), 0, pointCounter_.Get(), 0, sizeof(std::uint32_t) * kPointNearSkipBase);
-			D3D12_RESOURCE_BARRIER post[2] = { Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-				Transition(pointNearSkip_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) };
-			a_list->ResourceBarrier(2, post);
-		}
 		a_list->SetComputeRootSignature(pointRootSignature_.Get());
-		// (53z) The debug variant of the same shader (PL_DEBUG: the production trace with its output path) while a debug tool runs (the capture-only
-		// near-skip record keeps precedence).
-		ID3D12PipelineState* dbgPoint = (dbgFrameNow_ && !nearSkip) ? (alpha ? dbgPointAlphaPipeline_.Get() : dbgPointPipeline_.Get()) : nullptr;
+		// (53z) The debug variant of the same shader (PL_DEBUG: the production trace with its output path) while a debug tool runs.
+		ID3D12PipelineState* dbgPoint = dbgFrameNow_ ? (alpha ? dbgPointAlphaPipeline_.Get() : dbgPointPipeline_.Get()) : nullptr;
 		// (S3.1a C5) Count Unanswered Lights: the count variant of the pipeline chosen (not beside a debug tool: the debug variants carry no counters).
-		const std::size_t countVariant = (nearSkip ? 2u : 0u) + (alpha ? 1u : 0u);
+		const std::size_t countVariant = alpha ? 1u : 0u;
 		const bool count = countWanted_ && !dbgPoint && EnsureCountPipelines() && countPointPipeline_[countVariant];
 		a_context.pointCounted = count;
 		countPointLast_ = count;
 		if (count)
 			a_list->SetPipelineState(countPointPipeline_[countVariant].Get());
-		else if (nearSkip)
-			a_list->SetPipelineState(alpha ? pointNearSkipAlphaPipeline_.Get() : pointNearSkipPipeline_.Get());
 		else if (dbgPoint)
 			a_list->SetPipelineState(dbgPoint);
 		else
@@ -2844,7 +2739,7 @@ namespace RayTracingRT
 		a_list->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
 		a_list->SetComputeRootDescriptorTable(2, a_table);  // (46f) this context's copy of the point table
 		a_list->SetComputeRootShaderResourceView(3, a_context.pointBuffer->GetGPUVirtualAddress());
-		a_list->SetComputeRootUnorderedAccessView(4, (nearSkip ? pointNearSkip_ : pointCounter_)->GetGPUVirtualAddress());
+		a_list->SetComputeRootUnorderedAccessView(4, pointCounter_->GetGPUVirtualAddress());
 		// (50b) Blue-Noise Sampling: the upload buffer of a copy recorded in an earlier list goes now (this list orders after it on our
 		// queue); a pending copy goes out first in this list (the buffer is promoted from COMMON to COPY_DEST, then made a shader resource).
 		// (50d) t10 is in the point table (a null raw view until the buffer exists; the shader reads t10 only with kFlagBlueNoise).
@@ -3019,18 +2914,6 @@ namespace RayTracingRT
 		RecordHairPass(a_list, a_context, a_input, true, true, a_alphaFrame, a_table);
 		if (timestampHeap_)
 			a_list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase + 1);
-		if (nearSkip) {
-			// (50i) The counter words back into the real counter, the per-pixel words into the read-back.
-			D3D12_RESOURCE_BARRIER pre[2] = { Transition(pointNearSkip_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
-				Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST) };
-			a_list->ResourceBarrier(2, pre);
-			a_list->CopyBufferRegion(pointCounter_.Get(), 0, pointNearSkip_.Get(), 0, sizeof(std::uint32_t) * kPointNearSkipBase);
-			a_list->CopyBufferRegion(pointNearSkipReadback_.Get(), 0, pointNearSkip_.Get(), sizeof(std::uint32_t) * kPointNearSkipBase,
-				sizeof(std::uint32_t) * static_cast<std::uint64_t>(pointNearSkipWidth_) * pointNearSkipHeight_);
-			D3D12_RESOURCE_BARRIER post[2] = { Transition(pointNearSkip_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-				Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) };
-			a_list->ResourceBarrier(2, post);
-		}
 		// The ray counter's value after this frame, into this context's read-back slot.
 		D3D12_RESOURCE_BARRIER toCopy = Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		a_list->ResourceBarrier(1, &toCopy);
@@ -4513,11 +4396,6 @@ namespace RayTracingRT
 		if (pointCounterReadback_ && pointCounterMapped_)
 			pointCounterReadback_->Unmap(0, nullptr);
 		pointCounterMapped_ = nullptr;
-		pointNearSkip_.Reset();  // (50i)
-		pointNearSkipReadback_.Reset();
-		pointNearSkipPipeline_.Reset();
-		pointNearSkipAlphaPipeline_.Reset();
-		pointNearSkipRecorded_ = false;
 		pointCounter_.Reset();
 		pointCounterReadback_.Reset();
 		pointVis_ = {};
@@ -5327,7 +5205,7 @@ namespace RayTracingRT
 				stats_.hairFilledPerFrame = perFrame(kHairFilledWord);
 				stats_.hairFallbackPerFrame = perFrame(kHairFallbackWord);
 				stats_.hairLampFallbackPerFrame = perFrame(kHairLampFallbackWord);
-				for (std::uint32_t i = 0; i < Stats::kSegCounters; ++i) {  // (U2-3) the ray segment's counters (the PL_NEARSKIP variants leave them: their frames count 0)
+				for (std::uint32_t i = 0; i < Stats::kSegCounters; ++i) {  // (U2-3) the ray segment's counters
 					stats_.segPerFrame[Stats::kSegPoint][i] = perFrame(kPointSegWord + i);
 					stats_.segPerFrame[Stats::kSegHair][i] = perFrame(kHairSegWord + i);
 				}

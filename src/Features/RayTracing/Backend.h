@@ -557,8 +557,6 @@ namespace RayTracingRT
 		// (48a) Lights per pixel 5 - 6 (the caller sets the shader's wide flags): slots 4 - 5 are written to the wide texture (u4; with
 		// reproject, last frame's is copied to t9 first). Only when PointWideReady().
 		bool wide = false;
-		// (50i) Capture Shadow Pipeline Frames: the PL_NEARSKIP variant this frame (near-skip record; ReadPointNearSkip).
-		bool nearSkip = false;
 		// (50l) Stable Light Choice: Same Surface Only: this trace's DepthMask is copied (render area) into the previous-depth texture after
 		// the trace (the next trace reads it at t11 when the caller sets the shader's flag). Only when EnsurePointDepthPrev() succeeded.
 		bool depthPrevCopy = false;
@@ -1214,7 +1212,7 @@ namespace RayTracingRT
 		/// (54o) The same queue for a root signature or pipeline state made on demand (CreateRootSig, CreatePso outside the deferred set): a task the
 		/// calling thread waits for. null (the tools): made on the calling thread.
 		static inline void (*psoRunNow)(const char* a_name, std::function<void()> a_run) = nullptr;
-		/// (54o) Every D3D12 compute pipeline state of the backend is made here (start-up set, and on demand: count, near-skip, debug tools,
+		/// (54o) Every D3D12 compute pipeline state of the backend is made here (start-up set, and on demand: count, debug tools,
 		/// self-test). a_name: for the log, the timings and the visible-frame compile counter.
 		HRESULT CreatePso(const D3D12_COMPUTE_PIPELINE_STATE_DESC& a_desc, ComPtr<ID3D12PipelineState>& o_pso, const char* a_name);
 		/// (54o) Every root signature of the backend is made here (timed, reported like the pipeline states).
@@ -1545,7 +1543,7 @@ namespace RayTracingRT
 			skinKeep_ = a_on;
 		}
 		/// (S3.1a C5, s31-definitions S31.2) Diagnostics > Count Unanswered Lights (not saved, default off): on = the count variants
-		/// (TracePointLights{,Alpha,NearSkip,NearSkipAlpha}Count, TraceHairCount, TraceReflectMat{,Alpha}Count; the production shaders plus
+		/// (TracePointLights{,Alpha}Count, TraceHairCount, TraceReflectMat{,Alpha}Count; the production shaders plus
 		/// RT_COUNT_UNANSWERED, outputs byte-equal: tools gate (cnt)) replace production, created on first use. Not recorded (the replay sets it
 		/// with --switch countUnanswered).
 		void SetCountUnanswered(bool a_on) { countWanted_ = a_on; }
@@ -1727,10 +1725,6 @@ namespace RayTracingRT
 		bool EnsurePointWideTextures();
 		void ReleasePointWideTextures();
 		[[nodiscard]] bool PointWideReady() const { return pointWide_.resource12 != nullptr; }
-		/// (50i) The last point trace wrote the near-skip record (PL_NEARSKIP). ReadPointNearSkip: its per-pixel slot bits (R32_UINT, 0 where
-		/// the pixel was not written by that trace), after the trace completed (the caller waits: WaitSubmitted).
-		[[nodiscard]] bool PointNearSkipRecorded() const { return pointNearSkipRecorded_; }
-		bool ReadPointNearSkip(std::uint32_t a_width, std::uint32_t a_height, std::vector<std::uint8_t>& o_words);
 		/// (53z) The debug tools' per-pixel record (Shaders/DebugTools.hlsli DbgPixel; D3D11 views, null until a debug frame made it). D3D11 reads it
 		/// after WaitForTrace and clears it (the UAV) once drawn, so pixels a later trace does not reach read "not written".
 		[[nodiscard]] ID3D11ShaderResourceView* DebugPixelSRV() const { return dbgPixel_.srv11.Get(); }
@@ -1789,7 +1783,7 @@ namespace RayTracingRT
 		[[nodiscard]] bool DebugToolsFailed() const { return dbgFailed_; }
 		/// (54r F4) The debug variants are still being made in the compile queue (the view shows nothing yet; the production trace runs).
 		[[nodiscard]] bool DebugToolsPreparing() const { return dbgPreparing_; }
-		/// (54r F4) Any diagnostic pipeline (debug tools, count variants, near-skip record, the self-test's known-answer trace) still in the queue.
+		/// (54r F4) Any diagnostic pipeline (debug tools, count variants, the self-test's known-answer trace) still in the queue.
 		[[nodiscard]] bool DiagnosticsPreparing() const;
 		/// (53z) Frees the per-pixel texture and the probe buffers (the tools were switched off). Render thread.
 		void ReleaseDebugTools();
@@ -3319,13 +3313,6 @@ namespace RayTracingRT
 		ComPtr<ID3D12RootSignature> pointRootSignature_;
 		ComPtr<ID3D12PipelineState> pointPipeline_;
 		ComPtr<ID3D12PipelineState> pointAlphaPipeline_;  // (46c) TracePointLightsCS with RT_ALPHA
-		// (50i) Capture Shadow Pipeline Frames: the near-skip record (TracePointLightsCS PL_NEARSKIP, same root signature, created on first use),
-		// a copy of the ray counter followed by one word per pixel (bound at root u2 for those traces), and its read-back.
-		ComPtr<ID3D12PipelineState> pointNearSkipPipeline_, pointNearSkipAlphaPipeline_;
-		ComPtr<ID3D12Resource> pointNearSkip_, pointNearSkipReadback_;
-		std::uint32_t pointNearSkipWidth_ = 0, pointNearSkipHeight_ = 0, pointNearSkipTag_ = 0;
-		bool pointNearSkipRecorded_ = false, pointNearSkipFailed_ = false;
-		bool EnsurePointNearSkip(std::uint32_t a_width, std::uint32_t a_height, bool a_alpha);
 		// (53z) Ray-tracing occluder diagnostics (RayProbe.h). The debug variants share the sun / point root signatures (their extra views are
 		// more ranges in the existing tables: no root-signature DWORD added); made on the first debug frame, a failure only disables the tools.
 		ComPtr<ID3D12PipelineState> dbgPointPipeline_, dbgPointAlphaPipeline_;
@@ -3363,14 +3350,14 @@ namespace RayTracingRT
 		std::uint64_t hairLayerBytes_ = 0;
 		ComPtr<ID3D12PipelineState> hairPipeline_;  // (53aj) TraceHairCS (point root signature)
 		bool sunTransmitRead_ = false;  // (A2) SunTransmitRead
-		// (S3.1a C5) Count Unanswered Lights: the count variants (point: plain, alpha, near-skip, near-skip alpha; reflection Mat: plain, alpha),
+		// (S3.1a C5) Count Unanswered Lights: the count variants (point: plain, alpha; reflection Mat: plain, alpha),
 		// created on first use (EnsureCountPipelines); the switch, a creation failure and its reason, the last submissions' state.
-		ComPtr<ID3D12PipelineState> countPointPipeline_[4], countHairPipeline_, countReflectPipeline_[2];
+		ComPtr<ID3D12PipelineState> countPointPipeline_[2], countHairPipeline_, countReflectPipeline_[2];
 		bool countWanted_ = false, countCreated_ = false, countFailed_ = false;
 		std::string countFailReason_;
 		bool countPointLast_ = false, countReflectLast_ = false;
 		bool EnsureCountPipelines();
-		// (54r F4) THE entry of every diagnostic pipeline state and root signature (the debug tools, the count variants, the near-skip record, the
+		// (54r F4) THE entry of every diagnostic pipeline state and root signature (the debug tools, the count variants, the
 		// self-test's known-answer trace): made as a task of the one compile queue (psoSubmit), never on the render thread. Until it is in, its
 		// caller goes on without it (the production trace runs, the menu says "preparing"). The tools (no psoSubmit) make it at once, as before.
 		struct DiagJob
@@ -3392,10 +3379,10 @@ namespace RayTracingRT
 		DiagReady DiagnosticPso(std::shared_ptr<DiagJob>& io_job, ComPtr<ID3D12PipelineState>& io_pso, ID3D12RootSignature* a_root, const void* a_code, std::size_t a_size,
 			const char* a_name);
 		DiagReady DiagnosticRootSig(std::shared_ptr<DiagJob>& io_job, ComPtr<ID3D12RootSignature>& io_root, ID3DBlob* a_blob, const char* a_name);
-		std::shared_ptr<DiagJob> dbgJobs_[6], countJobs_[7], nearSkipJobs_[2], knownAnswerJobs_[2];  // their jobs (null: not asked yet)
-		ComPtr<ID3D12RootSignature> knownAnswerRoot_;                                               // (54r F4) the self-test's known-answer trace
+		std::shared_ptr<DiagJob> dbgJobs_[6], countJobs_[5], knownAnswerJobs_[2];  // their jobs (null: not asked yet)
+		ComPtr<ID3D12RootSignature> knownAnswerRoot_;                              // (54r F4) the self-test's known-answer trace
 		ComPtr<ID3D12PipelineState> knownAnswerPso_;
-		bool dbgPreparing_ = false, countPreparing_ = false, nearSkipPreparing_ = false;            // the last request found a job still in the queue
+		bool dbgPreparing_ = false, countPreparing_ = false;                        // the last request found a job still in the queue
 		void ResetDiagnosticJobs();
 		bool hairRecorded_ = false;
 		// (53ax) Was R32G32_UINT (53aj): not D3D11-shareable (FORMAT_SUPPORT2 lacks SHAREABLE, CreateTexture2D E_INVALIDARG on the RTX 4070 Ti
@@ -3438,10 +3425,6 @@ namespace RayTracingRT
 		static constexpr std::uint32_t kSunReadWords = 8;  // (U1-3) the sun counter (TraceShadowsCS u3): 0 no-answer pixels, 1 filled, 2 fallen back; (U2-3) 3 - 7 the segment's counters
 		static_assert(kHairLampFallbackWord < kPointCounterWords);
 		static_assert(kHairSegWord + 5 <= kPointCounterWords);
-		// (50i) PL_NEARSKIP's per-pixel words start here in its larger copy of the counter (TracePointLightsCS kNearSkipWordBase): the words before it
-		// are copied in and back; (U1-3) the no-answer words 384 - 387 stay in the real counter (the PL_NEARSKIP variants do not count them).
-		static constexpr std::uint32_t kPointNearSkipBase = 384;
-		static_assert(kPointNearSkipBase <= kPointNoAnswerWord);
 		static_assert(kPointBeamBase + kPointBeamSlots * 2 <= kPointCoverageBase && kPointCoverageBase + kPointBeamSlots * 2 <= kPointCounterWords);
 		static_assert(kPointBeamBase + kPointBeamSlots * 2 <= kPointPairWordBase && kPointPairWordBase + kPointPairs <= kPointCoverageBase);  // (53s)
 		static_assert(kPointOpeningWordBase >= 10 && kPointOpeningWordBase + kPointOpeningWords <= kPointBeamBase);  // (53am) words 0 - 7 the counts, 8 / 9 (53aj) TraceHairCS

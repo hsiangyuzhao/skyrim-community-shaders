@@ -7362,7 +7362,6 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointNextWide = wide;  // (50f) pointWideTraced follows once this trace is submitted (CommitPointTraceState)
 	pointWideThisFrame = wide;
 	pointInput.wide = wide;
-	pointInput.nearSkip = pointCapture.Wants();  // (50i) the capture-only near-skip record (Capture Shadow Pipeline Frames)
 	auto& c = pointInput.constants;
 	std::memcpy(c.invViewProj, a_input.constants.invViewProj, sizeof(c.invViewProj));
 	std::copy_n(a_input.constants.renderSize, 4, c.renderSize);
@@ -8138,14 +8137,6 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, const std::str
 		m["emitter_radius"] = pointEmitterRadius;
 	}
 	pointCapture.BeforeDispatch(globals::state->frameCount, d);
-	// (50i) The trace's near-skip record (TracePointLightsCS PL_NEARSKIP): per pixel the frame, and no slots (every character ray starts at TMin 0).
-	// Read after the D3D12 work completed (a CPU wait: captures stutter anyway).
-	if (backend.PointNearSkipRecorded()) {
-		backend.WaitSubmitted(2000);
-		std::vector<std::uint8_t> words;
-		if (backend.ReadPointNearSkip(pending.width, pending.height, words))
-			pointCapture.AttachData(globals::state->frameCount, "NearSkip", "x1", DXGI_FORMAT_R32_UINT, pending.width, pending.height, std::move(words));
-	}
 }
 
 json RayTracing::PointCaptureFrameState() const

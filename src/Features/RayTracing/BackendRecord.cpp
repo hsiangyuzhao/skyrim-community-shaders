@@ -50,7 +50,7 @@ namespace RayTracingRT
 			"CreateSkinAlphaInfo", "UpdateSkinRest", "RetainMaterial", "ReleaseSkinResources", "ClearSkinFault", "SetSkinKeep", "TakeSkinGroupEvents",
 			"CreateWindSource", "ReleaseWindSource", "CreateWindBlas", "SetWindPose", "SetWindCull", "SetWindLate", "ReleaseWindResources", "ClearWindFault",
 			"EnsurePointTextures", "ReleasePointResources", "ClearPointFault", "EnsureHairLayer", "ReleaseHairLayer", "ResetHairLayerFailure",
-			"EnsurePointWaterTextures", "ReleasePointWaterTextures", "EnsurePointWideTextures", "ReleasePointWideTextures", "ReadPointNearSkip", "TakeProbeResult",
+			"EnsurePointWaterTextures", "ReleasePointWaterTextures", "EnsurePointWideTextures", "ReleasePointWideTextures", "RetiredCaptureRead", "TakeProbeResult",
 			"ReleaseDebugTools", "EnsurePointDepthPrev", "ReleasePointDepthPrev", "EnsurePointRemainderTexture", "ReleasePointRemainderTexture",
 			"EnsurePointBlueNoise", "EnsureAOTextures", "ReleaseAOResources", "EnsureAONormalTexture", "ReleaseAONormalTexture", "EnsureAOBentTexture",
 			"ReleaseAOBentTexture", "ClearAOFault", "EnsureReflectTextures", "ReleaseReflectResources", "EnsureReflectWaterTexture", "ReleaseReflectWaterTexture",
@@ -605,7 +605,7 @@ namespace RayTracingRT
 			a_w.Pod<std::uint8_t>(pl->reproject ? 1 : 0);
 			a_w.Raw(pl->reprojectMatrix, sizeof(pl->reprojectMatrix));
 			a_w.Pod<std::uint8_t>(pl->wide ? 1 : 0);
-			a_w.Pod<std::uint8_t>(pl->nearSkip ? 1 : 0);
+			a_w.Pod<std::uint8_t>(0);  // an unused byte of the format: always 0
 			a_w.Pod<std::uint8_t>(pl->depthPrevCopy ? 1 : 0);
 			a_w.Pod<std::uint8_t>(pl->depthPrevRead ? 1 : 0);
 			a_w.Pod<std::uint8_t>(pl->remainder ? 1 : 0);
@@ -1089,7 +1089,7 @@ namespace RayTracingRT
 			pl.reproject = a_r.Pod<std::uint8_t>() != 0;
 			a_r.Raw(pl.reprojectMatrix, sizeof(pl.reprojectMatrix));
 			pl.wide = a_r.Pod<std::uint8_t>() != 0;
-			pl.nearSkip = a_r.Pod<std::uint8_t>() != 0;
+			(void)a_r.Pod<std::uint8_t>();  // the unused byte (older recordings of a capture hold 1)
 			pl.depthPrevCopy = a_r.Pod<std::uint8_t>() != 0;
 			pl.depthPrevRead = a_r.Pod<std::uint8_t>() != 0;
 			pl.remainder = a_r.Pod<std::uint8_t>() != 0;
