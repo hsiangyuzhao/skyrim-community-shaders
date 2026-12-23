@@ -2814,7 +2814,7 @@ namespace RayTracingRT
 		const bool nearSkip = pl.nearSkip && EnsurePointNearSkip(a_input.renderWidth, a_input.renderHeight, alpha);
 		pointNearSkipRecorded_ = nearSkip;
 		if (nearSkip) {
-			pointNearSkipTag_ = static_cast<std::uint32_t>(pl.constants.params[1]) & 1023u;  // (53ay) params[1] carries the 53ay word above the frame
+			pointNearSkipTag_ = static_cast<std::uint32_t>(pl.constants.params[1]) & 1023u;  // the frame (older recordings carry bits above it)
 			D3D12_RESOURCE_BARRIER pre[2] = { Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
 				Transition(pointNearSkip_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST) };
 			a_list->ResourceBarrier(2, pre);
@@ -5317,8 +5317,6 @@ namespace RayTracingRT
 				stats_.pointWindowDisplacePerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[7] - pointCounterWords_[7]) / frames);
 				stats_.hairRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[8] - pointCounterWords_[8]) / frames);  // (53aj)
 				stats_.hairPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[9] - pointCounterWords_[9]) / frames);
-				stats_.ayBodyPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[10] - pointCounterWords_[10]) / frames);  // (53ay)
-				stats_.ayAddedPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[11] - pointCounterWords_[11]) / frames);
 				stats_.azHairBudgetRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[12] - pointCounterWords_[12]) / frames);  // (53az)
 				stats_.azPointBudgetPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[13] - pointCounterWords_[13]) / frames);
 				stats_.azUnreadablePerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[14] - pointCounterWords_[14]) / frames);

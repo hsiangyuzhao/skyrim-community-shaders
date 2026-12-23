@@ -453,7 +453,7 @@ namespace RayTracingRT
 	{
 		float invViewProj[16];
 		float toSun[4];      // xyz, w = tan(cone half angle)
-		float params[4];     // rays, frame + 1024 x the rules word, flags (bit pattern), max ray length
+		float params[4];     // rays, frame, flags (bit pattern), max ray length
 		float renderSize[4]; // w, h, 1/w, 1/h
 		float rect[4];       // camera-relative xy min / max
 		float bias[4];       // the coverage probe's match tolerance (constant, per unit of distance) and length; w unused (kept: the layout does not move)
@@ -469,7 +469,7 @@ namespace RayTracingRT
 		float invViewProj[16];
 		float renderSize[4];  // w, h, 1/w, 1/h
 		float rect[4];        // camera-relative xy min / max
-		float params[4];      // sources to scan ((53t) + 256 x the kBody2* word), frame + 1024 x the rules word, flags (bit pattern), K + the kParam* bits
+		float params[4];      // sources to scan ((53t) + 256 x the kBody2* word), frame, flags (bit pattern), K + the kParam* bits
 		float bias[4];        // x / y / z unused (kept: the layout does not move), w emitter radius
 		float extra[4];       // least traced share, least absolute contribution, least share of the sun light at a sunlit pixel, carrier clearance
 		float spheres[8];     // character bounds, as TraceConstants::spheres
@@ -589,13 +589,11 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kHairFlagSun = 2u;
 	inline constexpr std::uint32_t kHairFlagFirstPerson = 4u;
 	// 8u: (53aj draft) the 3 x 3 group filter, removed (TraceHairCS header).
-	inline constexpr std::uint32_t kHairFlagStoch = 16u;
+	// 16u, bits 16 and 17 stay unused (older recordings carry them).
 	inline constexpr std::uint32_t kHairFlagOwn = 32u;       // TraceHairCS kHairOwn: hair receivers (Hair: Own Shadow Rays)
 	inline constexpr std::uint32_t kHairFlagTrans = 64u;     // kHairTrans: skin receivers, transmission visibility (Advanced Skin B5)
-	// (53al2) Hair Shadow Density: TraceHairCS kHairDensity, the density x 255 in bits 8 - 15 of the same word (Params.x is a bit pattern).
-	inline constexpr std::uint32_t kHairFlagDensity = 0x10000u;  // (53ap) bit 16 (32 / 64: Own / Trans; 8 - 15: the density)
+	// (53al2) Hair Shadow Density: the density x 255 in bits 8 - 15 of the same word (Params.x is a bit pattern).
 	inline constexpr std::uint32_t kHairDensityShift = 8u;
-	inline constexpr std::uint32_t kHairFlagTransmit = 0x20000u;  // (53ax) TraceHairCS kHairTransmit: coverage candidates by transmittance
 	inline constexpr std::uint32_t kHairSkinReliefShift = 19u;    // (contract T) TraceHairCS bits 19 - 26: SkinReliefCode, thousandths of a unit
 	inline constexpr std::uint32_t kPointReprojectRecord = 64;  // (47z) TracePointLightsCS kReprojectRecord (after the 64 sources)
 	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the reprojection record)
@@ -1000,7 +998,6 @@ namespace RayTracingRT
 		// kSegReflect (reflection words 10 - 14), kSegFog (fog words 8 - 12, per read-back: the fog kernels count no frames of their own).
 		static constexpr std::size_t kSegSun = 0, kSegPoint = 1, kSegHair = 2, kSegAO = 3, kSegReflect = 4, kSegFog = 5, kSegPasses = 6, kSegCounters = 5;
 		std::array<std::array<std::int64_t, kSegCounters>, kSegPasses> segPerFrame{ { { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 }, { -1, -1, -1, -1, -1 } } };
-		std::int64_t ayBodyPixelsPerFrame = -1, ayAddedPixelsPerFrame = -1;  // (53ay) words 10 / 11: body pixels; 11 is not counted by the trace
 		std::int64_t azHairBudgetRaysPerFrame = -1, azPointBudgetPerFrame = -1, azUnreadablePerFrame = -1;  // (53az) words 12 / 13 / 14
 		// (50f) Word 3 (pixels with a traced light) is counted on every point trace now. The newest read-back: the point trace it belongs to
 		// (PointLightInput serial, 0 = none yet) and how many traces it covered (1 = that trace's own count, contexts are collected in

@@ -40,7 +40,7 @@ struct PLConstants
 	row_major float4x4 InvViewProj;  // FrameBuffer::CameraViewProjInverse (jittered, as the shadow mask used)
 	float4 RenderSize;               // xy render size, zw 1 / size
 	float4 Rect;                     // camera-relative xy min / max of the traced area
-	float4 Params;                   // x sources to scan + 256 x the kBody2* word, y frame + 1024 x the rules word, z flags (asuint), w K (bits 0 - 2) + the kParam* bits
+	float4 Params;                   // x sources to scan + 256 x the kBody2* word, y frame, z flags (asuint), w K (bits 0 - 2) + the kParam* bits
 	float4 Bias;                     // x / y / z unused (kept: the layout does not move), w emitter radius
 	float4 Extra;                    // x least share of the pixel's point light that is traced, y least absolute contribution,
 	                                 // z least share of the sun's light at a sunlit pixel (the sun gate), (46q) w carrier clearance
@@ -268,7 +268,7 @@ static const uint kFlagBodyLamp = 134217728u;
 static const float kBodyRankWrap = 1.0;
 static const float kBodyFirst = 1.0e30;  // the rank value of a first-ranked light (x 1 + intensity / 1000, capped)
 // A second flag word, Params.x bits 8 and up (Params.x = the sources to scan + 256 x these flags, scan <= 64; exact in a float up to bit 15). Read
-// here: kBody2Cloth, kBody2DebugNormal, kBody2HairStoch; RayTracing.cpp kPointBody2* sends more bits, which no trace reads.
+// here: kBody2Cloth, kBody2DebugNormal; RayTracing.cpp kPointBody2* sends more bits, which no trace reads.
 // kBody2Cloth "Hair and Clothing: Same as Skin": only marks clothCand -- a pixel inside a traced character's bounds that is no body pixel -- for the Ray
 // Probe's record and the debug view Character Smooth Normal.
 static const uint kBody2Cloth = 8u;
@@ -277,28 +277,21 @@ static const uint kBody2Cloth = 8u;
 // 0xFF (source 127: no light, the denoisers' debug branch shows PLVis there); 16-pixel columns alternate between the smooth reference normal
 // (Ns; magenta = none there: the flat triangle's, or a cut-out) and the depth-fit normal bodyN.
 static const uint kBody2DebugNormal = 32u;
-// (53af) Own Hair: Partial Transmission (Visibility.hlsli kVisHairStoch).
-static const uint kBody2HairStoch = 8192u;
-// (53al) Params.w above K (bits 0 - 2): Hair Shadow Density (the density x 255 in bits 5 - 12) and Own Clothing Cut-outs: Average Coverage
-// (Visibility.hlsli g_visHairDensity / g_visClothCov; RayTracing.cpp kPointParamHairDensity / kPointParamClothCov).
-static const uint kParamHairDensity = 8u;
-static const uint kParamClothCov = 16u;
-// (53ax) Params.w bit 14: deterministic transmittance for the coverage candidates (Visibility.hlsli g_visTransmit; not sent with "Clothing and Hair
-// Shadows: Stochastic (Old)" on: they block per ray); bits 15 - 22: Own Clothing Cut-outs: Shadow Strength x 255 (g_visClothStrength).
-static const uint kParamTransmit = 16384u;
+// Params.w above K (bits 0 - 2): Hair Shadow Density x 255 in bits 5 - 12 (Visibility.hlsli g_visHairDensity), Own Clothing Cut-outs: Shadow Strength
+// x 255 in bits 15 - 22 (g_visClothStrength). Bits 3, 4, 13 and 14 stay unused (older recordings carry them).
+static const uint kParamHairDensityShift = 5u;
 static const uint kParamClothStrengthShift = 15u;
-static bool g_visTransmitOn = false;  // set once in main; SlotRaySeg arms g_visTransmit around its rays only
 // (53ax) Params.w bit 23: Direct Fills: Own-Body Shadow Toward the Lamp (SlotRaySeg aimLamp; RayTracing.cpp kPointParamAimOwnLamp).
 static const uint kParamAimOwnLamp = 8388608u;
 static bool g_aimOwnLamp = false;
 static uint g_cntBudgetRays = 0u;  // (53az) this pixel's samples whose rays went past the cut-out budget
-// (53ay) Params.y = the frame (0 - 1023) + 1024 x the rules word (Visibility.hlsli g_visAy).
+// Params.y = the frame (0 - 1023); older recordings carry bits above it.
 uint PLFrame()
 {
 	return uint(C.Params.y) & 1023u;
 }
 static const float kClothBoundsMargin = 8.0;  // (item 4) the character spheres grown by this much for the probe test
-static const uint kAyBodyWord = 10u;   // (53ay) RayCounter word [10]: body pixels
+static const uint kAyBodyWord = 10u;   // (53ay) RayCounter word [10]: body pixels, added to whatever the word holds (the opening probe's first word is the same one: kOpeningWordBase)
 static const uint kAzHairBudgetWord = 12u;  // (53az) RayCounter words: [12] hair-pass rays past the cut-out budget (TraceHairCS),
 static const uint kAzBudgetWord = 13u;      //   [13] point samples past it, [14] unreadable cut-out records met (point + hair pass)
 static const uint kAzUnreadWord = 14u;
@@ -399,7 +392,7 @@ static const float kBeamBlockerRange = 2048.0;
 // (46c) Alpha-tested instances (instance ID = 1 + record), as TraceShadowsCS RT_ALPHA: a candidate blocks when the
 // alpha of its texture at the hit passes the shape's test.
 static const uint kAlphaCandidateBudget = 24u;  // per ray; past it the ray counts as blocked (bounded cost)
-static bool g_alphaUnread = false;  // (53az) AlphaBlocks met no readable record (set by it, read by Visibility.hlsli VisCutBlocks / VisOwnCutBlocks)
+static bool g_alphaUnread = false;  // (53az) AlphaBlocks met no readable record (set by it, read by Visibility.hlsli VisCutBlocks)
 
 struct AlphaInfo
 {
@@ -721,7 +714,7 @@ RaySegment PointSeg(RaySurface a_s, PLSource src, float3 a_point, bool a_box)
 // blocks a ray that goes into it when it is in the scene. Beam rays cull front faces, so they keep the plane test (48a). Returns true = blocked (o_tHit;
 // 0 = into the surface without a ray), false = lit; o_skip: the surface lies inside the fixture clearance (lit, no ray). o_shadow: the blocked
 // verdict's shadow amount (1 = full; less for a sample behind coverage candidates alone).
-bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float dist, uint flags, bool characters, bool beamSmooth, uint bodyRules, BodyRecv recv,
+bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float dist, uint flags, bool characters, bool beamSmooth, BodyRecv recv,
 	inout uint rays, out float o_tHit, out float o_len, out bool o_skip, out float o_shadow)
 {
 	float sn, cs;
@@ -772,7 +765,7 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 		return false;
 	}
 	g_visTrans = 1.0;
-	g_visTransmit = g_visTransmitOn;
+	g_visTransmit = true;
 	float tHit = 0.0;
 	const float footprint = dist * 2.0 * C.RenderSize.w;
 	bool blocked = below;
@@ -827,12 +820,11 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 		[branch] if (mask != 0u)
 		{
 			const uint owner = src.Info.w & kOwnerMask;
-			const uint rules = (bodyRules & kBody2HairStoch) != 0u ? kVisHairStoch : 0u;
 			g_visConePerT = g.emitter / max(seg.lampDist, 1.0);
 			DBG_RAY(kRayBody);
 			[branch] if (segO.state == kRaySegEmit)
 			{
-				blocked = CharacterTable(recv, segO.origin, segO.dir, segO.tMax, mask, aimLamp ? 1u : 0u, owner, segO.ownerTMax, rules, footprint, 0.0, tHit);
+				blocked = CharacterTable(recv, segO.origin, segO.dir, segO.tMax, mask, aimLamp ? 1u : 0u, owner, segO.ownerTMax, 0u, footprint, 0.0, tHit);
 				RaySegCountHit(segO, blocked, tHit);
 				rays += 1u;
 			}
@@ -843,7 +835,7 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 			[branch] if (aimLamp && !blocked && seg.state == kRaySegEmit)
 			{
 				DBG_RAY(kRayCharacter);
-				blocked = CharacterTable(recv, seg.origin, seg.dir, seg.tMax, mask, 2u, owner, seg.ownerTMax, rules, footprint, 0.0, tHit);
+				blocked = CharacterTable(recv, seg.origin, seg.dir, seg.tMax, mask, 2u, owner, seg.ownerTMax, 0u, footprint, 0.0, tHit);
 				RaySegCountHit(seg, blocked, tHit);
 				rays += 1u;
 			}
@@ -1133,24 +1125,14 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const uint scanWord = uint(C.Params.x);                // (53t) the sources to scan + 256 x the second flag word
 	const uint scan = min(scanWord & 0xFFu, 64u);
 	const uint bodyRules = scanWord >> 8u;
-	// (53al) Params.w: K (bits 0 - 2) | kParamHairDensity | kParamClothCov | the hair density x 255 << 5 (RayTracing.cpp; all exact in a float).
+	// Params.w: K (bits 0 - 2), Hair Shadow Density (kParamHairDensityShift), Shadow Strength (kParamClothStrengthShift), kParamAimOwnLamp.
 	const uint paramWord = uint(C.Params.w);
-	g_visAy = uint(C.Params.y) >> 10u;
-	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
 	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSmooth | kRoFixSoftTerm);  // RayLibFamilies.hlsli kFamRoSmooth, kFamSoftTerm
 	g_skinRelief = SKIN_RELIEF_OF(PointFamilyBits(), kFamSkinReliefShift);  // (contract T) Skin: Shallow Relief Tolerance
-	[branch] if ((paramWord & kParamHairDensity) != 0u)
-	{
-		g_visHairDensity = float((paramWord >> 5u) & 0xFFu) * (1.0 / 255.0);
-	}
-	g_visClothCov = (paramWord & kParamClothCov) != 0u;
+	g_visHairDensity = float((paramWord >> kParamHairDensityShift) & 0xFFu) * (1.0 / 255.0);
 	g_visClothStrength = float((paramWord >> kParamClothStrengthShift) & 0xFFu) * (1.0 / 255.0);  // (53ax)
-	g_visTransmitOn = (paramWord & kParamTransmit) != 0u;                                          // (53ax)
 	g_aimOwnLamp = (paramWord & kParamAimOwnLamp) != 0u;  // (53ax)
-	[branch] if ((bodyRules & kBody2HairStoch) != 0u || (paramWord & (kParamHairDensity | kParamClothCov)) != 0u || g_visAz != 0u)
-	{
-		VisSetPixelSeed(uint2(p), PLFrame());  // (53af) C.: the own-hair random numbers' pixel seed ((53al) and Hair Shadow Density / clothing coverage)
-	}
+	VisSetPixelSeed(uint2(p), PLFrame());  // VisXi's pixel seed: the water rays (TraceFromWater) draw per ray
 #if defined(RT_ALPHA)
 	g_visLayersOn = true;  // (R3 / R4) moded records multiply on every point ray (records carry a mode only while their family is on)
 	VisSetLayerSeed(uint2(p), PLFrame());
@@ -1289,7 +1271,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		DbgHeaderStore(7u, asuint(DepthMask[p]));
 		DbgHeaderStore(8u, asuint(length(P)));
 		DbgHeaderStore(30u, flags);
-		DbgHeaderStore(31u, scanWord >> 8u);
 		DbgHeaderStore(32u, K);
 		DbgHeaderStore(62u, asuint(float(PLFrame())));
 		[unroll] for (uint dl = 0u; dl < kProbeLights; ++dl)
@@ -1773,7 +1754,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		float tHit, len;
 		bool skip;
 		float shadowAmount;  // 1, or less: the partial shadow of coverage candidates alone (SlotRaySeg o_shadow)
-		const bool blocked = LightVisibilityB(kLvPointSlot)(src, g, u, P, N, dist, flags, characters, beamSmooth, bodyRules, recv, rays, tHit, len, skip, shadowAmount);
+		const bool blocked = LightVisibilityB(kLvPointSlot)(src, g, u, P, N, dist, flags, characters, beamSmooth, recv, rays, tHit, len, skip, shadowAmount);
 #if defined(PL_DEBUG)
 		DbgLightStore(32u, g_dbgCount);
 		DbgLightStore(33u, g_dbgListed);
@@ -1957,7 +1938,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #if defined(PL_DEBUG)
 				g_dbgLight = 0xFFFFFFFFu;
 #endif
-				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, u, P, N, dist, flags, characters, beamSmooth, bodyRules, recv, rays, tHit, len, skip, shadowAmount);
+				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, u, P, N, dist, flags, characters, beamSmooth, recv, rays, tHit, len, skip, shadowAmount);
 				const bool shadowed = blocked && !skip;
 				rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) * shadowAmount : 1.0;
 				// (54m) Fade at the Floor (kFamFadeFloor): the estimate fades to lit over sum g in [floor, 2 x floor] (the pixels under the floor take
@@ -2093,7 +2074,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				DbgLightStore(49u, 6u);
 				DbgLightStore(36u, asuint(sumR));
 #endif
-				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, u, P, N, dist, flags, characters, beamSmooth, bodyRules, recv, rays, tHit, len, skip, shadowAmount);
+				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, u, P, N, dist, flags, characters, beamSmooth, recv, rays, tHit, len, skip, shadowAmount);
 #if defined(PL_DEBUG)
 				DbgLightStore(32u, g_dbgCount);
 				DbgLightStore(33u, g_dbgListed);

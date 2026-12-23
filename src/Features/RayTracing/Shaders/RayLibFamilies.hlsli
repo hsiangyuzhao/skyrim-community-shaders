@@ -2,7 +2,7 @@
 #define RAY_LIB_FAMILIES_HLSLI
 // (R6 / R7 / R8, specs\spec-r6-r8.md 0.2) The rule stage D2 families: where their switches and data reach the kernels, and the functions they share.
 //
-// The rules word is nearly full (one exact bit left; spec-r1-r2 5), so the families use none of it:
+// Where the families' bits and data are:
 //  - the family HEADER record in the point source buffer (root SRV, 64-byte records; bound in the point, hair and fog root signatures), after the
 //    window-beam opening records (Backend.h kPointHeaderRecord; the spec's "record 64" holds the reprojection matrix since 47z):
 //      Info.x = family bits (kFam*), Info.y = stand-in actors, Info.z = capsules, Info.w = actor spheres;

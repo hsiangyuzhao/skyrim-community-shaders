@@ -556,8 +556,8 @@ void RayTracing::SnapshotCpuSections(const RayTracingRT::FrameInput* a_input)
 	});
 	// ---- (54c) minor version 2: the CPU half's carried state and the previous-frame inputs ----
 	guarded("rt_frame", [&] {
-		out.WriteJson("rt_frame.json", json{ { "frameIndex", frameIndex }, { "traceFrame", frameIndex % 1024 }, { "rulesWord", settings.RulesWord() },
-										  { "paramsY", "frameIndex % 1024 + 1024 x rulesWord (TraceConstants / PointTraceConstants params[1])" }, { "gameFrame", globals::state->frameCount } });
+		out.WriteJson("rt_frame.json", json{ { "frameIndex", frameIndex }, { "traceFrame", frameIndex % 1024 },
+										  { "paramsY", "frameIndex % 1024 (TraceConstants / PointTraceConstants params[1])" }, { "gameFrame", globals::state->frameCount } });
 		sceneSnapshot.Section("rt_frame", true, "", json{ { "file", "rt_frame.json" }, { "frameIndex", frameIndex } });
 	});
 	guarded("selector_state", [&] {

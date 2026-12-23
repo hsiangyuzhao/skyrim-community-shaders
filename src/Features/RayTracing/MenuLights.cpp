@@ -353,197 +353,21 @@ void RayTracing::DrawPointLightPage()
 		ImGui::EndDisabled();
 		ImGui::Unindent();
 		ImGui::EndDisabled();
-		// (53ac) The shared Visibility rules (Shaders/Visibility.hlsli): the master for an in-game A/B, its point items, water; the sun item is on
-		// the Sun Shadows page, the overlay item in Objects in Ray Tracing > Characters.
-		ImGui::Checkbox("Reference Rules (Debug)", &settings.VisReferenceRules);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("One set of rules for how a character shadows itself, shared by the sun and the point lights (53ac). Every item below,");
-			ImGui::Text("  'Sun: Own Body From the Smooth Surface' on the Sun Shadows page and 'Skin Overlay Layers: Not Traced' under Characters");
-			ImGui::Text("  follow this switch. Turn it off for a quick before / after look.");
-			ImGui::Text("Off: 53aa.");
-		}
-		ImGui::BeginDisabled(!settings.VisReferenceRules);
-		ImGui::Indent();
-		// (53az) Visibility.hlsli kVisAz* (point lights, the sun and the hair pass; character cut-outs only). Alphabetical position in this group.
-		ImGui::Checkbox("Cut-outs Without Readable Alpha: Partly Transparent", &settings.VisAzUnreadable);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("A character's hair card or see-through clothing whose texture cannot be read at the spot a shadow ray meets it no longer");
-			ImGui::Text("  blocks like a solid plate: hair lets half the light through (times Hair Shadow Density), clothing as its Shadow Strength");
-			ImGui::Text("  says. Walls, windows and plants keep the old rule. How often it happens is shown under 'Hair: Own Shadow Rays'; the");
-			ImGui::Text("  shapes whose alpha could not be set up at all are named once each in CommunityShaders.log ('alpha unreadable').");
-		}
-		ImGui::Checkbox("Cut-outs: No Solid Cards Past the Layer Limit", &settings.VisAzBudget);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("A shadow ray tests at most 24 - 32 see-through layers (hair cards, lace) at full detail. Past that, the next layer it met");
-			ImGui::Text("  used to block it completely -- one whole hair card acting as a solid plate, which cast straight-edged dark patches on");
-			ImGui::Text("  dense hair (and on the wall behind it). Now the remaining layers let light through by their average coverage instead.");
-			ImGui::Text("  Character cut-outs only; plants and windows keep the old rule.");
-		}
-		// (53ay) RayTracing::Settings::AyWord's switches (Params.y >> 10; no trace reads them). Alphabetical position in this group; sub-switches alphabetical.
-		ImGui::Checkbox("Own Body Shadows: 53ay Rules", &settings.VisAy);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Batch 53ay's switches for how a character's body shadows itself. No effect now: no ray trace reads them;");
-			ImGui::Text("  this switch and the indented ones under it are only saved.");
-		}
-		ImGui::BeginDisabled(!settings.VisAy);
-		ImGui::Indent();
-		ImGui::Checkbox("Body Probe: Only at the Pixel", &settings.VisAyProbeWindow);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("No effect now: no ray trace reads it; the switch is only saved.");
-		}
-		ImGui::Checkbox("Exit Hits Always Shadow", &settings.VisAyExit);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("No effect now: no ray trace reads it; the switch is only saved.");
-		}
-		ImGui::Checkbox("Receiver Found This Frame", &settings.VisAyThisFrame);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("No effect now: no ray trace reads it; the switch is only saved.");
-		}
-		ImGui::Checkbox("Self by Triangle, Not Distance", &settings.VisAySelfId);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("No effect now: no ray trace reads it; the switch is only saved.");
-		}
-		ImGui::Checkbox("Smooth Surface Decides Near the Skin (Hanika)", &settings.VisAyHorizon);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("No effect now: no ray trace reads it; the switch is only saved.");
-		}
-		{
-			const auto& as = backend.GetStats();
-			const std::uint32_t word = settings.AyWord();
-			ImGui::TextDisabled("Status: %s, no effect on the shadows; point lights: %s body pixels per frame (found this frame only: %s, no longer counted)", word ? "on" : "off",
-				as.ayBodyPixelsPerFrame >= 0 ? std::format("{}", as.ayBodyPixelsPerFrame).c_str() : "?",
-				as.ayAddedPixelsPerFrame >= 0 ? std::format("{}", as.ayAddedPixelsPerFrame).c_str() : "?");
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Body pixels: the pixels on an opaque ray-traced character that a traced light reaches, counted while");
-				ImGui::Text("  'Window Light: No Patches on Bodies' or 'Lamp Light: No Patches on Bodies' is on.");
-			}
-		}
-		ImGui::Unindent();
+		// The sun and the lamps: not greyed out with Point Lights Off.
 		ImGui::EndDisabled();
-		ImGui::BeginDisabled(!settings.PointBodyBeam && !settings.PointBodyLamp);
-		ImGui::Checkbox("Own Body: Tested Below the Smooth Surface Too", &settings.VisNoGate);
+		ImGui::SliderFloat("Hair Shadow Density", &settings.VisHairDensity, 0.0f, 1.0f, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("The side of the body turned away from a lamp is shadowed by the body itself: its own-body ray now runs for every");
-			ImGui::Text("  sample, not only where the smooth skin still faces the light. Before, those samples were left out and came out lit:");
-			ImGui::Text("  the neck band, the patches under the breasts, the odd diamond on the belly.");
-			ImGui::Text("Off: 53aa.");
+			ImGui::Text("How much light one layer of ray-traced hair stops where it is fully strands, for the sun and the lamps: a character's own hair");
+			ImGui::Text("  as well as other people's. 1: every strand stops all of it. 0.5: a single layer lets half through, two layers a");
+			ImGui::Text("  quarter, three an eighth. 0: see-through hair cards cast no shadow. Needs Hair on Ray traced in Objects in Ray Tracing.");
 		}
-		ImGui::Checkbox("Own Body: Receiving Triangle by Its Side", &settings.VisOwnTriSide);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("The skin triangle a ray starts from shadows it when the ray goes into the body through it (the light is behind the skin),");
-			ImGui::Text("  and is skipped when the light is in front of it. Before, it was always skipped. Also used by the sun.");
-			ImGui::Text("Off: 53aa.");
-		}
-		// (53ai) The character self-shadow terminator (shared by the sun and the point lights).
-		ImGui::Checkbox("Own Body: Facet-Scale Hits Ignored", &settings.VisNearRelease);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Where the skin turns away from a light, the game's coarse face and body mesh used to shadow itself with its own");
-			ImGui::Text("  neighbouring triangles: notched, jagged shadow edges on cheeks, under the nose, on the neck and the belly. A shadow");
-			ImGui::Text("  ray that meets the same stretch of skin again within about a unit is now let through. Real folds (under the breasts,");
-			ImGui::Text("  the jaw over the neck, an arm against the body) still shadow: there the skin met faces back toward the pixel.");
-			ImGui::Text("  Also used by the sun. In Characters: Shadow Blockers the let-through hits show as light-green stripes.");
-			ImGui::Text("Off: 53af. Not used: the shadow rays start on the skin itself.");
-		}
-		ImGui::Checkbox("Own Body: Shading Offset", &settings.VisShadingOffset);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Blender Cycles' 'Shading Offset' for the shadow terminator: the light on skin fades out a little before the skin turns");
-			ImGui::Text("  fully away from it, so the coarse mesh's own shadow edge falls where the light is already gone. Hides the remaining");
-			ImGui::Text("  notches, but every lit character gets a little darker where the light hits at a slant (about 4 - 15 % less light on");
-			ImGui::Text("  the skin, measured offline). Also used by the sun (not with the SIGMA denoiser).");
-			ImGui::Text("Off: 53af.");
-		}
-		ImGui::Checkbox("Own Hair Casts Like Any Caster", &settings.VisHairCaster);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("A character's own hair (and other cut-out parts) shadows her face and body like anything else: the fringe shadows the");
-			ImGui::Text("  forehead and eyes under a lamp. Before, the own hair was skipped within 2 - 6 units and faded by how the skin faced.");
-			ImGui::Text("  Needs Hair on Ray traced. Also used by the sun.");
-			ImGui::Text("Off: 53aa.");
-		}
-		// (53af) A. / B. / C. under the hair-caster rule (shared by the sun and the point lights).
-		ImGui::BeginDisabled(!settings.VisHairCaster);
-		ImGui::Indent();
-		ImGui::Checkbox("Own Hair: Not on the Pixel's Own Card", &settings.VisHairOnCard);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("A pixel that shows a hair strand lying over the skin (the skin found more than half a unit behind it) is not treated as");
-			ImGui::Text("  skin by the rule above: its own strand no longer shadows it from the inside. Removes most of the one-frame hair shadow");
-			ImGui::Text("  that grows over the face when the camera starts or stops zooming.");
-			ImGui::Text("Off: 53ae.");
-		}
-		ImGui::Checkbox("Own Hair: Hair Parts Only", &settings.VisHairOnly);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("The rule above is for hair only (the parts the Per Shape list calls hair). Other cut-out parts of the character (lace,");
-			ImGui::Text("  see-through clothing) shadow the body as before 53ac: a sheer bodysuit no longer turns the skin under it black on the");
-			ImGui::Text("  side facing the light.");
-			ImGui::Text("Off: 53ae.");
-		}
-		ImGui::BeginDisabled(settings.VisHairDensityOn);  // (53al) folded into Hair Shadow Density (density 1 = this)
-		ImGui::Checkbox("Own Hair: Partial Transmission", &settings.VisHairStochastic);
-		ImGui::EndDisabled();
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Thin and faint strands let part of the light through instead of being all-or-nothing: each strand stops only the");
-			ImGui::Text("  share of the light it covers.");
-			ImGui::Text("  While Hair Shadow Density is on this is part of it (greyed out).");
-			ImGui::Text("Off: a strand stops all of the light or none.");
-		}
-		ImGui::Unindent();
-		ImGui::EndDisabled();
-		ImGui::EndDisabled();
-		// (53al) Partial occlusion by thin see-through layers (shared by the sun and the point lights).
-		ImGui::Checkbox("Hair Shadow Density", &settings.VisHairDensityOn);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Hair lets part of the light through, layer by layer: each layer of hair a shadow ray crosses (her own hair and other");
-			ImGui::Text("  people's) stops 'density x how much of it is strands' of the light. A thin fringe edge casts a faint shadow, three");
-			ImGui::Text("  stacked layers nearly a full one. The slider below sets the density (1 = Unreal Engine's default; lower =");
-			ImGui::Text("  lighter hair shadows). Includes 'Own Hair: Partial Transmission' (greyed out while this is on). Also used by the sun.");
-			ImGui::Text("Off: 53ai.");
-		}
-		ImGui::BeginDisabled(!settings.VisHairDensityOn);
-		ImGui::Indent();
-		ImGui::SliderFloat("Hair Shadow Density##VisHairDensity", &settings.VisHairDensity, 0.0f, 1.0f, "%.2f");
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("How much light one layer of hair stops where it is fully strands. 1: every strand stops all of it.");
-			ImGui::Text("  0.5: a single layer lets half through, two layers a quarter, three an eighth.");
-		}
-		ImGui::Unindent();
-		ImGui::EndDisabled();
-		ImGui::Checkbox("Own Clothing Cut-outs: Average Coverage", &settings.VisClothCoverage);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Fishnet, lace and other see-through clothing drawn as a cut-out texture shadow the wearer by how much of the area is");
-			ImGui::Text("  thread (the texture's average over the size of a pixel), instead of hit-or-miss on threads thinner than a pixel,");
-			ImGui::Text("  which the shadow filter turned into blotchy patches on the arms and body. Only the wearer's own clothing; windows,");
-			ImGui::Text("  fences and other people keep their sharp cut-outs. Also used by the sun.");
-			ImGui::Text("Off: 53ai.");
-		}
-		// (53ax) The fraction of the coverage that blocks (Visibility.hlsli VisClothBlocks: coverage x strength).
-		ImGui::BeginDisabled(!settings.VisClothCoverage);
-		ImGui::Indent();
+		// (53ax) Visibility.hlsli VisClothBlocks: coverage x strength.
 		ImGui::SliderFloat("Own Clothing Cut-outs: Shadow Strength", &settings.VisClothStrength, 0.0f, 1.0f, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("How dark the shadow of see-through clothing (fishnet, lace, a sheer bodysuit) is on the skin under it: 1 = as dark as");
 			ImGui::Text("  the share of the area that is thread, 0.5 = half of that, 0 = no shadow from it. Point lights, the sun and RT AO.");
-			ImGui::Text("Each point-light or sun ray loses exactly that share of its light. Only the sun with the SIGMA denoiser, or both while");
-			ImGui::Text("  Diagnostics > 'Clothing and Hair Shadows: Stochastic (Old)' is on, let a ray through or stop it by chance instead.");
+			ImGui::Text("The sun with the SIGMA denoiser lets each ray through or stops it by chance instead, as often as that share says.");
 		}
-		ImGui::Unindent();
-		ImGui::EndDisabled();
-		ImGui::Checkbox("Other Actors: No Character TMin", &settings.VisOtherNoTMin);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Two characters touching (a hug, a hand on a shoulder, someone standing right against you) shadow each other at the");
-			ImGui::Text("  contact. The first 2 - 6 units of each shadow ray used to skip every character -- a guard meant only against a");
-			ImGui::Text("  character shadowing her own skin with her coarse ray-tracing mesh. Now only the character the pixel belongs to keeps");
-			ImGui::Text("  that guard; the floor under someone's feet and a wall they lean on keep none. Also used by the sun.");
-			ImGui::Text("Off: 53al2.");
-		}
-		ImGui::Checkbox("Water: Characters Shadow From the Surface", &settings.VisWaterTMin0);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Point-light shadows on water: a character standing in the water shadows it right up to the legs (the first 6 units of");
-			ImGui::Text("  each ray used to skip characters, a rule meant only for a character's own skin).");
-			ImGui::Text("Off: 53aa.");
-		}
-		ImGui::Unindent();
-		ImGui::EndDisabled();
-		// (contract T) The sun and the lamps: not greyed out with Point Lights Off.
-		ImGui::EndDisabled();
 		ImGui::SliderFloat("Skin: Shallow Relief Tolerance", &settings.SkinReliefTolerance, 0.0f, Settings::kSkinReliefMax, "%.2f units", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("How low a bump of a character's own low-poly skin may be before it shadows the skin next to it, in game units (0.10 is about");
@@ -604,9 +428,9 @@ void RayTracing::DrawPointLightPage()
 					ImGui::TextDisabled("Per frame: %s hair rays and %s point-light samples past the layer limit; %s cut-out hits with unreadable alpha",
 						num(zs.azHairBudgetRaysPerFrame).c_str(), num(zs.azPointBudgetPerFrame).c_str(), num(zs.azUnreadablePerFrame).c_str());
 					if (auto _tt = Util::HoverTooltipWrapper()) {
-						ImGui::Text("Layer limit: shadow rays that crossed more see-through layers than are tested in full");
-						ImGui::Text("  (see 'Cut-outs: No Solid Cards Past the Layer Limit'). Unreadable alpha: hits on a");
-						ImGui::Text("  cut-out whose texture could not be read there (solid unless 'Cut-outs Without Readable Alpha: Partly Transparent').");
+						ImGui::Text("Layer limit: shadow rays that crossed more see-through layers than are tested in full; past it a character's");
+						ImGui::Text("  cut-outs block by their average coverage. Unreadable alpha: hits on a");
+						ImGui::Text("  cut-out whose texture could not be read there (a character's blocks part of the light, any other all of it).");
 						ImGui::Text("  Both counted on the hair pass and the point lights (the sun is not counted).");
 					}
 				}
@@ -843,14 +667,6 @@ void RayTracing::DrawPointLightPage()
 		if (ImGui::TreeNodeEx("Diagnostics")) {
 			// (50h) Capture Shadow Pipeline Frames: first, not disabled with the point lights off (it then records why nothing ran).
 			DrawPointCapture();
-			// (53ax) A/B: the coverage candidates block per ray instead of by their expected value (Visibility.hlsli g_visTransmit).
-			ImGui::Checkbox("Clothing and Hair Shadows: Stochastic (Old)", &settings.VisCoverageStochastic);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("For comparison only. On: point-light and sun rays through see-through clothing (Own Clothing Cut-outs: Average Coverage)");
-				ImGui::Text("  and through hair (Hair Shadow Density, Own Hair: Partial Transmission) are let through or stopped at random by");
-				ImGui::Text("  coverage (grainier). Off: each ray keeps exactly the share of its light the layers let through; the sun with the SIGMA");
-				ImGui::Text("  denoiser stays at random. Also applies to Hair: Own Shadow Rays.");
-			}
 			// (53b) Window Light Beams (fixed on) and Lights Without a Visible Flame (fixed at Soft) retired: switches removed, keys ignored.
 			ImGui::Separator();
 			if (PointLightsOn() && InteriorsOn() && settings.Enabled && Util::IsInterior()) {

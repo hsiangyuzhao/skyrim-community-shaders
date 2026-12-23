@@ -69,7 +69,7 @@ namespace RayProbe
 		"the light's carrier (carrier clearance)", "own-body facing rule (released or partial)", "below the smooth surface (own body not tested)",
 		"not this query's (another actor / cut-out in the own-body query)",
 		"the receiving triangle met from inside (the light above it: skipped, 53ac)",
-		"the same stretch of skin within the facet scale (Own Body: Facet-Scale Hits Ignored, 53ai)",
+		"the same stretch of skin within the facet scale (53ai)",
 		"the receiver's own skin shape within the normal-map disagreement's release distance (Skin Facing From the Normal Map, 54p)",
 		"the receiver's own skin: a near bump on the same stretch of skin, faded by the normal-map disagreement (Skin Facing: Fade Near Own Bumps, V1)" };
 	[[nodiscard]] inline const char* RuleName(std::uint32_t a_rule) { return a_rule < kRules ? kRuleNames[a_rule] : "?"; }

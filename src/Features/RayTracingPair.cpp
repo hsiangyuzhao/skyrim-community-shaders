@@ -258,7 +258,7 @@ void RayTracing::PairFinish()
 	const bool snapshotOk = sceneSnapshot.GetState() == RayTracingSnapshot::Capture::State::Done;
 	const std::string recorderError = pairRecorder.Error();  // a GPU-wait timeout, a failed stream / capture write: the pair is not usable
 	const std::string lightRecError = RayTracingLightRec::Error();  // (S3.1b C12)
-	pairCpu["rtFrame"] = "rt_frame.json (the snapshot section: frame index and rules word of the recorded frame's trace)";
+	pairCpu["rtFrame"] = "rt_frame.json (the snapshot section: frame index of the recorded frame's trace)";
 	pairCpu["selectorAtTrace"] = "lights/selector_state.json (the snapshot section: after the recorded frame's selection, at trace time)";
 	pairCpu["previousPLIdx"] = "backend/captures.jsonl set \"entry\": resource PointSources (last frame's light indices; the Backend copies them before the trace)";
 	pairCpu["previousWide"] = "backend/captures.jsonl set \"entry\": resource PointWide";

@@ -57,7 +57,7 @@ DF_INLINE uint DecidingFamily(uint a_x, uint a_y, bool a_receiverCharacter)
 		if (c == 12u)
 			return a_receiverCharacter ? kDfR2 : kDfR1;  // blocked by a rule without a ray
 		if (c == 15u)
-			return kDfR2;  // (54e) Own Body: Shading Offset (a character receiver's own-body rule)
+			return kDfR2;  // (54e) shading offset (a character receiver's own-body rule)
 		if (c == 14u) {
 			// (54e) coverage transmittance without one blocking hit: the layers that transmitted (y bits 24 - 27). One kind = its family; several
 			// = unattributed in this one-colour view (the offline diff takes every one of them: DfTransmitMask).

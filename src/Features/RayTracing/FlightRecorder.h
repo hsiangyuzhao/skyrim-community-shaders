@@ -46,7 +46,7 @@ namespace FlightRecorder
 		std::uint32_t pointK = 0, pointScan = 0, pointSelected = 0;  // slots per pixel, sources scanned, sources selected
 		std::uint32_t instances = 0, skinDraws = 0;
 		std::uint32_t blasBuilds = 0, blasCompactions = 0, skinBuilds = 0, groupBuilds = 0;
-		std::uint32_t sunFlags = 0, sunRules = 0;                          // TraceShadowsCS Params.z, rules word (Params.y >> 10)
+		std::uint32_t sunFlags = 0, sunRules = 0;                          // TraceShadowsCS Params.z, Params.y >> 10 (0; older records carry a rules word)
 		std::uint32_t pointFlags = 0, pointBodyRules = 0, pointParams = 0;  // TracePointLightsCS Params.z, Params.x >> 8, Params.w
 		std::uint32_t hairFlags = 0;                                       // TraceHairCS Params.x
 		std::uint8_t deviceRemoved = 0;

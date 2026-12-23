@@ -177,7 +177,7 @@ bool RL_AlphaBlocks(uint instanceID, uint primitive, float2 bary, float footprin
 }
 
 #if defined(RL_ALPHA_COVERAGE)
-/// (53af) Visibility.hlsli kVisHairStoch: the coverage RL_AlphaBlocks tests (same texel, mip and vertex alpha: alpha x scale x vertex alpha)
+/// (53af) The coverage RL_AlphaBlocks tests (same texel, mip and vertex alpha: alpha x scale x vertex alpha)
 /// and the record's flags; false where RL_AlphaBlocks blocks without a test (no record / texcoord). (53al) noFloor (VisClothBlocks): the
 /// footprint mip without the texel floor (the average coverage of a net's threads).
 bool RL_AlphaCoverage(uint instanceID, uint primitive, float2 bary, float footprint, bool noFloor, out float o_alpha, out uint o_flags)

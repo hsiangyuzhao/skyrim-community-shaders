@@ -34,7 +34,7 @@ namespace RayTracingSnapshot
 	using json = nlohmann::json;
 	inline constexpr int kFormatVersion = 1;
 	/// (54c) 1: meta cell / worldspace "editorID" only when valid, "name" = the localized name (UTF-8); folder "cell<formID>" without an editor ID.
-	/// (54c) 2: + sections rt_frame (RT frame index, rules word), selector_state (the light selection's full state blob), ao_prev_inputs (the
+	/// (54c) 2: + sections rt_frame (RT frame index), selector_state (the light selection's full state blob), ao_prev_inputs (the
 	/// previous-frame depth, normals and motion RTAO's normal prep reads), chunk_membership (static chunk / BLAS membership and order).
 	/// (S1.1) 4 (3 is not used: the S1.1 definitions name this v4): geometry\nodes.jsonl (every walked node's child array: capacity, _freeIdx,
 	/// _size, null slots), the walk over the full slot range (minor 2 stopped at size() - 1 and missed children after null holes), shapes'

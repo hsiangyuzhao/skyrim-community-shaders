@@ -31,20 +31,13 @@
 		bool blocks = id == 0u;
 		[branch] if (!blocks && budget == 0u)
 		{
-			blocks = VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir);  // (53az) past the budget: solid only with the switch off
+			blocks = VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir);  // (53az) past the budget
 		}
 		else if (!blocks)
 		{
 			const uint prim = q.CandidatePrimitiveIndex();
 			const float2 bary = q.CandidateTriangleBarycentrics();
-			[branch] if (key == recvKey && VisIsHair(id))
-			{
-				blocks = VisOwnCutBlocks(id, prim, bary, footprint, dir, a_stoch);
-			}
-			else
-			{
-				blocks = VisCutBlocks(id, prim, bary, footprint, dir);  // (53al2) other actors' hair under Hair Shadow Density; else AlphaBlocks
-			}
+			blocks = VisCutBlocks(id, prim, bary, footprint, dir);  // (53al2) hair (the own cards too) under Hair Shadow Density; else AlphaBlocks
 			if (!blocks)
 				budget -= 1u;
 		}
@@ -75,13 +68,13 @@
 		bool blocks = id == 0u;
 		[branch] if (!blocks && budget == 0u)
 		{
-			blocks = VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir);  // (53az) past the budget: solid only with the switch off
+			blocks = VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir);  // (53az) past the budget
 		}
 		else if (!blocks)
 		{
 			const uint prim = q.CandidatePrimitiveIndex();
 			const float2 bary = q.CandidateTriangleBarycentrics();
-			blocks = own ? VisOwnCutBlocks(id, prim, bary, footprint, dir, a_stoch) : VisCutBlocks(id, prim, bary, footprint, dir);  // (53ap) other actors' hair under Hair Shadow Density
+			blocks = VisCutBlocks(id, prim, bary, footprint, dir);  // (53ap) hair (the own cards too) under Hair Shadow Density; else AlphaBlocks
 			if (!blocks)
 				budget -= 1u;
 		}
@@ -334,7 +327,7 @@
 				// Footprint (section 1.3): hair, the light's cone only (2 R t / L; sun 2 t tan); cloth, the receiver's pixel plus that cone.
 				const float cone = 2.0 * t * (a_perT + g_visConePerT);
 				const float fp = hairLayer ? cone : (g_visPixelFootprint > 0.0 ? g_visPixelFootprint : a_footprint) + cone;
-				const float strength = saturate(hairLayer ? (g_visHairDensity >= 0.0 ? g_visHairDensity : 1.0) : g_visClothStrength);
+				const float strength = saturate(hairLayer ? g_visHairDensity : g_visClothStrength);
 				g_visTrans *= 1.0 - strength * (1.0 - VisLayerT(id, prim, bary, fp, dir));
 				blocks = g_visTrans < kVisTransOpaque;
 				if (!blocks) {
@@ -355,13 +348,9 @@
 			{
 				blocks = VisBudgetBlocks(id, prim, bary, dir);
 			}
-			else if (own && g_visClothCov && !VisIsHair(id))
+			else if (own && !VisIsHair(id))
 			{
 				blocks = VisClothBlocks(id, prim, bary, (g_visPixelFootprint > 0.0 ? g_visPixelFootprint : a_footprint) + t * (a_perT + g_visConePerT), dir);
-			}
-			else if (own)
-			{
-				blocks = VisOwnCutBlocks(id, prim, bary, a_footprint + t * a_perT, dir, (a_rules & kVisHairStoch) != 0u);
 			}
 			else
 			{

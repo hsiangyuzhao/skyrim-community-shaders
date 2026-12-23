@@ -292,16 +292,6 @@ namespace RayProbe
 			}
 
 			point["flags"] = std::format("{:08X}", w.U(30));
-			// (53ac) Bits of this frame's second flag word (RayTracing.cpp kPointBody2NoGate / OwnTriSide / HairCaster / WaterTMin0): sent, read by no trace.
-			{
-				const std::uint32_t body2 = w.U(31);
-				point["sharedRules"] = { { "ownBodyBelowSmoothTested", (body2 & 128u) != 0u }, { "receivingTriangleBySide", (body2 & 256u) != 0u },
-					{ "ownHairOrdinaryCaster", (body2 & 512u) != 0u }, { "waterCharactersFromSurface", (body2 & 1024u) != 0u },
-					{ "facetScaleHitsIgnored", (body2 & 16384u) != 0u }, { "shadingOffset", (body2 & 32768u) != 0u } };  // (53ai)
-				lines.push_back(std::format("  shared rules (53ac; switches sent, read by no trace): below the smooth surface tested {}, receiving triangle by its side {}, own hair as caster {}, water from the surface {}",
-					(body2 & 128u) ? "on" : "off", (body2 & 256u) ? "on" : "off", (body2 & 512u) ? "on" : "off", (body2 & 1024u) ? "on" : "off"));
-				lines.push_back(std::format("  terminator rules (53ai; switches sent, read by no trace): facet-scale hits ignored {}, shading offset {}", (body2 & 16384u) ? "on" : "off", (body2 & 32768u) ? "on" : "off"));
-			}
 			point["K"] = w.U(32);
 			point["threshold"] = w.F(33);
 			point["total"] = w.F(34);
@@ -485,11 +475,9 @@ namespace RayProbe
 			sun["maxRayLength"] = w.F(S + 22);
 			sun["rayOrigin"] = Vec(world(w.V(S + 23)));
 			sun["coneTan"] = w.F(S + 32);
-			// (53ac) The receiver (words 40 - 47); flag 2 of word 41: the switch Sun: Own Body From the Smooth Surface.
+			// (53ac) The receiver (words 40 - 47).
 			const std::uint32_t sunRecv = w.U(S + 40), sunRecvFlags = w.U(S + 41);
-			const bool sunOwnRule = (sunRecvFlags & 2u) != 0u;
 			const bool sunRecvBody = sunRecv != 0u && sunRecv != 0xFFFFFFFFu && (sunRecv & 0x40000000u) != 0u;
-			sun["ownBodyRule"] = sunOwnRule;
 			sun["ownBodyReceiver"] = sunRecvBody;
 			sun["ownBodySmoothStart"] = (sunRecvFlags & 1u) != 0u;
 			if (sunRecvBody && (sunRecvFlags & 1u))
@@ -508,10 +496,9 @@ namespace RayProbe
 					lines.push_back(std::format("  ray segment (U2): start offset {:.6f}, direction {}, TMin 0, TMax {:.1f}; receiving-triangle hits {} (from a character's outer side: {} staying there, {} across its own plane), hits behind the light {}",
 						w.F(S + 33), VecText(w.V(S + 34)), w.F(S + 37), w.U(S + 38), w.U(S + 61), w.U(S + 62), w.U(S + 39)));
 				}
-				lines.push_back(std::format("  own body: {}", !sunOwnRule ? "switch 'Sun: Own Body From the Smooth Surface' off" :
-					(!sunRecvBody ? "the pixel is not on an opaque ray-traced character" :
+				lines.push_back(std::format("  own body: {}", !sunRecvBody ? "the pixel is not on an opaque ray-traced character" :
 					((sunRecvFlags & 1u) ? std::format("surface position {} (smooth surface)", VecText(world(w.V(S + 42)))) :
-										   std::string("no smooth surface at this pixel")))));
+										   std::string("no smooth surface at this pixel"))));
 				// (54n D2) The receiver (shape, part class, smooth normal: words 45 - 47, 50 - 52); (54n D1) the soft terminator (word 56
 				// bit 0).
 				{

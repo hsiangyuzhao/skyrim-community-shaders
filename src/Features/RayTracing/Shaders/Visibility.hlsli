@@ -21,21 +21,13 @@ static const uint kBodyOuterFront = 0x80000000u;   //   ... and is true
 
 // The character query's rule flags (CharacterTable a_rules).
 static const uint kVisClosest = 4u;  // closest-hit traversal (the sun's SIGMA blocker distance); off: the first blocking hit ends the ray
-//   kVisHairStoch  Partial transmission of the own cut-outs no other rule takes (hair while Hair Shadow Density is off, clothing while Average Coverage
-//                     is off): a drawn hit stops its coverage alpha x scale x vertex alpha of the light (VisOwnCutBlocks) -- multiplied into the ray's
-//                     transmittance (g_visTransmit), else by a uniform random number xi per ray (stochastic transparency, Enderton et al. 2010).
-//                     Coverage below the shape's raster alpha test (what the picture never draws) still passes.
-static const uint kVisHairStoch = 32u;
 // (53af) AlphaInfo.Flags (Backend kAlphaFlag*): bit 0 hair class, bit 1 the raster test is "greater" (else greater-or-equal), bits 8 - 15 the
 // raster alpha test threshold (0 - 255, NiAlphaProperty).
 static const uint kAlphaFlagHair = 1u;
 static const uint kAlphaFlagGreater = 2u;
 static const uint kAlphaFlagCharacter = 4u;  // (53az) a character's cut-out (Backend kAlphaFlagCharacter; world records never have it)
-// (53az) The cut-out policy bits and counters (functions below, under RT_ALPHA: VisBudgetBlocks / VisUnreadableBlocks).
-static const uint kVisAzBudget = 1u;
-static const uint kVisAzUnreadable = 2u;
+// (53az) The cut-out policies' constant and counters (VisBudgetBlocks / VisUnreadableBlocks, under RT_ALPHA).
 static const float kVisUnreadableHair = 0.5;
-static uint g_visAz = 0u;
 static uint g_visCntUnreadable = 0u;
 static bool g_visRayBudget = false;
 
@@ -60,22 +52,19 @@ float VisXi(float3 a_dir, uint a_id, uint a_prim)
 }
 
 // (53al) Partial occlusion by thin see-through layers; set once per pixel in the includer's main (with the pixel seed):
-//   g_visHairDensity  Hair Shadow Density (>= 0: on, the density 0 - 1; < 0: off). Precedent: Unreal Engine groom "Hair Shadow Density"
+//   g_visHairDensity  Hair Shadow Density (0 - 1). Precedent: Unreal Engine groom "Hair Shadow Density"
 //                     (FHairShadowSettings::HairShadowDensity, a unitless scale of the hair's opacity in its shadow / transmittance pass).
-//   g_visClothCov     Own Clothing Cut-outs: Average Coverage (VisClothBlocks).
 //   g_visConePerT     the current ray's footprint growth per unit of t (the light's cone; set by the caller before its character ray).
 //   g_visPixelFootprint the sun's pixel footprint for VisClothBlocks (its own footprint0 is camera independent with kFlagAlphaFootprint).
-static float g_visHairDensity = -1.0;
-static bool g_visClothCov = false;
+static float g_visHairDensity = 1.0;
 static float g_visConePerT = 0.0;
 // (53ax) "Own Clothing Cut-outs: Shadow Strength": the fraction of the prefiltered coverage that blocks (VisClothBlocks).
 static float g_visClothStrength = 1.0;
 // Deterministic transmittance: while g_visTransmit is set (only around one light sample's rays: TracePointLightsCS SlotRaySeg, TraceHairCS's slot / sun
 // rays, the character query of TraceShadowsCS SunRaySeg) the coverage candidates -- own clothing (VisClothBlocks), hair under Hair Shadow Density
-// (VisDensityBlocks), own hair under Partial Transmission (VisOwnCutBlocks), unreadable and past-the-budget character cut-outs -- do not block with
-// probability f (VisXi) but multiply the sample's transmittance by 1 - f and let the ray go on: the expected value, without the variance. Not set: the
-// sun on the SIGMA route, every light with Clothing and Hair Shadows: Stochastic (Old) on, and TraceFromWater. Precedent: DXR any-hit translucent shadows (the
-// any-hit shader scales the payload's transmittance and calls IgnoreHit; NO_DUPLICATE_ANYHIT_INVOCATION on the cut-out character geometry,
+// (VisDensityBlocks), unreadable and past-the-budget character cut-outs -- do not block with probability f (VisXi) but multiply the sample's
+// transmittance by 1 - f and let the ray go on: the expected value, without the variance. Not set: the sun on the SIGMA route, and TraceFromWater.
+// Precedent: DXR any-hit translucent shadows (the any-hit shader scales the payload's transmittance and calls IgnoreHit; NO_DUPLICATE_ANYHIT_INVOCATION on the cut-out character geometry,
 // BackendSkin), Cycles' transparent shadows (shadow_transparency accumulated over the transparent intersections). Opaque hits still end the
 // ray; a transmittance below kVisTransOpaque counts as opaque (the candidate commits). The caller reads g_visTrans after the ray(s).
 static bool g_visTransmit = false;
@@ -88,9 +77,6 @@ bool VisTransmitThrough(float a_block)
 	return g_visTrans < kVisTransOpaque;
 }
 static float g_visPixelFootprint = 0.0;  // (53al) the sun: the pixel's footprint at the receiver (the points pass theirs)
-// The rules word (Params.y >> 10; RayTracing::Settings::RulesWord), set once per pixel by the includer's main. Read here: bits 5 - 6 (kVisAz*); bits
-// 0 - 4 (the 53ay own-body rules) are sent, read by no trace.
-static uint g_visAy = 0u;
 
 #if defined(RT_ALPHA)
 /// (53af) B.: the alpha record is hair class.
@@ -99,29 +85,28 @@ bool VisIsHair(uint a_id)
 	return a_id != 0u && (AlphaInfos[a_id - 1u].Flags & kAlphaFlagHair) != 0u;
 }
 
-
-// (53az) Cut-out policy switches (the rules word's bits 5 - 6: g_visAy >> 5; set by the includer's main with g_visAy):
-//   kVisAzBudget      "Cut-outs: No Solid Cards Past the Layer Limit": past kAlphaCandidateBudget rejected cut-out candidates a CHARACTER cut-out does
-//                     not block as solid: it is evaluated at its prefiltered average coverage (the record's coarsest mip x vertex alpha: one cheap
-//                     fetch, Williams 1983), resolved as the ray's other coverage candidates are: multiplied into the transmittance (g_visTransmit)
-//                     or by stochastic transparency (Enderton et al. 2010: block with probability = coverage, the expected transmittance unchanged).
-//                     The ray still ends on any opaque hit or once its transmittance is used up, so the cost stays bounded (a few dozen layers at
-//                     most). World cut-outs (foliage, window lattices): solid past the budget.
-//   kVisAzUnreadable  "Cut-outs Without Readable Alpha: Partly Transparent": a character cut-out whose record cannot be read at the hit (the
-//                     primitive past its record's triangles, a non-finite texcoord) is not a solid plate: hair class blocks kVisUnreadableHair x
-//                     Hair Shadow Density, other character cut-outs the clothing Shadow Strength; world records stay solid.
+// (53az) The cut-out policies:
+//   VisBudgetBlocks      past kAlphaCandidateBudget rejected cut-out candidates a CHARACTER cut-out does not block as solid: it is evaluated at its
+//                        prefiltered average coverage (the record's coarsest mip x vertex alpha: one cheap fetch, Williams 1983), resolved as the
+//                        ray's other coverage candidates are: multiplied into the transmittance (g_visTransmit) or by stochastic transparency
+//                        (Enderton et al. 2010: block with probability = coverage, the expected transmittance unchanged). The ray still ends on any
+//                        opaque hit or once its transmittance is used up, so the cost stays bounded (a few dozen layers at most). World cut-outs
+//                        (foliage, window lattices): solid past the budget.
+//   VisUnreadableBlocks  a character cut-out whose record cannot be read at the hit (the primitive past its record's triangles, a non-finite texcoord)
+//                        is not a solid plate: hair class blocks kVisUnreadableHair x Hair Shadow Density, other character cut-outs the clothing
+//                        Shadow Strength; world records stay solid.
 // g_visCntUnreadable / g_visRayBudget: per-thread counts for the status line (RayCounter words 12 - 14).
 
-/// (53az) A character cut-out whose alpha cannot be read here: blocks? (counted; solid unless kVisAzUnreadable and a character record).
+/// (53az) A character cut-out whose alpha cannot be read here: blocks? (counted; a world record: solid).
 bool VisUnreadableBlocks(uint a_id, uint a_prim, float3 a_dir)
 {
 	g_visCntUnreadable += 1u;
-	if ((g_visAz & kVisAzUnreadable) == 0u || a_id == 0u)
+	if (a_id == 0u)
 		return true;
 	const uint flags = AlphaInfos[a_id - 1u].Flags;
 	if ((flags & kAlphaFlagCharacter) == 0u)
 		return true;  // world cut-outs: solid
-	const float f = (flags & kAlphaFlagHair) != 0u ? kVisUnreadableHair * (g_visHairDensity >= 0.0 ? g_visHairDensity : 1.0) : g_visClothStrength;
+	const float f = (flags & kAlphaFlagHair) != 0u ? kVisUnreadableHair * g_visHairDensity : g_visClothStrength;
 	[branch] if (g_visTransmit)
 	{
 #if defined(DBG_PIXEL_REG)
@@ -132,10 +117,10 @@ bool VisUnreadableBlocks(uint a_id, uint a_prim, float3 a_dir)
 	return f > VisXi(a_dir, a_id, a_prim);
 }
 
-/// (53az) A cut-out candidate past the ray's candidate budget: blocks? (always without kVisAzBudget; with it character cut-outs at their average coverage).
+/// (53az) A cut-out candidate past the ray's candidate budget: blocks? (a character cut-out by its average coverage, a world one always).
 bool VisBudgetBlocks(uint a_id, uint a_prim, float2 a_bary, float3 a_dir)
 {
-	if ((g_visAz & kVisAzBudget) == 0u || a_id == 0u)
+	if (a_id == 0u)
 		return true;
 	const uint flags = AlphaInfos[a_id - 1u].Flags;
 	if ((flags & kAlphaFlagCharacter) == 0u)
@@ -146,7 +131,7 @@ bool VisBudgetBlocks(uint a_id, uint a_prim, float2 a_bary, float3 a_dir)
 	if (!RL_AlphaCoverage(a_id, a_prim, a_bary, 1.0e6, true, alpha, aflags))
 		return VisUnreadableBlocks(a_id, a_prim, a_dir);
 	float f = alpha;  // the coarsest mip: the texture's average coverage there, x vertex alpha
-	if ((flags & kAlphaFlagHair) != 0u && g_visHairDensity >= 0.0)
+	if ((flags & kAlphaFlagHair) != 0u)
 		f *= g_visHairDensity;
 	[branch] if (g_visTransmit)
 	{
@@ -158,7 +143,7 @@ bool VisBudgetBlocks(uint a_id, uint a_prim, float2 a_bary, float3 a_dir)
 	return f > VisXi(a_dir, a_id, a_prim);
 }
 
-/// (53al) Hair Shadow Density (g_visHairDensity >= 0): a hair-class candidate stops density x coverage of the light -- every layer of hair a ray
+/// (53al) Hair Shadow Density: a hair-class candidate stops density x coverage of the light -- every layer of hair a ray
 /// crosses lets 1 - density x coverage through, so N layers transmit Prod(1 - d c_i): multiplied into the transmittance (g_visTransmit), else as the mean
 /// of rays that block at random (stochastic transparency, Enderton et al. 2010). The coverage is the one AlphaBlocks tests (texel, mip, vertex alpha);
 /// its raster test still applies (what the picture never draws casts nothing).
@@ -167,7 +152,7 @@ bool VisDensityBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, 
 	float alpha;
 	uint flags;
 	if (!RL_AlphaCoverage(a_id, a_prim, a_bary, a_footprint, false, alpha, flags))
-		return VisUnreadableBlocks(a_id, a_prim, a_dir);  // as AlphaBlocks: no readable record / texcoord = solid; (53az) kVisAzUnreadable
+		return VisUnreadableBlocks(a_id, a_prim, a_dir);  // (53az)
 	const float xi = VisXi(a_dir, a_id, a_prim);
 	const float raster = float((flags >> 8u) & 0xFFu) * (1.0 / 255.0);
 	DBG_ALPHA(alpha * g_visHairDensity, max(xi, raster));
@@ -182,11 +167,11 @@ bool VisDensityBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, 
 	return drawn && alpha * g_visHairDensity > xi;
 }
 
-/// (53al) Any alpha-tested candidate outside the own-hair caster rule (other actors' hair, the scene's cut-outs): hair-class records under Hair
-/// Shadow Density take VisDensityBlocks, everything else the includer's AlphaBlocks.
+/// (53al) Any alpha-tested candidate but the receiver's own clothing (VisClothBlocks): hair-class records (own and other actors') take
+/// VisDensityBlocks, everything else the includer's AlphaBlocks.
 bool VisCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, float3 a_dir)
 {
-	[branch] if (g_visHairDensity >= 0.0 && VisIsHair(a_id))
+	[branch] if (VisIsHair(a_id))
 	{
 		return VisDensityBlocks(a_id, a_prim, a_bary, a_footprint, a_dir);
 	}
@@ -195,7 +180,7 @@ bool VisCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, floa
 	return g_alphaUnread ? VisUnreadableBlocks(a_id, a_prim, a_dir) : solidTest;  // (53az) the includer's AlphaBlocks flags an unreadable record
 }
 
-/// (53al) Own Clothing Cut-outs: Average Coverage (g_visClothCov): a non-hair cut-out of the receiving character (fishnet, lace) stops
+/// (53al) A non-hair cut-out of the receiving character (fishnet, lace) stops
 /// Shadow Strength x its coverage prefiltered over the ray's footprint (a_footprint: the pixel's footprint plus the light cone's growth to the
 /// hit) -- the mip chain's average alpha is the fraction of the net's area that is thread, i.e. the fraction of a footprint's light it stops
 /// (texture prefiltering, Williams 1983; resolved as VisDensityBlocks). No raster test and no 256-texel floor: a net's threads are thinner than
@@ -218,39 +203,6 @@ bool VisClothBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, fl
 		return VisTransmitThrough(block);  // (53ax) the expected value of the test below
 	}
 	return block > xi;
-}
-
-/// An own cut-out candidate no other rule takes: blocks? a_stoch (kVisHairStoch): its coverage (the includer's AlphaCoverage: the same texel / mip /
-/// vertex alpha as its AlphaBlocks) multiplied into the transmittance (g_visTransmit) or tested against VisXi; else the includer's AlphaBlocks.
-/// Hair Shadow Density on: hair-class candidates take VisDensityBlocks.
-bool VisOwnCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, float3 a_dir, bool a_stoch)
-{
-	[branch] if (g_visHairDensity >= 0.0 && VisIsHair(a_id))
-	{
-		return VisDensityBlocks(a_id, a_prim, a_bary, a_footprint, a_dir);
-	}
-	[branch] if (!a_stoch)
-	{
-		g_alphaUnread = false;
-		const bool solidTest = RL_AlphaBlocks(a_id, a_prim, a_bary, a_footprint);
-		return g_alphaUnread ? VisUnreadableBlocks(a_id, a_prim, a_dir) : solidTest;  // (53az) the includer's AlphaBlocks flags an unreadable record
-	}
-	float alpha;
-	uint flags;
-	if (!RL_AlphaCoverage(a_id, a_prim, a_bary, a_footprint, false, alpha, flags))
-		return VisUnreadableBlocks(a_id, a_prim, a_dir);  // as AlphaBlocks: no readable record / texcoord = solid; (53az) kVisAzUnreadable
-	const float xi = VisXi(a_dir, a_id, a_prim);
-	const float raster = float((flags >> 8u) & 0xFFu) * (1.0 / 255.0);
-	DBG_ALPHA(alpha, max(xi, raster));
-	const bool drawn = (flags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
-	[branch] if (g_visTransmit)
-	{
-#if defined(DBG_PIXEL_REG)
-		DbgTransmit(AlphaInfos[a_id - 1u].Flags, drawn ? alpha : 0.0);  // (54e) S0.4 provenance: which layers transmitted (debug variants only)
-#endif
-		return VisTransmitThrough(drawn ? alpha : 0.0);  // (53ax) the expected value of the test below
-	}
-	return drawn && alpha > xi;
 }
 
 // ---- (R3 / R4, specs\spec-r3-r5.md section 1) The alpha material rule: one cut-out candidate's transmittance by what the game composes. ----
@@ -588,7 +540,7 @@ BodyRecv ReceiverAt(float3 V, float3 N, uint a_mask, inout uint rays)
 
 // The character query (one per shadow ray): every candidate decided by its cell of the character table (spec-r1-r2 section 2.2).
 // a_which: 0 every character, 1 the receiver's own, 2 the others (Direct Fills: the own body is tested toward the lamp, SC65).
-// a_rules: kVisClosest, kVisHairStoch, kTableCutSolid (the sun's variant without RT_ALPHA takes cut-outs as solid).
+// a_rules: kVisClosest, kTableCutSolid (the sun's variant without RT_ALPHA takes cut-outs as solid).
 static const uint kTableCutSolid = 0x100u;
 #define RL_ROW kChar
 #define RL_FILTER RL_F_CHARACTER_TABLE

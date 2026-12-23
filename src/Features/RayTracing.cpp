@@ -63,12 +63,7 @@ namespace
 	constexpr std::uint32_t kFlagPenumbra = 128u, kFlagCombineBlockerDist = 256u;                                       // Common.hlsli
 	// (45l) Cost switches of the trace and the denoiser stages.
 	constexpr std::uint32_t kFlagBlockerEdges = 1024u, kFlagCharCull = 2048u, kFlagFalloff = 4096u;  // TraceShadowsCS
-	// TraceShadowsCS reads kFlagSunOwnBody (the ray probe's record only) and kFlagSunHairStoch; the other six bits below have no reader in it.
-	constexpr std::uint32_t kFlagSunOwnBody = 262144u, kFlagSunOwnTriSide = 524288u, kFlagSunHairCaster = 1048576u;  // (53ac) Sun: Own Body From the Smooth Surface
-	constexpr std::uint32_t kFlagSunHairOnCard = 2097152u, kFlagSunHairOnly = 4194304u, kFlagSunHairStoch = 8388608u;  // (53af) under kFlagSunHairCaster
-	constexpr std::uint32_t kFlagSunNearRelease = 16777216u, kFlagSunShadeOffset = 33554432u;  // (53ai) own-body terminator bits
-	constexpr std::uint32_t kFlagSunHairDensity = 67108864u, kFlagSunClothCov = 134217728u;  // (53al) TraceShadowsCS: thin see-through layers (density: world[3])
-	constexpr std::uint32_t kFlagSunOtherTMin0 = 268435456u;  // (53ao) Other Actors: No Character TMin; no trace reads it
+	// Bits 18 - 28 of the sun's flags stay unused (older recordings carry them).
 	constexpr std::uint32_t kFlagSunLayers = 536870912u;      // (R3 / R4) TraceShadowsCS: moded alpha records multiply (not on the SIGMA route)
 	constexpr std::uint32_t kFlagSunTransmit = 0x40000000u;   // (A2) TraceShadowsCS: coverage candidates by their expected value (not on the SIGMA route)
 	constexpr std::uint32_t kPatternNpcReduced = 16u;                                                  // TraceShadowsCS Extra.w
@@ -232,22 +227,14 @@ namespace
 	// ((50n) 134217728u was (50l) Weak-Light Cut: Hysteresis at the Floor, deleted; (53r) reused below.)
 	// (53r) TracePointLightsCS: Window Light / Lamp Light: No Patches on Bodies (body pixels: TracePointLightsCS bodyPixel).
 	constexpr std::uint32_t kPointFlagBodyBeam = 4194304u, kPointFlagBodyLamp = 134217728u;
-	// (53t) The point trace's second flag word, sent as Params.x = sources to scan + 256 x these. TracePointLightsCS reads kPointBody2Cloth,
-	// kPointBody2DebugNormal and kPointBody2HairStoch; no trace reads the other bits.
+	// (53t) The point trace's second flag word, sent as Params.x = sources to scan + 256 x these. TracePointLightsCS reads kPointBody2Cloth and
+	// kPointBody2DebugNormal; no trace reads the other bits. Bits 7 - 15 stay unused (older recordings carry them).
 	constexpr std::uint32_t kPointBody2Side = 1u, kPointBody2Smooth = 2u, kPointBody2NoBack = 4u, kPointBody2Cloth = 8u, kPointBody2OnBody = 16u;  // (53v) Smooth (was 53t Terminator), OnBody
 	constexpr std::uint32_t kPointBody2DebugNormal = 32u;  // (53v) Debug View "Point Lights: Character Smooth Normal"
 	constexpr std::uint32_t kPointBody2ClothMark = 64u;    // (53w) Hair and Clothing: Works With Characters on Shadow Map (DepthMask bit 1)
-	constexpr std::uint32_t kPointBody2NoGate = 128u;      // (53ac) the Reference Rules items
-	constexpr std::uint32_t kPointBody2OwnTriSide = 256u;
-	constexpr std::uint32_t kPointBody2HairCaster = 512u;
-	constexpr std::uint32_t kPointBody2WaterTMin0 = 1024u;
-	constexpr std::uint32_t kPointBody2HairOnCard = 2048u, kPointBody2HairOnly = 4096u, kPointBody2HairStoch = 8192u;  // (53af) under kPointBody2HairCaster
-	constexpr std::uint32_t kPointBody2ShadeOffset = 32768u;  // (53ai) the last bit params[0] (scan + 256 x bodyRules, a float) keeps exact; 16384 is not sent
-	// (53al) TracePointLightsCS Params.w above K (bits 0 - 2; kParamHairDensity / kParamClothCov), the hair density x 255 in bits 5 - 12.
-	constexpr std::uint32_t kPointParamHairDensity = 8u, kPointParamClothCov = 16u;
-	constexpr std::uint32_t kPointParamOtherTMin0 = 8192u;  // (53ao) Other Actors: No Character TMin (above the density bits 5 - 12); no trace reads it
-	// (53ax) TracePointLightsCS kParamTransmit (bit 14) and Own Clothing Cut-outs: Shadow Strength x 255 in bits 15 - 22 (all exact in a float).
-	constexpr std::uint32_t kPointParamTransmit = 16384u, kPointParamClothStrengthShift = 15u;
+	// TracePointLightsCS Params.w above K (bits 0 - 2), all exact in a float: Hair Shadow Density x 255 in bits 5 - 12, Own Clothing Cut-outs: Shadow
+	// Strength x 255 in bits 15 - 22. Bits 3, 4, 13 and 14 stay unused (older recordings carry them).
+	constexpr std::uint32_t kPointParamHairDensityShift = 5u, kPointParamClothStrengthShift = 15u;
 	constexpr std::uint32_t kPointParamAimOwnLamp = 8388608u;  // (53ax) bit 23: Direct Fills: Own-Body Shadow Toward the Lamp
 	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
 	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
@@ -1848,7 +1835,6 @@ void RayTracing::UpdateCharacters()
 	characters.SetTessHeads(settings.CharTessHeads);                     // (54n E) a change re-captures the characters
 	characters.SetFaceNormals(settings.CharFaceNormals);                 // (54o E2b) a change re-captures the characters
 	characters.SetSplitCarried(true);  // (R2) the hands and held items as groups of their own, told by identity
-	characters.SetSkipOverlays(settings.VisReferenceRules && settings.VisSkipOverlays);  // (53ac) a change re-captures the characters
 	characters.SetSkinWideBones(charSkinWideBones);                      // (54j) a change re-captures the characters
 	// (D2 cost audit, R3 / R4) The sheet pass (PairSheets) only once New Rules: Hair or Clothing has run in this session (no CPU before). The first
 	// time: every character is captured again, so the shapes made before carry it too (as the other capture switches above).
@@ -3007,7 +2993,7 @@ void RayTracing::Prepass()
 	SnapshotFrameStart();  // (54b) Capture Scene Snapshot: fires here (before Light Limit Fix gathers its lights), finishes the files
 	combinedThisFrame = false;
 	sunMaskWrittenThisFrame = false;  // (47h)
-	bodyMarkThisFrame = false;        // (53r) set by this frame's PreparePointLights
+	bodyMarkThisFrame = false;        // (53r) set by this frame's PreparePointLights and by a sun frame with characters
 	pending.active = false;
 	frameStart = Qpc();
 	SyncRRRoute();  // (53ad) the global RR route, before this frame's denoiser choices
@@ -4222,34 +4208,17 @@ void RayTracing::RunFrame()
 		const double cam[3] = { camX, camY, camZ };
 		characters.GetBounds(cam, &input.constants.spheres[0], &input.constants.spheres[4]);
 		traceFlags |= kFlagCharCull;
-		// (53ac) Sun: Own Body From the Smooth Surface (a Reference Rules item; what its bits still do: RayTracing.h VisSunOwnBody).
-		if (settings.VisReferenceRules && settings.VisSunOwnBody)
-			traceFlags |= kFlagSunOwnBody | (settings.VisOwnTriSide ? kFlagSunOwnTriSide : 0u) | (settings.VisHairCaster ? kFlagSunHairCaster : 0u) |
-			              (settings.VisHairCaster && settings.VisHairOnCard ? kFlagSunHairOnCard : 0u) |  // (53af) A. / B. / C.
-			              (settings.VisHairCaster && settings.VisHairOnly ? kFlagSunHairOnly : 0u) | (settings.VisHairCaster && settings.VisHairStochastic ? kFlagSunHairStoch : 0u) |
-			              // (53ai) not with SIGMA: its penumbra input reads the visibility as lit (>= 0.5) or shadowed, no partial light
-			              (settings.VisShadingOffset && !sigmaMode ? kFlagSunShadeOffset : 0u);
-		// (53al) Hair Shadow Density (every actor's hair) and Own Clothing Cut-outs: Average Coverage (with VisSunOwnBody): resolved by their expected
-		// value with kFlagSunTransmit (below), else per ray (0 / 1).
-		// (53ax) World.w = the hair density x 255 (bits 0 - 7) + Own Clothing Cut-outs: Shadow Strength x 255 (bits 8 - 15), exact in a float.
-		std::uint32_t sunWorldW = static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)) << 8;
-		if (settings.VisReferenceRules && settings.VisHairDensityOn) {
-			traceFlags |= kFlagSunHairDensity;
-			sunWorldW |= static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f));
-		}
+		// World.w = the hair density x 255 (bits 0 - 7) + Own Clothing Cut-outs: Shadow Strength x 255 (bits 8 - 15), exact in a float.
+		const std::uint32_t sunWorldW = static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f)) |
+		                                (static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)) << 8);
 		input.constants.world[3] = static_cast<float>(sunWorldW);
-		if (settings.VisReferenceRules && settings.VisOtherNoTMin)
-			traceFlags |= kFlagSunOtherTMin0;  // (53ao) Other Actors: No Character TMin (no trace reads the bit)
 		// (R3 / R4, decision D-10) The records' alpha modes multiply the sun ray's light on the Penumbra and RR routes (the output is a fraction). SIGMA reads
 		// its input as lit / shadowed until its translucent instance exists (R3 step 7): there the moded records take the other cut-outs' rules.
 		if (AlphaRuleBits() != 0u && !sigmaMode)
 			traceFlags |= kFlagSunLayers;
-		// (A2) The sun takes the coverage candidates by their expected value, as the lamps and
-		// the hair pass do with "Clothing and Hair Shadows: Stochastic (Old)" off (one value source for hair transmittance). Not on the SIGMA route.
+		// (A2) The sun takes the coverage candidates by their expected value, as the lamps and the hair pass do. Not on the SIGMA route (per ray there).
 		if (SunTransmitWhyNot() == nullptr && !sigmaMode)
 			traceFlags |= kFlagSunTransmit;
-		if (settings.VisReferenceRules && settings.VisSunOwnBody && settings.VisClothCoverage)
-			traceFlags |= kFlagSunClothCov;
 	}
 	// (45k) Screen Space Shadows "non-RT casters only": the trace marks the surfaces that are traced casters.
 	const bool sssNonRT = sssClaimed;
@@ -4264,7 +4233,7 @@ void RayTracing::RunFrame()
 	                                  (SoftTerminatorWhyNot() == nullptr ? kPatternSoftTerm : 0u);
 	std::memcpy(&input.constants.extra[3], &patternBits, sizeof(float));
 	input.constants.params[0] = static_cast<float>(baseRays);
-	input.constants.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * TraceRulesWord());  // (53ay) + the 53ay rules word (TraceShadowsCS: >> 10)
+	input.constants.params[1] = static_cast<float>(frameIndex % 1024);
 	std::memcpy(&input.constants.params[2], &traceFlags, sizeof(float));
 	input.constants.params[3] = kMaxRayLength;
 	input.constants.renderSize[0] = static_cast<float>(width);
@@ -4309,11 +4278,10 @@ void RayTracing::RunFrame()
 			pointDrop = input.pointLights ? kPLDropNotTraced : kPLDropPrepare;
 	}
 	PrepareHair(input, traceRect);  // (53aj) Hair: Own Shadow Rays (after the point lights: their slots are what the hair traces)
-	if (!skinDraws.empty())
+	if (!skinDraws.empty()) {
 		input.characterNormals = true;  // (S1.2, D4) the receiver's surface records: the sun's part, ORed onto the point pass's
-	// (53ac) DepthMask's skin mark for the sun too (PrepareCS RT_BODY_MARK), the point flags untouched.
-	if (traceFlags & kFlagSunOwnBody)
-		bodyMarkThisFrame = true;
+		bodyMarkThisFrame = true;       // DepthMask's skin mark for the sun too: its form is then bodyMarkTight's, also on a frame without point lights (PrepareDepthMask)
+	}
 	// (47q) The point pass reuses the sun's surface probe (both mark the traced-caster surfaces; same depth, rect and probe ray): the sun
 	// writes the probe as the point pass makes it where it probed, the point pass (its cut-out variant) takes it there, traces it elsewhere.
 	// (47r) "Point Lights: Reuse the Sun's Surface Probe Everywhere" (PointProbeShareAll): the non-alpha variant too (Low / Medium
@@ -4456,12 +4424,6 @@ void RayTracing::RunFrame()
 	// 0b. (47j) RTAO: Smooth Normals, from last frame's depth still in DepthMask (before step 1 overwrites it); (47u) or, with Start Sun
 	// Trace Earlier, right behind the ready signal from its copy. 1. Depth + engine mask -> the tracer's shared texture.
 	PrepareDepthMask(context, prepare, depth.depthSRV, mask.SRV, width, height, input);
-	// (53ac) No skin mark this frame: the sun's own-body bits are not sent (kFlagSunHairStoch among them).
-	if ((traceFlags & kFlagSunOwnBody) && !bodyMarkMade) {
-		traceFlags &= ~(kFlagSunOwnBody | kFlagSunOwnTriSide | kFlagSunHairCaster | kFlagSunHairOnCard | kFlagSunHairOnly | kFlagSunHairStoch |
-						kFlagSunNearRelease | kFlagSunShadeOffset);  // (53ai)
-		std::memcpy(&input.constants.params[2], &traceFlags, sizeof(float));
-	}
 
 	// 2. D3D12: builds, skinning and the TLAS (not waiting for D3D11), then the trace (waiting for the
 	// depth copy above, GPU-side). The D3D11 queue waits for the trace in FinishFrame.
@@ -5684,18 +5646,13 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 	std::uint32_t flags = (points ? RayTracingRT::kHairFlagPoints : 0u) | (sun ? RayTracingRT::kHairFlagSun : 0u);
 	if (auto* playerCamera = RE::PlayerCamera::GetSingleton(); playerCamera && playerCamera->IsInFirstPerson())
 		flags |= RayTracingRT::kHairFlagFirstPerson;
-	if (settings.VisReferenceRules && settings.VisHairCaster && settings.VisHairStochastic)  // (53af) C. for the wearer's own hair cards
-		flags |= RayTracingRT::kHairFlagStoch;
 	flags |= (hairFrame ? RayTracingRT::kHairFlagOwn : 0u) | (trans ? RayTracingRT::kHairFlagTrans : 0u);
-	// (53al2) Hair Shadow Density: other hair cards (and the own ones, VisOwnCutBlocks) shadow hair pixels by density x coverage, as everywhere else.
-	if (settings.VisReferenceRules && settings.VisHairDensityOn)
-		flags |= RayTracingRT::kHairFlagDensity | (static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f)) << RayTracingRT::kHairDensityShift);
-	if (!settings.VisCoverageStochastic)
-		flags |= RayTracingRT::kHairFlagTransmit;  // (53ax)
+	// (53al2) Hair Shadow Density: hair cards (the own ones too) shadow the pass's receivers by density x coverage, as everywhere else.
+	flags |= static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f)) << RayTracingRT::kHairDensityShift;
 	flags |= SkinReliefCode() << RayTracingRT::kHairSkinReliefShift;  // (contract T) its skin receivers start as the sun's and the lamps'
 	const std::uint32_t tag = frameIndex % 255u + 1u;  // 1 - 255 (0 = the cleared layer)
 	std::memcpy(&c.params[0], &flags, sizeof(float));
-	c.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * TraceRulesWord());  // (53az) + the rules word (TraceHairCS: the 53az cut-out policies)
+	c.params[1] = static_cast<float>(frameIndex % 1024);
 	std::memcpy(&c.params[2], &pointFlags, sizeof(float));
 	c.params[3] = static_cast<float>(tag);
 	std::copy_n(a_input.constants.toSun, 3, c.sun);
@@ -6041,8 +5998,6 @@ const char* RayTracing::SoftTerminatorWhyNot() const
 
 const char* RayTracing::SunTransmitWhyNot() const
 {
-	if (settings.VisCoverageStochastic)
-		return "Clothing and Hair Shadows: Stochastic (Old) is on: every light keeps the coin flip";
 	if (settings.SunShadows && EffectiveDenoiser() == DenoiserMode::Sigma)
 		return "the sun is denoised by SIGMA, whose input is lit or shadowed (no partial light)";
 	return nullptr;
@@ -6260,7 +6215,6 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 			}
 		}
 		const bool marking = shader != a_prepare;
-		bodyMarkMade = marking;  // (53ac)
 		if (bodyMark && !marking) {
 			// No mark this frame (no shader / target): the No Patches on Bodies flags are not sent.
 			std::uint32_t pointFlags;
@@ -7472,7 +7426,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		flags |= kPointFlagRemainder;
 	pointFractionalThisFrame = settings.PointSoftCut;  // (50b) Smooth Shadow Edges (extra rays) deleted
 	// (53r) Window Light / Lamp Light: No Patches on Bodies. Either asks for the skin mark (PrepareDepthMask, right after this; it makes it whenever a
-	// character is traced) and sends the second flag word's body bits (the trace reads kPointBody2Cloth, DebugNormal and HairStoch).
+	// character is traced) and sends the second flag word's body bits (the trace reads kPointBody2Cloth and DebugNormal).
 	std::uint32_t bodyRules = 0;
 	if constexpr (Settings::PointSoftCut) {
 		if (settings.PointBodyBeam)
@@ -7487,19 +7441,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 			            (settings.PointBodyNoBack ? kPointBody2NoBack : 0u) | (settings.PointBodyCloth ? kPointBody2Cloth : 0u) |
 			            (bodyClothMark ? kPointBody2ClothMark : 0u) |  // (53w)
 			            (debugView == DebugView::PLCharNormal ? kPointBody2DebugNormal : 0u);  // (53v) the debug view
-			// (53ac) The Reference Rules (Debug) items' bits (the trace reads kPointBody2HairStoch).
-			if (settings.VisReferenceRules)
-				bodyRules |= (settings.VisNoGate ? kPointBody2NoGate : 0u) | (settings.VisOwnTriSide ? kPointBody2OwnTriSide : 0u) |
-				             (settings.VisHairCaster ? kPointBody2HairCaster : 0u) |
-				             (settings.VisHairCaster && settings.VisHairOnCard ? kPointBody2HairOnCard : 0u) |  // (53af) A. / B. / C.
-				             (settings.VisHairCaster && settings.VisHairOnly ? kPointBody2HairOnly : 0u) |
-				             (settings.VisHairCaster && settings.VisHairStochastic ? kPointBody2HairStoch : 0u) |
-				             (settings.VisShadingOffset ? kPointBody2ShadeOffset : 0u);  // (53ai)
 		}
 	}
-	// (53ac) Water: Characters Shadow From the Surface (independent of the body rules: the water rays have no receiver character).
-	if (settings.VisReferenceRules && settings.VisWaterTMin0)
-		bodyRules |= kPointBody2WaterTMin0;
 	// (50b) Blue-Noise Sampling (loaded on first use; its copy goes out in this frame's point list before the trace).
 	if (settings.PointBlueNoise && backend.EnsurePointBlueNoise())
 		flags |= kPointFlagBlueNoise;
@@ -7575,19 +7518,12 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointNextCamera[1] = a_camY;
 	pointNextCamera[2] = a_camZ;
 	c.params[0] = static_cast<float>(scan + 256u * bodyRules);  // (53t) scan <= 64; the shader takes the low 8 bits
-	c.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * TraceRulesWord());  // (53ay) + the 53ay rules word (TracePointLightsCS PLFrame / g_visAy)
+	c.params[1] = static_cast<float>(frameIndex % 1024);
 	std::memcpy(&c.params[2], &flags, sizeof(float));
-	// (53al) K | Hair Shadow Density (the density x 255 << 5) | Own Clothing Cut-outs: Average Coverage (the latter with a No Patches on Bodies switch on).
+	// K | Hair Shadow Density x 255 | Own Clothing Cut-outs: Shadow Strength x 255 (TracePointLightsCS paramWord).
 	std::uint32_t paramWord = K;
-	if (settings.VisReferenceRules && settings.VisHairDensityOn)
-		paramWord |= kPointParamHairDensity | (static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f)) << 5);
-	if (settings.VisReferenceRules && settings.VisOtherNoTMin)
-		paramWord |= kPointParamOtherTMin0;  // (53ao) Other Actors: No Character TMin
-	if (settings.VisReferenceRules && settings.VisClothCoverage && bodyMarkThisFrame)
-		paramWord |= kPointParamClothCov;
-	paramWord |= static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)) << kPointParamClothStrengthShift;  // (53ax)
-	if (!settings.VisCoverageStochastic)
-		paramWord |= kPointParamTransmit;  // (53ax) deterministic transmittance (off: the coverage candidates block per ray)
+	paramWord |= static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f)) << kPointParamHairDensityShift;
+	paramWord |= static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)) << kPointParamClothStrengthShift;
 	if (settings.PointDirectFillFollowLamp)
 		paramWord |= kPointParamAimOwnLamp;  // (53ax)
 	c.params[3] = static_cast<float>(paramWord);
@@ -8802,7 +8738,7 @@ void RayTracing::NotePointTrace(const RayTracingRT::FrameInput& a_input, bool a_
 			std::memcpy(&traceFlags, &pl.constants.params[2], sizeof(traceFlags));
 			json info;
 			info["scan"] = pl.scan;
-			info["K"] = static_cast<std::uint32_t>(pl.constants.params[3]) & 7u;  // (53al) params[3] also carries the 53al bits
+			info["K"] = static_cast<std::uint32_t>(pl.constants.params[3]) & 7u;  // params[3] also carries the kPointParam* values
 			info["param_word"] = static_cast<std::uint32_t>(pl.constants.params[3]);
 			info["trace_flags"] = traceFlags;
 			info["trace_flags_hex"] = std::format("0x{:08X}", traceFlags);
