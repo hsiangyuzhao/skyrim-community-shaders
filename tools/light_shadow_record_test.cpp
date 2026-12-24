@@ -309,7 +309,7 @@ namespace
 		std::unordered_set<const Thing*> live;        // drawn into this frame's own map
 		Totals totals;
 		std::uint64_t rooms = 0;
-		std::function<void()> beforeWalk, betweenWalks, beforeDraws;  // another thread of the game
+		std::function<void()> beforeWalk, betweenWalks, beforeDraws, afterDraws;  // another thread of the game
 		bool mayBegin = true;
 
 		/// Returns the light's map of this frame.
@@ -396,6 +396,8 @@ namespace
 					++totals.liveDraws;
 				}
 			}
+			if (afterDraws)
+				afterDraws();
 			Rec::Finish finish;
 			rec.FinishDraws(finish);
 			odd += static_cast<int>(finish.odd.size() + finish.overlooked);
@@ -950,7 +952,8 @@ namespace
 		Thing* mover = const_cast<Thing*>(world.rooms[0]->kids[0]);
 		mover->hidden = false;
 		World::Bounds(world.root);
-		int parts = rig.totals.parts, late = 0;
+		const auto again = [&rig] { return rig.totals.parts + rig.totals.paintAll; };
+		int parts = again(), late = 0;
 		const int still = rig.totals.stillDraws;
 		for (int i = 0; i < 30000; ++i) {
 			if (i % 150 < 50) {
@@ -961,11 +964,11 @@ namespace
 			CheckFrame(world, rig, light, ++frame, now += 0.02, "D a mover");
 			late += i % 150 >= 100 && (rig.totals.liveDraws != was.liveDraws || rig.totals.stillDraws != was.stillDraws);
 		}
-		parts = rig.totals.parts - parts;
+		parts = again() - parts;
 		Check(late == 0, "D a second after it stops nothing is drawn");
 		Check(parts <= 200, "D while it moves it is not in the kept map");
 		// Something that moves every other frame does not go back and forth.
-		const int partsBefore = rig.totals.parts;
+		const int partsBefore = again();
 		for (int i = 0; i < 1000; ++i) {
 			if (i % 2) {
 				World::Move(mover, i % 4 == 1 ? 0.5f : -0.5f, 0.0f, 0.0f);
@@ -973,7 +976,7 @@ namespace
 			}
 			CheckFrame(world, rig, light, ++frame, now += 0.02, "D a trembling thing");
 		}
-		Check(rig.totals.parts - partsBefore <= 1, "D what trembles stays out of the kept map");
+		Check(again() - partsBefore <= 1, "D what trembles stays out of the kept map");
 		std::printf("D 200 stops and starts: %d parts drawn again, %d still draws, %d frames with draws more than a second after a stop\n", parts, rig.totals.stillDraws - still, late);
 	}
 
@@ -1125,7 +1128,7 @@ namespace
 	{
 		for (int kind = 0; kind < 3; ++kind)
 			for (const double step : { 0.02, 0.06 })
-				for (int what = 0; what < 13; ++what) {
+				for (int what = 0; what < 16; ++what) {
 					World world(static_cast<std::uint32_t>(kind + 10 * what));
 					world.Build(12);
 					auto* room = world.rooms[0];
@@ -1153,11 +1156,13 @@ namespace
 							World::Attach(i ? other : world.rooms[1], shape);
 						}
 					}
-					if (what == 11)
+					if (what == 11 || what == 14)
 						shapes[0]->material = 0.5f;
+					node->turns = g_turned = what == 15;  // always walked from the last child to the first
 					if (what == 12)
 						shapes[0]->skinned = true;  // so that the walk always comes to the node
 					int met = 0;
+					bool look = false;
 					World::Bounds(world.root);
 					Rig rig;
 					rig.probesOn = true;
@@ -1182,7 +1187,7 @@ namespace
 							node->away = node->away == 0.0f ? 9000.0f : 0.0f;
 						if ((what == 10 || what == 12) && frame % 40 == 0)
 							other->away = other->away == 0.0f ? 9000.0f : 0.0f;
-						if (what == 11 && frame % 45 == 0)
+						if ((what == 11 || what == 13 || what == 14) && frame % 45 == 0)
 							shapes[0]->uv += 0.125f;
 						if (what == 8) {  // for a moment the walk hands over what is not among the children
 							node->ownWalk = frame >= 100 && frame < 103, node->known = false;
@@ -1194,7 +1199,7 @@ namespace
 							room->bound = world.rooms[1]->bound = world.root->bound = { 0.0f, 0.0f, 0.0f, 1000.0f };
 						const auto race = [&] {  // whatever the frame itself looks like, the next one is right
 							rig.Frame(world.root, light, frame, now);
-							rig.beforeWalk = rig.betweenWalks = rig.beforeDraws = nullptr;
+							rig.beforeWalk = rig.betweenWalks = rig.beforeDraws = rig.afterDraws = nullptr;
 							g_quiet[&rig].Touch();
 						};
 						if (what == 9 && turn && node->away == 0.0f) {  // it is back, and faded for the length of the one walk that looks at it
@@ -1220,15 +1225,36 @@ namespace
 							rig.odd = 0;
 							continue;
 						}
-						if (what == 11) {  // it casts nothing, but for the moment in which it is tried for the third time
-							const auto tried = [&] {
-								for (const auto& entry : rig.cache.record.Shapes())
-									if (entry.object == shapes[0] && entry.kind == Rec::Kind::kLive && entry.attempt && entry.tries == 2)
-										return true;
-								return false;
+						const auto tried = [&](int a_tries) {  // it is being tried in the kept map in this frame
+							for (const auto& entry : rig.cache.record.Shapes())
+								if (entry.object == shapes[0] && entry.kind == Rec::Kind::kLive && entry.attempt && entry.tries == a_tries)
+									return true;
+							return false;
+						};
+						if (what == 13)  // it moves away right after it has been drawn into the kept map: the next frame says whether anything stays
+							rig.afterDraws = [&] {
+								if (rig.cache.ThisFrame().kept && frame > 60 && tried(0))
+									World::Move(shapes[0], ++met % 2 ? 25.0f : -25.0f, 0.0f, 0.0f);
 							};
+						if (what == 14 && frame > 60 && !std::exchange(look, false)) {  // not come to in the third of its tries, and nothing to see of that when the walk is over
+							bool gone = false;
+							g_inWalk = [&](const Thing* a_thing) {
+								if (a_thing == world.root && tried(2))
+									node->active = 1, gone = true;
+								if (a_thing == world.rooms[1])
+									node->active = -1;
+							};
+							rig.Frame(world.root, light, frame, now);
+							g_inWalk = nullptr;
+							rig.odd = 0;
+							g_quiet[&rig].Touch();
+							look = gone;  // the next frame says what was made of it
+							met += gone;
+							continue;
+						}
+						if (what == 11) {  // it casts nothing, but for the moment in which it is tried for the third time
 							rig.beforeWalk = [&] {
-								if (tried())
+								if (tried(2))
 									shapes[0]->material = 1.0f, ++met;
 							};
 							rig.beforeDraws = [&] { shapes[0]->material = 0.5f; };
@@ -1258,7 +1284,8 @@ namespace
 						}
 						CheckFrame(world, rig, light, frame, now, ("F what was wrong before, " + std::to_string(what)).c_str());
 					}
-					Check(what < 9 || met > 2, ("F it came to that, " + std::to_string(what) + ": " + std::to_string(met)).c_str());
+					g_turned = false;
+					Check(what < 9 || what == 15 || met > 2, ("F it came to that, " + std::to_string(what) + ": " + std::to_string(met)).c_str());
 				}
 	}
 
@@ -1375,6 +1402,18 @@ namespace
 		const Rect all{ 0, 0, kSize, kSize };
 		auto& cache = rig.cache;
 		cache.record.ForEachIn(all, cache.Views(), cache.ViewsSerial(), [](std::uint32_t) {});
+		int unknown = 0;
+		for (const auto& shape : cache.record.Shapes())
+			if (shape.footprintOf && !shape.footprint.anywhere)
+				*shape.state.measured = false;  // nobody knows any more how large they are
+		cache.record.ForEachIn(all, cache.Views(), cache.ViewsSerial(), [&](std::uint32_t a_index) {
+			unknown += cache.record.Shapes()[a_index].footprint.anywhere;
+			Check(cache.record.Shapes()[a_index].footprint.anywhere, "H a footprint follows what is known of the size");
+		});
+		Check(unknown > 5, "H there were such");
+		for (const auto& shape : cache.record.Shapes())
+			if (shape.state.measured)
+				*shape.state.measured = true;
 		Map other = cache.Views();
 		other.views[0].viewport[2] = other.views[0].viewport[3] = kSize / 2.0f;
 		cache.SetMap(other);

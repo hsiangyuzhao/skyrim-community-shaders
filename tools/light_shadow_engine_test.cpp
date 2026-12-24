@@ -895,6 +895,7 @@ namespace
 		double now = 1.0, step = 0.02;
 		int place = 0;
 		std::uint64_t rooms = 0;
+		const void* refused = nullptr;  // a light the caller does not Prepare()
 		std::function<void()> beforeWalk, beforeDraws;
 		std::vector<std::string> errors;
 		std::vector<Image> images;
@@ -942,6 +943,7 @@ namespace
 			for (const auto& light : lights) {
 				const auto& entry = *flow.Find(IdOf(light));
 				auto& [record, rounds] = known[light.id];
+				Check(entry.why == Reason::kCount || entry.walk != flow.Frame() || entry.Rounds() == 0, "invariant 3: a light drawn the game's way has passed no round");
 				if (record != entry.cache.restarts)
 					Check(entry.Rounds() == 0, "invariant 3: a new record has passed no round"), record = entry.cache.restarts;
 				rounds = entry.Rounds();
@@ -999,6 +1001,12 @@ namespace
 				request.preprocess = g_preprocess;
 				auto& entry = *flow.Current(IdOf(light));
 				RewrittenResources::Take();
+				if (light.id == refused) {
+					flow.Refuse(&entry, Reason::kObjectList);
+					Walk<Lights>(world.root, light, nullptr, handed[i]);
+					Mark(handed[i], 1u << light.number);
+					continue;
+				}
 				const auto start = std::chrono::steady_clock::now();
 				const auto walk = flow.Prepare(IdOf(light), entry, request);
 				prepared.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
@@ -1822,6 +1830,22 @@ namespace
 			}
 		}
 		{
+			Scene o(66, { MakeLight(0, 0) });  // an object that was not handed over when the light was recorded, and is now: its shadow is missing
+			o.Run(100);
+			g_unseen = o.Still(0);
+			o.game.place = 1;
+			o.game.lights[0].eye[1] += 1.0f;
+			o.Run(200);
+			Check(o.game.errors.empty() && o.game.flow.UsesKeptMap(o.Of(0)), "4 an object the light does not reach");
+			g_unseen = nullptr;
+			while (!o.Total().unexplained && o.game.now < 1000.0)
+				o.Run(1);
+			Check(o.game.errors.size() == 1 && o.Total().unexplained == 1, "4 a shadow that is missing is told");
+			o.Run(1);
+			for (int i = 0; i < 100; ++i)
+				o.game.CheckFrame("4 and it is there from then on");
+		}
+		{
 			Scene c(65, { MakeLight(0, 0) });  // a node the walk turned back at when the light was recorded, and does not any more
 			g_closed = Get<const void*>(c.Casting(0), 0x30);
 			c.Run(200);
@@ -1844,6 +1868,28 @@ namespace
 			const auto light = std::exchange(s.game.lights, {});
 			s.Run(10);
 			Check(s.Total().unexplained == 1 && s.Total().rounds == rounds && s.game.errors.size() == 1, "4 a difference counts though its light is gone");
+			Scene r(64, { MakeLight(0, 0), MakeLight(1, 0) });  // it is still there, and drawn the game's way from now on
+			r.Run(100);
+			while (r.game.flow.gpu.waiting[SoftGpu::kRound] <= 0 && r.game.now < 1000.0)
+				r.Run(1);
+			const auto passed = r.Total().rounds;
+			const auto refused = r.game.lights[r.Of(0).triedAt > r.Of(1).triedAt ? 0 : 1];
+			for (int i = 0; i < 4000; ++i) {
+				r.game.refused = refused.id;
+				r.Run(1);
+			}
+			Check(r.Total().rounds > passed + 1, "4 a light that is refused for good does not hold up the others: " + std::to_string(r.Total().rounds - passed));
+			Scene n(67, { MakeLight(0, 0) });  // the light has moved when the answer comes: that round is not one of its new record's
+			n.Run(60);
+			const auto before = n.Total().rounds;
+			while (n.game.flow.gpu.waiting[SoftGpu::kRound] <= 0 && n.game.now < 1000.0)
+				n.Run(1);
+			n.game.lights[0].eye[1] += 1.0f;
+			for (int i = 0; i < 5; ++i) {
+				n.Run(1);
+				Check(n.Of(0).Rounds() == 0, "4 a new record has passed no round yet");
+			}
+			Check(n.Total().rounds == before + 1, "4 the round itself has passed");
 			Scene t(63, { MakeLight(0, 0) });
 			t.Run(100);
 			t.game.flow.gpu.noJoin = true;

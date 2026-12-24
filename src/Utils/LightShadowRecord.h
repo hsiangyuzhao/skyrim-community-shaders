@@ -487,6 +487,7 @@ namespace LightShadow
 				ref = RefNode(0);
 			} else {
 				slot = FindSlot(a_object);
+				step.cursor = cursor_;  // the next child is looked for from there on
 				if (slot == kNone) {
 					// Unless another thread has just attached it: then the next comparison finds it in the list.
 					const std::span<const Object> now = Scene::Kids(nodes_[at_].object);
