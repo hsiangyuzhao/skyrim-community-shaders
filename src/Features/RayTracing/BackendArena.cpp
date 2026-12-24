@@ -438,16 +438,6 @@ namespace RayTracingRT
 		return line;
 	}
 
-	double Backend::PoolWaitMs() const
-	{
-		const std::int64_t now = ArenaQpc();
-		double waited = 0.0;
-		for (const auto* pool : Pools())
-			if (pool->wantBytes > 0 && pool->waitSinceQpc != 0)
-				waited = std::max(waited, ArenaQpcToMs(now - pool->waitSinceQpc));
-		return waited;
-	}
-
 	void Backend::StopPoolThread()
 	{
 		{

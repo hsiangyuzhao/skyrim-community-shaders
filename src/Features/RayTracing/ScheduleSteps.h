@@ -123,7 +123,6 @@ namespace Schedule
 		kFroxel,           // VolumetricFog* (EHF)
 		kCount
 	};
-	inline constexpr std::size_t kBucketCount = static_cast<std::size_t>(Bucket::kCount);
 
 	inline constexpr Signal kNoSignal = Signal::kCount;
 
@@ -131,7 +130,7 @@ namespace Schedule
 	{
 		Step id;
 		std::string_view name;  // "S10 sun denoise" style, for the status line and the log
-		bool d3d12;             // on our D3D12 queue (its QueueAssignment applies); else the D3D11 immediate context
+		bool d3d12;             // on our D3D12 queue; else the D3D11 immediate context
 		Consumer deadline;
 		Carrier carrier;
 		Check check;

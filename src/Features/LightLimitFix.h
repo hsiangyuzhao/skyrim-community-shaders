@@ -199,7 +199,6 @@ public:
 	virtual void DataLoaded() override;
 	virtual void ClearShaderCache() override;
 
-	float CalculateLightDistance(float3 a_lightPosition, float a_radius);
 	/// (46b) The light as LLF uploads it, without position and rooms: colour, flags, ISL radius / fade, lodDimmer,
 	/// shadow-map slot. Shared with Ray Tracing's point-light selection (the same numbers for the same light).
 	static void FillLightData(RE::BSLight* a_bsLight, RE::NiLight* a_niLight, LightData& o_light);

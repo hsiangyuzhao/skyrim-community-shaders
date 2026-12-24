@@ -41,7 +41,6 @@ namespace RayTracingPointLights
 	struct FrameIn;  // (S3.1a C6) SelectorInput.h
 	struct SelectorAsks;
 	inline constexpr std::uint32_t kMaxSources = 64;     // slots (TracePointLightsCS: one bit each in a uint2 mask)
-	inline constexpr std::uint32_t kMaxSlotsPerPixel = 4;
 	/// (46d) A source that moved this far (world units) since last frame drops all of its denoiser history.
 	inline constexpr double kMotionFullUnits = 24.0;
 	/// (50l) InverseSquareLighting::FadeZoneBase (4.5 m x Scale 0.8 x 70 units; private there), ISL's fade-zone formula.
@@ -51,7 +50,7 @@ namespace RayTracingPointLights
 	inline constexpr std::uint32_t kTagSourceMask = 0x7Fu;  // source slot + 1 (0 = none)
 	inline constexpr std::uint32_t kTagNative = 1u << 8;    // the engine's shadow-map light: RT replaces its shadow map
 	// 1u << 9: (47o) reserved (was kTagKeepSSPLS, "Keep Screen-Space Contact Shadows", removed)
-	inline constexpr std::uint32_t kTagSplit = 1u << 10;    // debug A/B: RT on the left half of the screen only ((48o) never set: the Split Screen tool is gone)
+	// 1u << 10: reserved (was the Split Screen tool's)
 	// (46y) Screen-Space Shadows for Non-RT Casters: Screen Space Point Light Shadows run beside RT for this light, but an occluder
 	// sample that is a ray-traced caster (TracePointLightsCS marks those pixels) shadows only within the contact length; bits 16-23
 	// = that length in eighths of the contact base, Internal.h kRayBias* (RT Caster Contact Length x 8).

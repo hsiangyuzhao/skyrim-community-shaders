@@ -175,7 +175,7 @@ Prewarm::Inputs RayTracing::PrewarmInputsNow() const
 	in.pointChainFailed = pointV2ChainFailed;
 	in.pointDecodeFailed = pointV2DecodeFailed;
 	in.ao = settings.AO;
-	in.aoTemporal = settings.AOTemporal;
+	in.aoTemporal = true;
 	in.aoSpecOcc = settings.AOSpecOcc;
 	const AOTierParams tier = ResolveAOTier();
 	in.tierFullRes = tier.fullResFilter;

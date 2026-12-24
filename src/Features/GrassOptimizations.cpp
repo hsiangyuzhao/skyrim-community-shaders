@@ -96,9 +96,7 @@ void GrassOptimizations::DrawSettings()
 		else if (!shadersReady)
 			ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Compiling optimized grass shaders; grass is drawn by the game until they are ready.");
 	}
-	// (49h) Pointer: the grass buffer pool and the loading-screen uploads are switched on Ray Tracing's Loading Screens page (49c).
-	ImGui::TextDisabled("Grass buffer pool and loading-screen uploads: Ray Tracing > Ray Tracing > Loading Screens >");
-	ImGui::TextDisabled("  \"Finish Loading Work Behind the Loading Screen\"");
+	ImGui::TextDisabled("Grass buffer pool and loading-screen uploads: on whenever Ray Tracing is loaded.");
 
 	ImGui::SeparatorText("Culling & LOD");
 
@@ -398,7 +396,7 @@ void GrassOptimizations::UpdateGrass()
 	maxDistSq = maxGrassDistance * maxGrassDistance;
 
 	bucketStore.BeginFrame({ settings.EnableMeshLOD, settings.EnableMidLOD, settings.EnableFarLOD, timeAccum });
-	// (49c) The bucket buffer pool follows Ray Tracing's "Finish Loading Work Behind the Loading Screen" (off = 48o, the parked sets go).
+	// (49c) The bucket buffer pool runs while Ray Tracing is loaded.
 	bucketStore.poolEnabled = PoolWanted();
 	if (!bucketStore.poolEnabled && bucketStore.PoolSets() > 0)
 		bucketStore.ReleasePool();
@@ -1509,8 +1507,8 @@ void GrassOptimizations::Hooks::DrawInstanceTriShape::thunk(RE::BSRenderPass* pa
 
 bool GrassOptimizations::PoolWanted() const
 {
-	// (49c) The grass part of "Finish Loading Work Behind the Loading Screen" (F11 > Ray Tracing > Ray Tracing > Loading Screens).
-	return globals::features::rayTracing.loaded && globals::features::rayTracing.LoadOn(true);
+	// (49c) The grass part of the loading work done behind the loading screen (RayTracing::LoadingThreadWork).
+	return globals::features::rayTracing.loaded;
 }
 
 void GrassOptimizations::PrecompileAllVariants()

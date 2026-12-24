@@ -489,12 +489,6 @@ namespace Prewarm
 		return LadderEnd::kOutOfAttempts;
 	}
 
-	/// The file name at the end of a getter's path (Data\Shaders\RayTracing\X.hlsl -> X.hlsl).
-	[[nodiscard]] constexpr std::string_view FileOf(std::string_view a_path)
-	{
-		const std::size_t slash = a_path.find_last_of("\\/");
-		return slash == std::string_view::npos ? a_path : a_path.substr(slash + 1);
-	}
 	[[nodiscard]] constexpr bool IsPointFile(std::string_view a_file)
 	{
 		for (const auto f : kPointFiles)

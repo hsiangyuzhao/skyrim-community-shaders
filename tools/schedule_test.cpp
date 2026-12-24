@@ -546,7 +546,7 @@ namespace
 	{
 		// SettingsUser.json (S32.1): Enabled, SunShadows, PointLights, AO on; Denoiser 2 / SunDenoiserNonRR 2; PointDenoiser 2 / NonRR 2;
 		// AOQuality 1 (kAOTiers[1]: broad rate 1, Temporal v2, Smooth Normals, half-res filter); AOSpecOcc on;
-		// AOTemporal and SigmaThinBackFacing fixed on; Penumbra v2's kept switches all on; Screen Space Shadows loaded (Disable at Boot empty);
+		// RTAO's history and SigmaThinBackFacing fixed on; Penumbra v2's kept switches all on; Screen Space Shadows loaded (Disable at Boot empty);
 		// Cutouts on, Foliage 1, Characters on (alpha copies wanted; their format is the device's: R8 shown); no failure latch (the 12-15 log).
 		Prewarm::Inputs in;
 		in.rtWanted = in.sunOn = in.pointLights = in.pointLightsOn = in.characters = in.ao = in.aoTemporal = in.aoSpecOcc = true;

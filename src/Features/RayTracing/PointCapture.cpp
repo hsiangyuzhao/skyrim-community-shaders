@@ -190,7 +190,7 @@ namespace RayTracingPointCapture
 					"frameNNN/frame.json lists every texture: file, register (tN before the dispatch, uN after it), DXGI format (resource and shader "
 					"view), width x height (cropped to Size.xy), rowPitch (= width x texelBytes, rows tightly packed, top row first). cb0 = RayTracingCB "
 					"(Common.hlsli), cb1 = PointDenoiseCB, trace_constants.bin = PointTraceConstants, trace_sources.bin = the trace's source buffer "
-					"(64 x 64-byte GpuSource + record 64 = the Stable Light Choice reprojection matrix).";
+					"(64 x 64-byte GpuSource, record 64 unused, then the wall-test and opening records).";
 			std::ofstream(folder_ / "capture.json") << a_header.dump(1);
 		} catch (const std::exception& e) {
 			o_error = std::format("could not create the capture folder ({})", e.what());

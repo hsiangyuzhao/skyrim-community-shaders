@@ -275,7 +275,7 @@ public:
 	/** @brief (49c) Bucket buffer pool: emptied / outgrown buckets park their instance, origin and cull-scratch buffers here (at most
 	 * kPoolMaxBytes) so the next load reuses them instead of creating and growing new ones. */
 	static constexpr uint64_t kPoolMaxBytes = 96ull << 20;
-	/** @brief (49c) Under Ray Tracing's "Finish Loading Work Behind the Loading Screen" (off = 48o: emptied buckets are destroyed). */
+	/** @brief (49c) On while Ray Tracing is loaded (off: emptied buckets are destroyed). */
 	bool poolEnabled = true;
 	[[nodiscard]] uint64_t PoolBytes() const { return poolBytes; }
 	[[nodiscard]] size_t PoolSets() const { return pool.size(); }

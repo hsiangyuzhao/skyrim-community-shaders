@@ -379,7 +379,7 @@ namespace RayTracingSceneCore
 	/// (47l) A foliage-sway candidate: tree-animated with vertex colours and normals.
 	bool WindCandidate(bool a_hasLighting, std::uint64_t a_shaderFlags, bool a_hasRendererData, std::uint64_t a_vertexDesc);
 
-	// ---- Cell chunks (Scene::AppendShape / FlushStaged / CloseChunk) ----
+	// ---- Cell chunks (Scene::AppendShape / CloseChunk) ----
 
 	inline constexpr std::uint32_t kChunkTriangles = 131072;
 
@@ -390,37 +390,16 @@ namespace RayTracingSceneCore
 		// a one-sided window pane (Window Shadows Ultimate) keeps its face culling for the window-beam rays.
 		std::unique_ptr<RayTracingRT::ChunkGeometry> current[2];
 		std::vector<std::uint32_t> currentGeometries[2];  // indices into the cell's geometry list of the shapes in current[side]
-		// (47u) Spatial Static Chunks: the whole cell's shapes, packed into chunks by place once the capture is complete.
-		struct StagedShape
-		{
-			std::uint32_t geometry = 0;  // index into the cell's geometry list
-			std::uint32_t firstVertex = 0, vertices = 0;
-			std::uint32_t firstIndex = 0, indices = 0;  // into stageIndices (relative to the shape's first vertex)
-			float lo[3]{}, hi[3]{};
-			std::uint8_t side = 0;
-			std::uint32_t firstTriangle = UINT32_MAX;  // (48f) into stageAttributes (kAttributeWords per triangle); UINT32_MAX = none
-			double colorSum[3] = { 0.0, 0.0, 0.0 };    // (53o) vertex colours (ChunkGeometry::colorSum)
-			double colorVertices = 0.0, plainVertices = 0.0;
-		};
-		bool spatial = false;  // captured with Spatial Static Chunks (fixed for the capture)
-		std::vector<float> stagePositions;
-		std::vector<std::uint32_t> stageIndices;
-		std::vector<std::uint32_t> stageAttributes;  // (48f) Capture Materials: the staged shapes' attributes, packed with them
-		std::vector<std::uint32_t> stageNormals;     // (fix54m F4) one octahedral word per staged vertex (0 = none), in step with stagePositions
-		std::vector<StagedShape> staged;
 		std::vector<RayTracingRT::BlasHandle> blas;
 		// (45f) Per BLAS: the shapes (indices into the cell's geometry list) it was made from (for the self-check).
 		std::vector<std::vector<std::uint32_t>> chunkGeometries;
 		std::vector<std::uint8_t> chunkTwoSided;  // (46g) per BLAS: two-sided shapes (keeps triangle-cull-disable); (46n) never mixed
 	};
-	/// (47u) 2D Morton code of a box centre in the cell, its height below.
-	std::uint64_t MortonKey(const float a_lo[3], const float a_hi[3]);
 	void CloseChunk(RayTracingRT::Backend& a_backend, ChunkCell& a_cell, int a_side);
-	void FlushStaged(RayTracingRT::Backend& a_backend, ChunkCell& a_cell);
-	/// Scene::AppendShape after ReadMesh / PlaceVertices / the material: the placed shape into the cell's chunk (or staged). a_backend null: a
+	/// Scene::AppendShape after ReadMesh / PlaceVertices / the material: the placed shape into the cell's chunk. a_backend null: a
 	/// full chunk is not closed here (no gather Backend). a_colors null: vertex colours not counted (off, or landscape).
 	void AppendPlaced(RayTracingRT::Backend* a_backend, ChunkCell& a_cell, std::uint32_t a_geometry, const RawMesh& a_mesh, const std::vector<float>& a_placed, int a_side,
-		bool a_interior, bool a_attributes, std::uint16_t a_material, const ColorFacts* a_colors, bool a_treeVertexColors, const std::vector<std::uint32_t>* a_normals = nullptr);
+		bool a_attributes, std::uint16_t a_material, const ColorFacts* a_colors, bool a_treeVertexColors, const std::vector<std::uint32_t>* a_normals = nullptr);
 
 	// ---- Terrain (Scene::ReadTerrainQuad) ----
 
@@ -477,8 +456,6 @@ namespace RayTracingSceneCore
 		// (46c) Interiors: Window Shadows Ultimate's window masks (alpha-tested shapes with a textures\masks\ texture: the
 		// window pattern of its beams) traced with their cut-out whatever the Cut-outs setting (needs the alpha pipeline).
 		bool windowMasks = false;
-		// (47u) Spatial Static Chunks: a cell's statics packed into chunks by place (Morton order), one- and two-sided together outdoors.
-		bool spatialChunks = false;
 		// (48f) RT reflections, Capture Materials: per-triangle attributes and a material per shape / terrain quadrant are captured (RT Reflections not
 		// Off and the switch on). A change re-captures the scene (as every other field).
 		bool materials = false;
@@ -511,7 +488,6 @@ namespace RayTracingSceneCore
 		bool pointAlphaAvailable = false;  // Backend::PointAlphaAvailable
 		bool pointLightsOn = false;        // RayTracing::PointLightsOn (setting and no automatic switch-off)
 		bool interiorsOn = false;          // RayTracing::InteriorsOn (likewise)
-		bool spatialChunks = false;
 		bool materialsWanted = false;      // RayTracing::MaterialsWanted
 		bool hairFaintStrands = false;
 		bool matchScreen = false, matchPbr = false, matchVertexColor = false, matchTreeVertex = false, matchLeafCopy = false;

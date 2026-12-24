@@ -198,11 +198,9 @@ public:
 		// (46c) Interiors: the interior cell is captured and its point lights (and window beams) traced; no sun trace.
 		bool PointLightsInteriors = true;
 		int PointLightsPerPixelInterior = 4;    // K indoors: 1, 2 or 4
-		// Window Shadows Ultimate's window beams traced (their shadow mask channel written). (53b) Switch removed: fixed on (key ignored).
-		static constexpr bool PointLightsWindowBeams = true;
 		// The engine does not draw shadow maps for lights fully handled by RT (interiors); (47m) default on; (47x) default off again.
 		static constexpr bool PointLightsSkipShadowMaps = false;  // (48o) fixed off (no switch, key ignored)
-		// (47w) Adaptive: a light's shadow map is skipped only while its traced shadow covers (nearly) every pixel it lights; off = 47v.
+		// (47w) Its adaptive form. Nothing reads it.
 		static constexpr bool PointLightsAdaptiveSkip = false;  // (48o) fixed off (no switch, key ignored)
 		// (46d)
 		bool PointLightsPlayer = true;          // the player's own lights (torch in hand, Quick Light, light spells) cast RT shadows (the player's own body: PointLights.h playerCarrier)
@@ -217,16 +215,12 @@ public:
 		int AOMode = 0;                // AOMode: 0 RTAO (keeps SSGI contact AO, darker of both), 1 darker of RTAO and SSGI AO
 		float AORayLength = 100.0f;    // units (70 = 1 m): 35 - 210
 		float AOStrength = 1.0f;
-		static constexpr bool AOTemporal = true;  // clamped history after the spatial filter; (50b) retired, fixed on (key ignored)
 		float AODistance = 4000.0f;    // from the camera: RTAO fades back to SSGI AO over the last quarter of it (outdoors)
 		// (46h) RTAO indoors (the interior frame; the whole interior is in the TLAS). Only with RTAO on (itself default off), so
 		// nothing changes until the user ticks RT Ambient Occlusion; then indoors follows this box (on). No distance fade indoors:
 		// the RT weight is 1 everywhere inside the interior's box.
 		bool AOInteriors = true;
 		int AOModeInterior = 0;        // AOModeKind (indoors)
-		// (49h) AOContactOnce "RTAO: Count Contact Once" (RT Ambient Occlusion > Advanced, under Mode Indoors): in the RTAO + contact AO mode
-		// the darker of the RTAO detail term and the contact AO, not their product (RTAOCompositeCS kFlagContactOnce). Off = 49g.
-		static constexpr bool AOContactOnce = true;  // (50b) retired, fixed on (key ignored)
 		// (46k) Transitions (Ray Tracing > Advanced): the loading pump (always on since 47m) prepares the destination behind the
 		// loading screen; its CPU per loading-screen frame; the frames after the loading screen still counted as black (the Fader
 		// Menu cannot tell when its fade-in starts).
@@ -288,16 +282,6 @@ public:
 		// RTAO_TEMPORAL_V2, RTAOFilterCS). Off = 47k. (47m) The 47l Blue-Noise Rays option is gone (interleaved gradient noise only).
 		// (47n) The RTAO Custom tier's value.
 		bool AOTemporalV2 = true;
-		// (50m) Outside the settings macro too. AOCheckerboardResolve "Broad Term: Temporal Checkerboard Reconstruction" (RT Ambient Occlusion >
-		// Advanced): with a Half or One-in-four broad ray rate, the pixels the broad ray skipped this frame take their own sample from the frame
-		// they were traced (reprojected, validated like Temporal v2, clamped to this frame's traced neighbours) instead of only the neighbours'
-		// (RTAOResolveCS before RTAOFilterCS). Off = 50l exactly (no pass, no textures).
-		static constexpr bool AOCheckerboardResolve = true;  // (50r) fixed on (switch removed)
-		// (50q) Outside the settings macro too. AONoiseOnTracedGrid "Broad Term: Noise on the Traced Pixels' Own Grid" (RT Ambient Occlusion >
-		// Advanced): with a Half or One-in-four broad ray rate the ray-direction noise (IGN) is evaluated on the traced lattice's own dense
-		// grid instead of the screen pixel (TraceAOCS kFlagNoiseGrid), so the traced pixels' directions do not clump (capture
-		// ao-20261128-212309: a coherent blob holding ~9 frames). Every pixel: no effect. Off = 50p exactly.
-		static constexpr bool AONoiseOnTracedGrid = true;  // (50r) fixed on (switch removed)
 		// (47n) Quality tiers, outside the settings macro. SunShadows false = the sun's "Off" (QualityLevel is kept, so turning the sun
 		// back on returns to its tier). PointQuality / AOQuality: 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Custom; their Custom values are
 		// the older keys (PointLightsPerPixel, -PerPixelInterior, -MaxSources, -Distance, -AlphaOutdoors; AODetailRays, AODistance,
@@ -305,9 +289,6 @@ public:
 		bool SunShadows = true;
 		int PointQuality = 2;  // High (the 46b-47m defaults)
 		int AOQuality = 1;     // Medium
-		// (47n) RTAO ghosting: "RTAO: Tight History Near Moving Things" (AODynamicFlag): pixels whose AO rays hit a character or a moving
-		// object (this frame or last) keep at most 1 frame of Temporal v2 history and a tight 3x3 clamp.
-		static constexpr bool AODynamicFlag = true;  // (48o) fixed (no switch, key ignored)
 		// (53c) "Steady Detail AO on Characters" (RT Ambient Occlusion > Advanced; AOSteadyDetail, the A/B main switch; off = 53b exactly) and
 		// its two parts: AOSteadyOwnBody "Own Body Is Not a Moving Occluder" (TraceAOCS kFlagOwnNotDynamic: a character pixel's rays blocked by
 		// its own body do not set the moving-occluder flag) and AOSteadyNearHits "Only Near Hits Shorten the Detail History" (TraceAOCS
@@ -323,16 +304,14 @@ public:
 		// (49b) "Particles Use RT Shadows": lit effects (smoke, dust, mist sheets) take the volumetric fog's ray-traced visibility (sun and the four
 		// strongest traced point-light sources per froxel; shadow-casting engine lights then light them too). Needs the volumetric fog's near grid.
 		// (50b) Point Light Shadows > Denoiser (PointDenoiserMode) and each page's last choice other than DLSS RR (DLSS RR is one choice for both
-		// pages: OnDenoiserPicked). PointBlueNoise "Blue-Noise Sampling": the point rays' disc samples from the spatiotemporal blue noise
-		// (TracePointLightsCS kFlagBlueNoise). Outside the settings macro (read / written in Load / SaveSettings).
+		// pages: OnDenoiserPicked).
+		// Outside the settings macro (read / written in Load / SaveSettings).
 		int PointDenoiser = kPointV2;
 		int PointDenoiserNonRR = kPointV2;
 		int SunDenoiserNonRR = static_cast<int>(DenoiserMode::Penumbra);
-		static constexpr bool PointBlueNoise = true;  // (53b) fixed on (switch removed, key ignored)
 		// (50e) PointV2CleanHistory "Moving Characters: Clean Shadow History" for Penumbra v2 (PointDenoiseV2CS PL_CLEAN: 48m's moving-
-		// receiver handling fitted to v2; off: the 50d shader exactly). PointRRWhiteNoise "RR: White-Noise Sampling": on the DLSS RR route the
-		// point rays' disc samples from an independent per pixel / frame / slot / source hash (TracePointLightsCS kFlagWhiteNoise) instead
-		// of the blue noise; the other denoisers unchanged. Outside the settings macro.
+		// receiver handling fitted to v2; off: the 50d shader exactly).
+		// Outside the settings macro.
 		static constexpr bool PointV2CleanHistory = true;  // (53b) fixed on (switch removed, key ignored)
 		// (50g) PointV2PreciseMatch "Penumbra v2: Precise Surface Match" (PointDenoiseV2CS PL_MATCH: last frame's result taken only from the
 		// same surface, history length by the matching share, moving receivers keep accumulating, uncovered background not "moving";
@@ -344,57 +323,18 @@ public:
 		static constexpr bool PointV2FilteredClamp = true;  // (50p) fixed on (switch removed)
 		// (50k) default off: the corrected replay showed white edges on fast turns. (53b) Switch removed: fixed at the user's value, on (key ignored).
 		static constexpr bool PointV2ShortHistoryFill = true;
-		// (50k) "Window Beams: No Soft Hand-Off" (TracePointLightsCS kFlagBeamNoSoftCut): window-beam slots keep their full shadow at their cut.
-		static constexpr bool PointBeamNoSoftCut = true;  // (50p) fixed on (switch removed)
-		// (50l) RTPLS long-standing bugs, one switch per confirmed cause (off = 50k exactly):
-		//   PointSteadyRange        "Steady Light Range" (PointLights Config::steadyRange; flicker of candle-lit areas)
-		//   PointStickySameSurface  "Stable Light Choice: Same Surface Only" (TracePointLightsCS kFlagStickySameSurface + the previous depth copy;
-		//                           shadows missing for a moment after a fast turn); (50n) default on
-		//   PointKeepThroughTurns   "Keep Light Choice Through Turns" (PointLights Config::keepThroughTurns; same bug)
-		// (50n) "Weak-Light Cut: Hysteresis at the Floor" (PointFloorHysteresis) deleted (no visible effect).
-		// (50p) All three removed (superseded by Steady Light Selection / Memoryless Per-Pixel Choice, both fixed on); their keys are ignored.
-		// (50n) RTPLS light selection redesign, three independent switches (research-rtpls-light-selection-2026-11 options 1 - 3):
-		//   PointSteadySelection   "Steady Light Selection (CPU)" (PointLights Config::steadySelection): time-based steady light data (flicker
-		//                          ceiling), memoryless admission (no 80 % cuts, no Keep Through Turns), no frustum culling of the table
-		//   PointMemorylessChoice  "Memoryless Per-Pixel Choice (GPU)" (TracePointLightsCS kFlagMemoryless): no sticky rank bonus / half cuts,
-		//                          the sun gate from a filtered sun visibility
 		//   PointRemainderRay      "Remainder Ray (Ratio Estimator)" (TracePointLightsCS kFlagRemainder + PointRemainderCS + Lighting t44): one
 		//                          more ray per pixel for the lights without a slot there (Heitz et al. 2018)
-		static constexpr bool PointSteadySelection = true;   // (50p) fixed on (switch removed)
-		static constexpr bool PointMemorylessChoice = true;  // (50p) fixed on (switch removed)
 		static constexpr bool PointRemainderRay = true;  // (50r) fixed on (switch removed)
 		// (50o) "Light Merge Distance" (PointLights Config::remainderMergeDistance, 0 - 64 units): while the remainder ray runs (always since
 		// 50r, unless its creation failed this session), lights merge into one shadow source only within this distance, without history, a
 		// merged group casting as an area light. Without the remainder ray: the 64-unit membership merge. Outside the settings macro.
 		float PointRemainderMergeDistance = 16.0f;
-		// (50p) "Characters: Keep Shadows While Rebuilding" (Objects in Ray Tracing > Characters; Backend::SetSkinKeep, Characters::SetRankHysteresis):
-		// F1 a character whose merged BLAS must be rebuilt (its parts changed) but cannot be this frame (build budget / cap, pool allocation) keeps
-		// its last built BLAS in the TLAS (new parts stay in the shadow map until built; a removed part lingers at most kSkinHoldMaxFrames
-		// frames, then the build is forced); F2 changed part lists are built before periodic rebuilds, which never take the guaranteed slot
-		// while one waits; F4 the 16-character cap ranks tracked characters at kRankHysteresis x their distance. Off: exactly 50o.
-		// Outside the settings macro.
-		static constexpr bool CharactersKeepWhileRebuilding = true;  // (50r) fixed on (switch removed)
 		// (50i) NRD SIGMA input fixes (Sun Shadows > Denoiser = NRD SIGMA): the character ray reports the nearest character blocker (closest
 		// hit); back-facing (depth normal) pixels of unreliable-normal surfaces take the trace's own result. Off: the 50h inputs exactly.
 		static constexpr bool SigmaNearestCharacter = true;  // (50p) fixed on (switch removed)
 		static constexpr bool SigmaThinBackFacing = true;    // (50p) fixed on (switch removed)
-		static constexpr bool PointRRWhiteNoise = true;  // (53b) fixed on (switch removed, key ignored)
 		bool ParticlesRTShadows = true;
-		// (50a) "Smooth Shadows on Smoke and Water Sheets": lit effects interpolate the point-light visibility between the fog grid's cells
-		// and the opaque surface behind them (Effect.hlsl RTFogVis::SmoothVisibility) instead of the nearest cell (49b: 16-px blocks).
-		// Outside the settings macro (read / written in Load / SaveSettings).
-		static constexpr bool ParticlesSmoothSheets = true;  // (53b) fixed on (switch removed, key ignored)
-		// (49c) "Loading Screens" (replaces 49b's Hitch Fixes): the master "Finish Loading Work Behind the Loading Screen" and its three parts.
-		// LoadPrepareArrival "Prepare When Arriving": at the teleport's end (PositionPlayer finish, main thread, the game's loading screen still up)
-		// the destination is captured and built before the loading screen closes (at most 3 s). LoadThreadCopies "Use the Loading Screen's Thread
-		// for GPU Copies": meanwhile the thread presenting the loading screen makes the cut-out texture copies and the grass uploads (D3D11).
-		// ReserveUpFront "Reserve Shaders and Memory Up Front": 49b D (point-denoiser wide variants at the main menu, slot 4 - 5 kept), E (alpha
-		// record buffers at full size); (49h) F (Advanced Skin remembers missing skin-mod textures) is always on now. Master off = 48o / 49a.
-		// (50b) The master moved to the main page's Diagnostics (kill switch); its three parts are retired, fixed on (keys ignored).
-		static constexpr bool LoadFinish = true;  // (53b) fixed on (the kill switch removed, key ignored)
-		static constexpr bool LoadPrepareArrival = true;
-		static constexpr bool LoadThreadCopies = true;
-		static constexpr bool ReserveUpFront = true;
 		// (47l) Outside the settings macro too. FoliageSway "Sway in RT Shadows" (under Foliage): with Foliage ray traced / Both, tree-
 		// animated leaves, bushes and branches are traced with the game's wind (a wind BLAS per mesh, posed and refit every frame).
 		// Off = 47k (frozen at their rest pose). No effect with Foliage = Shadow map.
@@ -406,110 +346,10 @@ public:
 		// (47q) The sun's Custom tier: NPCs beyond this distance (units, camera to actor) are traced with their merged body only (no physics
 		// parts, hair, cut-out parts; those keep the engine cascades) and refit every other frame. 0 = no limit (all parts, every frame).
 		float CustomNpcFullDistance = 3150.0f;
-		// (47q) Foliage sway: "Keep Leaves Moving on Long Frames". The game itself stops advancing the tree-leaf animation timers on any frame
-		// of 35 ms or more (under ~28.6 real fps, typical with frame generation): leaves on screen and their RT shadow freeze until the
-		// frames get shorter. On: for the swaying plants in reach, the frozen timers are advanced as the game would (each plant's own
-		// learned rate), before anything is drawn, so leaves, their shadow maps and the RT shadow keep moving. Off: as the game.
-		static constexpr bool FoliageKeepMoving = true;  // (48o) fixed (no switch, key ignored)
-		// (47r) Outside the settings macro. Each on by default; off = 47q exactly.
-		// AOPostTracedOnly "RTAO: Filter Only Where Traced": the RTAO filter / history passes skip the 8x8 tiles that are far from every
-		// traced pixel (sky, beyond the fade end, outside the traced area; a tile mask with the reach each pass needs), and the
-		// history pass works in 16x16 groups. The traced pixels get exactly the 47q values.
-		static constexpr bool AOPostTracedOnly = true;  // (48o) fixed (no switch, key ignored)
-		// SunCombineTiles "Sun: Fast Path for Uniform Tiles": Combine skips the per-pixel statistics where the denoiser's 5x5 tiles are
-		// all fully lit or all fully shadowed (Penumbra denoiser only). Exact.
-		static constexpr bool SunCombineTiles = true;  // (48o) fixed (no switch, key ignored)
-		// SSSTileMask "Screen Space Shadows: Tile Mask for RT Casters": the contact-shadow pass reads a per-tile summary of the traced-
-		// caster mask (all traced / none traced) and the per-pixel mask only in mixed tiles. Exact.
-		static constexpr bool SSSTileMask = true;  // (48o) fixed (no switch, key ignored)
-		// PointProbeShareAll "Point Lights: Reuse the Sun's Surface Probe Everywhere": the point pass's non-alpha variant (Low / Medium
-		// outdoors) reuses the sun's probe too where it means the same (no hit, or a hit on a forced-opaque instance). Exact.
-		static constexpr bool PointProbeShareAll = true;  // (48o) fixed (no switch, key ignored)
-		// FoliageLearnAnyFrame "Keep Leaves Moving: Learn on Any Frame": a plant's leaf rate is learned from every advance the game
-		// makes (any frame time), and a plant that never learned uses the rate shared by the others once they agree. Off = 47q.
-		static constexpr bool FoliageLearnAnyFrame = true;  // (48o) fixed (no switch, key ignored)
-		// (47u) Outside the settings macro. Each off = 47t exactly (for these paths the same as 47r; 47v removed 47s / 47t).
-		// SunTraceEarly "RT: Start Sun Trace Earlier": RTAO's normal prep no longer runs between the depth prepass and the signal the sun
-		// trace waits for, but right behind it (beside the traces), reading last frame's depth from its own copy. Exact.
-		static constexpr bool SunTraceEarly = true;  // (48o) fixed (no switch, key ignored)
-		// SkipIrrelevantUpdates "RT: Skip Updates That Cannot Affect the Image": swaying plants and NPCs whose (swaying / posed) bounds no
-		// ray of the frame can reach (outside the view extruded toward the sun, the point lights' reach and the near rays) are not posed /
-		// refit; checked again against the frame's exact rays before the trace (anything reachable is refit that same frame first).
-		static constexpr bool SkipIrrelevantUpdates = true;  // (48o) fixed (no switch, key ignored)
-		// SpatialStaticChunks "RT: Spatial Static Chunks": a captured cell's statics are packed into their 131k-triangle chunks in spatial
-		// (Morton) order instead of reference order, and outdoors one- and two-sided shapes share chunks (no ray there culls faces).
-		// A change re-captures the scene. Default from the offline traversal test (47u as built).
-		static constexpr bool SpatialStaticChunks = false;  // (48o) fixed off (no switch, key ignored)
-		// (47x) Outside the settings macro. Jagged point-light shadows on characters; each on by default, off = 47w exactly.
-		// PointSmoothEdges "Smoother Shadow Edges": PointDenoiseCS's wide pass takes 12 Poisson-disc taps per slot at that slot's own
-		// penumbra radius, rotated per pixel and per frame (47w: one fixed 5x5 grid whose step came from the largest radius of the 4 slots).
-		// PointCurvedRanking "Trace Lights on Curved Surfaces Reliably": TracePointLightsCS ranks the lights with a normal fitted over 1-
-		// and 2-pixel neighbours and a wrapped facing term (N.L > -0.4), so faceted skin / hair pixels whose depth normal turns just away
-		// still trace the lights their shading normal is lit by. The 47w coverage count takes the same contribution.
-		static constexpr bool PointCurvedRanking = true;  // (48o) fixed (no switch, key ignored)
-		// (49i) Outside the settings macro (keys PointSmoothHardEdges / PointSteadyEdges), Point Light Shadows > Point Lights > Advanced, each
-		// default on, off = 49h. PointDenoiseCS (PL_FIX variant, Stable Penumbra's slots, not on a moving receiver), on pixels whose 3x3
-		// disagrees or whose history is partial:
-		// PointSmoothHardEdges "Smooth Hard Edges": a sharp edge (penumbra formula <= 2.5 px) in the 5x5 -> the fixed 5x5 Gaussian (sigma 1 px)
-		// instead of the rotated 2-px Poisson disc.
-		// PointSteadyEdges "Steady Edges": the history clamp on edge pixels = the 5x5 Gaussian mean +- max(2 sigma, 0.25), static weight 0.1.
-		// (50b) Both retired, fixed on (keys ignored); they act in the old Penumbra denoiser only (Penumbra v2 has its own rules).
-		// (49m) Outside the settings macro, Point Light Shadows > Point Lights > Advanced (TracePointLightsCS; each "old" choice = 49j exactly):
-		// PointEdgeRays "Smooth Shadow Edges (extra rays)": slots 0 - 3 whose ray disagrees with a neighbour's trace 3 more rays from sub-pixel
-		// positions and store the lit fraction (kFlagEdgeRays; the denoiser reads the fractional encoding).
-		// (50b) Retired and deleted (the trace's edge-ray loop is gone); the key is ignored.
-		// PointSoftCut "Soft Hand-Off for Weak Lights": a light traced just above its cut has its shadow faded in up to 1.5x the cut, so the
-		// edge between traced and untraced pixels of that light is not a hard line (kFlagSoftCut; fractional encoding).
-		static constexpr bool PointSoftCut = true;  // (50b) retired, fixed on (key ignored)
-		// (49m) CharRefreshShapes "Refresh Changed Character Shapes" (Objects in Ray Tracing > Characters): on each full scan a sparse sample
-		// of a skinned / face shape's vertex positions is compared with the one it was captured with; a change (an in-place body morph, a
-		// face expression) re-captures it, at most every Characters::kRefreshMinFrames per shape and one shape per frame.
-		static constexpr bool CharRefreshShapes = true;  // (50b) retired, fixed on (key ignored)
-		// (49h) HairFaintStrands "Hair: Ignore Faint Strands in RT" (Objects in Ray Tracing > Characters > Hair): hair cards keep alpha >= 0.5
-		// in the trace (their faint fringe made a solid board), and every kGreater alpha test (characters and cut-out objects) keeps alpha >
-		// threshold instead of >= threshold. A change re-captures characters and the scene.
-		static constexpr bool HairFaintStrands = true;  // (50b) retired, fixed on (key ignored)
-		// (47y) Outside the settings macro. Grainy RT shadows on moving characters; each on by default, off = 47x exactly.
-		// MovingKeepHistory "Moving Characters: Keep Shadow History" (sun and point lights): where the camera-only reprojection finds no
-		// valid history (a moving surface), the denoisers also try last frame's motion vectors at constant velocity (the trace runs
-		// before this frame's G-buffer), accepted only where the stored history distance matches. Clamp and character cap kept.
-		static constexpr bool MovingKeepHistory = true;  // (48o) fixed (no switch, key ignored)
-		// MovingSmoothNoHistory "Moving Characters: Smooth When No History" (sun and point lights): pixels still without history are
-		// smoothed a little instead of showing one frame's raw rays (point: every slot at least 2.5 px, the Poisson taps not rotated per
-		// frame there; sun: a 5x5 plane-weighted mean of this frame's spatial result blended in).
-		static constexpr bool MovingSmoothNoHistory = true;  // (48o) fixed (no switch, key ignored)
-		// SunSmoothTileRadius "Smooth Blur Width Between Tiles" (Penumbra denoiser): the per-8x8-tile penumbra radius is interpolated per
-		// pixel between the neighbouring tile centres (never below half its own tile's), so the blur width has no tile blocks.
-		static constexpr bool SunSmoothTileRadius = true;  // (48o) fixed (no switch, key ignored)
-		// (47z) Outside the settings macro. Each on by default, off = 47y exactly.
-		// KeepBuildingsInSunMap "Keep Buildings in the Game's Sun Shadow Map" (Sun Shadows > Advanced): the large casters the ray tracer
-		// covers (statics, landscape, doors, movable statics, non-foliage cut-outs; bound radius >= 128) are drawn into a second copy of
-		// the two near sun cascades instead of being left out; the forward readers (glass, blended arches and banners, particles, water,
-		// fog) sample the merge of both, the engine's shadow mask (every opaque surface) keeps the cascades without them (CasterFilter.h).
-		static constexpr bool KeepBuildingsInSunMap = true;  // (48o) fixed (no switch, key ignored)
-		// PointBeamRange "Window Beams: Respect Their Range" (Point Light Shadows > Advanced): a window beam ranks 0 past its radius (the
-		// engine's spot lights nothing there; the per-tile sphere test already used that radius) and does not count in the share cut's
-		// total (a full-strength beam no longer pushes the other lights of the pixel under the minimum share).
-		static constexpr bool PointBeamRange = true;  // (48o) fixed (no switch, key ignored)
-		// PointStickyReproject "Stable Light Choice When the Camera Moves" (Point Light Shadows > Advanced): the sticky selection reads
-		// last frame's traced lights where this surface was last frame (camera reprojection into a copy of last frame's PLIdx), not at
-		// the same screen pixel.
-		static constexpr bool PointStickyReproject = true;  // (48o) fixed (no switch, key ignored)
-		// (48a) Outside the settings macro. PointBeamSmooth "Window Beams: Smooth Edges" (Point Lights > Indoors, under Window Beam Softness):
-		// soft window-beam slots get their own denoiser path (wide pass wherever the penumbra can be, radius up to 24 px, clamp to the
-		// filtered mean +- 2 sigma, more history for static beams, tighter plane test) and the trace samples their disc with a static
-		// pattern stepped along R2 per frame (not the denoiser's sliding IGN), a beam ray into its own surface counting as blocked.
-		// Off = 47z exactly.
-		static constexpr bool PointBeamSmooth = true;  // (48o) fixed (no switch, key ignored)
-		// (48c) Outside the settings macro. Each on by default, off = 48b exactly.
-		// PointStickyJitterFix "Stable Light Choice: Jitter Fix" (Point Light Shadows > Advanced, under Stable Light Choice When the Camera
-		// Moves): the reprojection takes the upscaler's jitter of both frames out (last frame's jittered view-projection, shifted by this
-		// frame's jitter minus last frame's), so a still camera reads last frame's lights at the same pixel (48b: up to 1 px off, about 40 %
-		// of the frames a neighbour's lights: the light choice between two similar lights crawled).
-		static constexpr bool PointStickyJitterFix = true;  // (48o) fixed (no switch, key ignored)
+		// (48c) Outside the settings macro.
 		// PointExtraSlots "Extra Lights Where Crowded" (Point Light Shadows > Advanced, under the lights-per-pixel controls): with fewer than
 		// 6 lights per pixel the trace still ranks the top 6 and traces ranks K..5 where that light holds at least 7 % of the pixel's point
-		// light (3.5 % where it was traced there last frame), into slots K..5 (4 - 5: the 48a slot textures, kept while such pixels exist).
+		// light, into slots K..5 (4 - 5: the 48a slot textures, kept while such pixels exist).
 		// (53q) A saved switch again (default on; off: no extra ranks, no slot 4 - 5 textures for them).
 		bool PointExtraSlots = true;
 		// (53s) "Extra Lights: Skip Where Unused" (under Extra Lights Where Crowded; off = 53r): with K <= 4 the Penumbra v2 denoiser (and its
@@ -1257,7 +1097,7 @@ public:
 	/// Creates the shared fog textures for a grid (called when the fog creates its volumes; false = no RT fog).
 	bool EnsureFogResources(std::uint32_t a_gridX, std::uint32_t a_gridY, std::uint32_t a_gridZ);
 	[[nodiscard]] bool ParticlesUseRT() const { return loaded && settings.Enabled && settings.ParticlesRTShadows; }
-	[[nodiscard]] bool ParticlesSmoothSheets() const { return ParticlesUseRT() && settings.ParticlesSmoothSheets; }  // (50a)
+	[[nodiscard]] bool ParticlesSmoothSheets() const { return ParticlesUseRT(); }  // (50a)
 	/// (50b) DLSS RR mode of the point lights: Lighting reads the raw rays at t40 / t46; Hooks.cpp calls these around every effect draw so the
 	/// lit effects (Effect.hlsl, Smooth Shadows on Smoke and Water Sheets) read the filtered copy instead. No-ops in the other modes.
 	void BindEffectPointVisibility();
@@ -1265,10 +1105,6 @@ public:
 	/// (49b) The RT fog / particle source id of a light (slot + 1; 0 = none): its point-light shadow tag's slot, or for a window beam (spot
 	/// shadow lights carry no tag) the slot of its beam source. Light Limit Fix writes it per light (t53). Render thread, this frame's selection.
 	[[nodiscard]] std::uint32_t FogLightId(const RE::BSLight* a_light) const;
-	/// (49c) A "Loading Screens" part in effect (the master and its own switch).
-	[[nodiscard]] bool LoadOn(bool a_item) const { return settings.LoadFinish && a_item; }
-	/// (49c) "Reserve Shaders and Memory Up Front" (49b D, E, F).
-	[[nodiscard]] bool ReserveOn() const { return LoadOn(settings.ReserveUpFront); }
 	/// (49c) The loading-screen thread may run the grass uploads now (Grass Optimizations asks; see LoadingThreadWork).
 	[[nodiscard]] bool LoadingThreadWorkOpen() const { return loadThreadGate.load(); }
 	/// (49c) Probes (log only): a LoadingMenu hide message and SKSE's post-load-game message, with their thread and time.
@@ -1941,7 +1777,7 @@ private:
 	int pointDrop = kPLDropNotRunning;
 	bool pointHistoryUsed = false;   // this frame's denoiser had last frame's history
 	bool pointEarlySkin = false;     // this frame's trace went out without the characters (Backend earlySkinMismatchFrames moved)
-	/// (50f) Right after ExecuteFrame: the drop reason of a trace that did not go out, the carried history, the sticky state of one that did.
+	/// (50f) Right after ExecuteFrame: the drop reason of a trace that did not go out, the carried history.
 	void NotePointTrace(const RayTracingRT::FrameInput& a_input, bool a_traced, std::uint32_t a_busyBefore, std::uint32_t a_skinBefore);
 	std::uint32_t finishFrameEarlyOuts = 0, finishPointEarlyOuts = 0;
 	bool pointGoodLast = false;      // the last frame that wanted point lights denoised them
@@ -1962,13 +1798,6 @@ private:
 	// serial), the newest read-back shown once in F7 (rt_pl_id_pixels / rt_pl_id_age).
 	std::array<std::pair<std::uint64_t, std::uint32_t>, 16> pointTraceFrames{};
 	std::uint64_t pointIdReadSeen = 0;
-	// (50f) The sticky selection's camera and slot 4 - 5 state of this frame's point trace: kept only once the trace was submitted (a
-	// trace that did not run left PLIdx / PLWide with the older trace's ids: the next one reprojects those from the older camera).
-	float pointNextViewProj[16]{};
-	float pointNextJitter[2]{};
-	double pointNextCamera[3]{};
-	bool pointNextWide = false;
-	void CommitPointTraceState();
 	RayTracingPointLights::Selector pointSelector;
 	std::array<RayTracingPointLights::GpuSource, RayTracingPointLights::kMaxSources> pointSources{};
 	// (53s) Merge Far Lights: Not Through Walls: this frame's wall-test records, the last read-back fed to the selection, and the scene epoch
@@ -2062,7 +1891,6 @@ private:
 	DenoiseTexture pointWide[2];
 	bool pointWideThisFrame = false;     // this frame's trace / denoiser use slots 4 - 5 (also: the light tags carry kTagWide)
 	bool pointFractionalThisFrame = false;  // (49m) this frame's trace wrote the fractional encoding (PointDenoiseCS kPLFlagFractional)
-	bool pointWideTraced = false;        // last frame's trace wrote slots 4 - 5 (the trace's sticky selection may read them)
 	bool pointWideHistoryValid = false;  // pointWide[read] holds last frame's denoised slots 4 - 5
 	std::uint32_t pointWideIdleFrames = 0;
 	std::uint64_t pointWideD3D11Bytes = 0;
@@ -2455,11 +2283,6 @@ private:
 	ID3D11ShaderResourceView* forwardMergedFrom = nullptr;  // ... and the cascade SRV it merged (identity only)
 	bool forwardMergedLastFrame = false;                    // diagnostic: the forward readers got the merge on the last mask draw
 	void ReleaseForwardShadowMap();
-	// (47z) Stable Light Choice When the Camera Moves: the camera of the last point trace (its jittered view-projection, position).
-	float pointPrevViewProj[16]{};
-	float pointPrevJitter[2]{};  // (48c) Jitter Fix: that trace's jitter (NDC), from its jittered and unjittered view-projections
-	double pointPrevCamera[3]{};
-	bool pointPrevValid = false;
 	std::unique_ptr<ConstantBuffer> waterPrepCB;
 	// (47j) RTAO: Smooth Normals. Last frame's camera and size (DepthMask still holds its depth until PrepareCS overwrites it).
 	winrt::com_ptr<ID3D11ComputeShader> aoNormalCS;
@@ -2499,7 +2322,7 @@ private:
 	bool RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_depth, std::uint32_t a_width, std::uint32_t a_height, bool a_defer = false, bool a_ao = true);
 	/// After PrepareCS: this frame's camera, for next frame's reprojection.
 	void RememberAONormalFrame(std::uint32_t a_width, std::uint32_t a_height);
-	// (47u) "RT: Start Sun Trace Earlier" (Settings::SunTraceEarly): RTAO's normal prep (0.27-0.43 ms of D3D11 work that only RTAO reads)
+	// (47u) "RT: Start Sun Trace Earlier": RTAO's normal prep (0.27-0.43 ms of D3D11 work that only RTAO reads)
 	// no longer sits between the depth prepass and the ready signal the sun trace waits for; it runs right behind that signal, beside
 	// the traces, reading last frame's depth from a D3D11 copy of DepthMask (aoPrevDepth) instead of DepthMask itself. RTAO's list waits
 	// for it through the after-ready fence. Exact: the same inputs, the same dispatch.
@@ -2784,7 +2607,7 @@ private:
 	D3D11_TEXTURE2D_DESC aoPrevDepthDesc{};
 	std::uint32_t aoPrevDepthFrame = UINT32_MAX;  // frame whose DepthMask aoPrevDepth holds
 	int earlyNormalThisFrame = -1;                // (47u) F7 rt_early_normal: 1 deferred, 0 the 47t order, -1 no normal prep
-	// (47u) "RT: Skip Updates That Cannot Affect the Image" (Settings::SkipIrrelevantUpdates). Early Prep culls with the early region (last
+	// (47u) "RT: Skip Updates That Cannot Affect the Image". Early Prep culls with the early region (last
 	// frame's exact rays, widened: relevanceLast); before this frame's trace, everything culled is checked against this frame's exact rays
 	// (ResolveRelevance): plants reachable after all are refit before the TLAS, a reachable NPC redoes the frame's characters unculled.
 	RayTracingRelevance::Inputs relevanceLast;
@@ -2869,25 +2692,6 @@ private:
 	std::uint32_t skippedLastFrame = 0;
 	std::uint64_t skippedTotal = 0;
 	std::uint64_t skipFallbackFrames = 0;           // frames whose skipped maps got only the fallback (no trace)
-	// (47w) Adaptive skip (PointLightsAdaptiveSkip): per engine shadow-map light, how much of the area it lights its traced shadow covers
-	// (TracePointLightsCS counts it, read back a couple of frames late). Its shadow map is skipped only while skipAllowed: set after a
-	// run of good frames, cleared at once by one bad frame, and treated as not allowed when the counts are stale (unsure = draw it).
-	struct CoverageState
-	{
-		bool skipAllowed = false;
-		bool everRestored = false;   // a bad frame was seen: the long run (kCoverageRestoreFrames) is needed to skip again
-		std::uint32_t goodFrames = 0;
-		std::uint32_t lastSampleFrame = 0;  // globals::state->frameCount of the last read-back holding it
-		float share = 0.0f;                 // last uncovered share of its lit pixels
-	};
-	std::unordered_map<const RE::BSLight*, CoverageState> coverageStates;
-	std::uint64_t coverageSamplesSeen = 0;
-	std::uint32_t restoredThisFrame = 0;     // native lights SkipShadowMap left drawn this frame because of the coverage
-	std::uint32_t restoredLastFrame = 0;
-	float coverageShareMax = -1.0f;          // last read-back: the largest uncovered share among the counted lights (-1 = none)
-	std::uint64_t restoreEvents = 0;         // lights switched from skipped to drawn (diagnostics)
-	void UpdateCoverage();
-	void ClearCoverage();
 	bool hooksInstalled = false;
 
 	// (46f) Automatic switch-offs are a runtime state, not the saved setting: the user's choice stays on and is retried
@@ -3071,7 +2875,7 @@ private:
 	std::uint64_t aoV2Bytes = 0;
 	std::string aoV2Fault;
 	winrt::com_ptr<ID3D11ComputeShader> aoTemporalV2CS;
-	// (50m) "Broad Term: Temporal Checkerboard Reconstruction" (Settings::AOCheckerboardResolve, RTAOResolveCS): with a partial broad rate a
+	// (50m) "Broad Term: Temporal Checkerboard Reconstruction" (RTAOResolveCS): with a partial broad rate a
 	// pixel not traced this frame takes its own reprojected sample from the frame(s) it was traced; the filters read that full-resolution far
 	// input instead of the raw trace. Ping-pong R8G8B8A8_UNORM at render size (this frame's input = next frame's history) and, only without
 	// Temporal v2 (whose geometry it reuses), its own R32_UINT geometry pair. Made only while the switch is on and the rate is partial;
@@ -3088,7 +2892,7 @@ private:
 	std::uint64_t aoCbBytes = 0;
 	std::string aoCbFault;
 	winrt::com_ptr<ID3D11ComputeShader> aoResolveCS;
-	// (47r) RTAO: Filter Only Where Traced (Settings::AOPostTracedOnly). Per 8x8 tile of the render size: traced or not (RTAO_TILE_MARK),
+	// (47r) RTAO: Filter Only Where Traced. Per 8x8 tile of the render size: traced or not (RTAO_TILE_MARK),
 	// then the Chebyshev distance in tiles to the nearest traced tile (RTAO_TILE_DIST, separable, capped; R8_UINT, 255 = farther); each
 	// filter / history pass skips the groups farther than the reach it needs. Made on first use; failing that: 47q this session.
 	bool EnsureAOTiles();
@@ -3098,7 +2902,7 @@ private:
 	std::uint64_t aoTilesBytes = 0;
 	std::string aoTilesFault;
 	winrt::com_ptr<ID3D11ComputeShader> aoTileMarkCS, aoTileDistHCS, aoTileDistVCS, aoTemporalV2WideCS;
-	// (47r) Screen Space Shadows: Tile Mask for RT Casters (Settings::SSSTileMask): per 8x8 tile of the visibility texture, which kinds of
+	// (47r) Screen Space Shadows: Tile Mask for RT Casters: per 8x8 tile of the visibility texture, which kinds of
 	// pixels it has (DenoiseTileCS SSS_CASTER_TILES; R8_UINT). Null = the per-pixel mask only (47q).
 	ID3D11ShaderResourceView* MakeSSSCasterTiles();
 	DenoiseTexture sssCasterTiles;

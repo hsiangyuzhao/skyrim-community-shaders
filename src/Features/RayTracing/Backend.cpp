@@ -1266,13 +1266,9 @@ namespace RayTracingRT
 			// (49a) RT Specular Occlusion: the bent normal (filled when its texture exists; a null UAV drops the writes).
 			nullUav.Format = kAOFormat8;
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynAOBent));
-			// (47z) Last frame's PLIdx (filled with the point textures).
-			nullSrv.Format = kPointFormat;
-			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynPointPrev));
 			// (48a) Lights per pixel 5 - 6 (filled while their texture exists).
 			nullUav.Format = kPointFormat;
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointWide));
-			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynPointWidePrev));
 			// (48a) RT reflections: depth SRV (t1), output UAV (u0), prep SRV (t5) (filled while their textures exist).
 			nullSrv.Format = kDepthMaskFormat;
 			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynReflect));
@@ -1309,9 +1305,6 @@ namespace RayTracingRT
 			nullRaw.Buffer.NumElements = 1;
 			nullRaw.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
 			device_->CreateShaderResourceView(nullptr, &nullRaw, StagingCpu(kDynPointBlueNoise));
-			// (50l) The point trace's previous depth (t11; filled while its texture exists, EnsurePointDepthPrev).
-			nullSrv.Format = kDepthMaskFormat;
-			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynPointDepthPrev));
 			// (50n) The point trace's remainder sample (u5; filled while its texture exists, EnsurePointRemainderTexture).
 			nullUav.Format = kPointFormat;
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointRemainder));
@@ -1393,11 +1386,9 @@ namespace RayTracingRT
 		// (46c) the alpha-tested variant also: records t4, texcoords t5, table (copy layers t6, bindless game textures t0 space1), s0.
 		// 52 + 2 + 1 + 2 + 2 + 2 + 2 + 1 = 64 DWORDs (the limit).
 		// (47i) + the water views in the same table (water distance t7, water visibility u3; past the RTAO table in the block).
-		// (47z) + last frame's PLIdx (t8) in the same table (past the RTAO normals SRV in the block).
-		// (48a) + the wide slots (u4) and last frame's copy (t9) in the same table (after the 47z SRV in the block).
+		// (48a) + the wide slots (u4) in the same table.
 		// (50d) + the blue noise (t10, raw buffer) in the same table (the last slot of the block). 50b had it as a root SRV, which made the
 		// signature 66 DWORDs: the driver refused it and point-light shadows switched themselves off.
-		// (50l) + the previous depth (t11, raw R32F texture) in the same table (one more range: the table stays 1 DWORD; 64 in all).
 		// (50n) + the remainder sample (u5) in the same table (one more range: the table stays 1 DWORD; 64 in all).
 		static constexpr RootSignatureBudget kBudget{ sizeof(PointTraceConstants) / 4, 5, 2 };
 		static_assert(kBudget.Dwords() <= kMaxRootSignatureDwords, "the point-light trace root signature is over 64 DWORDs");
@@ -1412,19 +1403,19 @@ namespace RayTracingRT
 		// (54n D1) + a reserved range (t17): always a null view, no shader reads it (the descriptor slots do not move).
 		// (U3-3) + the reference normal UAV (u10; a null view unless the point trace writes it this frame, StageRefNormal).
 		// (F2-D) + the surface identity UAV (u11; a null view unless the point trace writes it this frame, StageSurfId).
-		D3D12_DESCRIPTOR_RANGE ranges[22]{};
-		ranges[21].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-		ranges[21].NumDescriptors = 1;
-		ranges[21].BaseShaderRegister = 11;
-		ranges[21].OffsetInDescriptorsFromTableStart = kDynPointSurfId - kDynPoint;
-		ranges[20].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-		ranges[20].NumDescriptors = 1;
-		ranges[20].BaseShaderRegister = 10;
-		ranges[20].OffsetInDescriptorsFromTableStart = kDynPointRefNormal - kDynPoint;
-		ranges[19].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-		ranges[19].NumDescriptors = 1;
-		ranges[19].BaseShaderRegister = 17;
-		ranges[19].OffsetInDescriptorsFromTableStart = kDynTraceShadeNormal - kDynPoint;  // (U3) a reserved view: always null, no shader reads it
+		D3D12_DESCRIPTOR_RANGE ranges[19]{};  // t8, t9 and t11 stay unused
+		ranges[8].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[8].NumDescriptors = 1;
+		ranges[8].BaseShaderRegister = 11;
+		ranges[8].OffsetInDescriptorsFromTableStart = kDynPointSurfId - kDynPoint;
+		ranges[6].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[6].NumDescriptors = 1;
+		ranges[6].BaseShaderRegister = 10;
+		ranges[6].OffsetInDescriptorsFromTableStart = kDynPointRefNormal - kDynPoint;
+		ranges[4].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[4].NumDescriptors = 1;
+		ranges[4].BaseShaderRegister = 17;
+		ranges[4].OffsetInDescriptorsFromTableStart = kDynTraceShadeNormal - kDynPoint;  // (U3) a reserved view: always null, no shader reads it
 		ranges[17].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[17].NumDescriptors = 1;
 		ranges[17].BaseShaderRegister = 15;
@@ -1468,10 +1459,6 @@ namespace RayTracingRT
 		ranges[9].NumDescriptors = 1;
 		ranges[9].BaseShaderRegister = 5;
 		ranges[9].OffsetInDescriptorsFromTableStart = kDynPointRemainder - kDynPoint;
-		ranges[8].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-		ranges[8].NumDescriptors = 1;
-		ranges[8].BaseShaderRegister = 11;
-		ranges[8].OffsetInDescriptorsFromTableStart = kDynPointDepthPrev - kDynPoint;
 		ranges[7].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[7].NumDescriptors = 1;
 		ranges[7].BaseShaderRegister = 10;
@@ -1480,14 +1467,6 @@ namespace RayTracingRT
 		ranges[5].NumDescriptors = 1;
 		ranges[5].BaseShaderRegister = 4;
 		ranges[5].OffsetInDescriptorsFromTableStart = kDynPointWide - kDynPoint;
-		ranges[6].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-		ranges[6].NumDescriptors = 1;
-		ranges[6].BaseShaderRegister = 9;
-		ranges[6].OffsetInDescriptorsFromTableStart = kDynPointWidePrev - kDynPoint;
-		ranges[4].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-		ranges[4].NumDescriptors = 1;
-		ranges[4].BaseShaderRegister = 8;
-		ranges[4].OffsetInDescriptorsFromTableStart = kDynPointPrev - kDynPoint;
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[0].NumDescriptors = 2;
 		ranges[0].BaseShaderRegister = 1;
@@ -1739,32 +1718,9 @@ namespace RayTracingRT
 		}
 		pointCounterMapped_ = static_cast<const std::uint32_t*>(mapped);
 		pointCounterValid_ = false;
-		{
-			// (47z) Stable Light Choice When the Camera Moves: last frame's PLIdx (D3D12 only). Not fatal: without it the trace reads zeros.
-			D3D12_HEAP_PROPERTIES heap{};
-			heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-			D3D12_RESOURCE_DESC desc{};
-			desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-			desc.Width = a_width;
-			desc.Height = a_height;
-			desc.DepthOrArraySize = 1;
-			desc.MipLevels = 1;
-			desc.Format = kPointFormat;
-			desc.SampleDesc.Count = 1;
-			desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-			const HRESULT hrPrev = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&pointIdxPrev_));
-			if (FAILED(hrPrev)) {
-				pointIdxPrev_.Reset();
-				logger::warn("[RayTracing] Point-light previous sources texture failed ({}); Stable Light Choice When the Camera Moves reads nothing", HrString(hrPrev));
-			} else {
-				pointIdxPrev_->SetName(L"RayTracing PointSourcesPrev");
-				if (ResidencyHigh())
-					ApplyResidency(pointIdxPrev_.Get());
-			}
-		}
 		pointWidth_ = a_width;
 		pointHeight_ = a_height;
-		pointBytes_ = static_cast<std::uint64_t>(a_width) * a_height * (pointIdxPrev_ ? 12 : 8);  // (47z) + last frame's PLIdx
+		pointBytes_ = static_cast<std::uint64_t>(a_width) * a_height * 8;
 		WritePointDescriptors();
 		logger::info("[RayTracing] Point-light textures {}x{}", a_width, a_height);
 		return true;
@@ -1963,39 +1919,11 @@ namespace RayTracingRT
 			logger::warn("[RayTracing] Lights per pixel above 4: could not create the slot 4 - 5 texture; 4 lights per pixel are traced");
 			return false;
 		}
-		{
-			D3D12_HEAP_PROPERTIES heap{};
-			heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-			D3D12_RESOURCE_DESC desc{};
-			desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-			desc.Width = pointWidth_;
-			desc.Height = pointHeight_;
-			desc.DepthOrArraySize = 1;
-			desc.MipLevels = 1;
-			desc.Format = kPointFormat;
-			desc.SampleDesc.Count = 1;
-			desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-			const HRESULT hrPrev = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&pointWidePrev_));
-			if (FAILED(hrPrev)) {
-				pointWidePrev_.Reset();  // not fatal: the sticky selection reads zeros for slots 4 - 5
-				logger::warn("[RayTracing] Point-light previous wide slots texture failed ({})", HrString(hrPrev));
-			} else {
-				pointWidePrev_->SetName(L"RayTracing PointWideSlotsPrev");
-				if (ResidencyHigh())
-					ApplyResidency(pointWidePrev_.Get());
-			}
-		}
-		pointWideBytes_ = static_cast<std::uint64_t>(pointWidth_) * pointHeight_ * (pointWidePrev_ ? 8 : 4);
+		pointWideBytes_ = static_cast<std::uint64_t>(pointWidth_) * pointHeight_ * 4;
 		D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
 		uavDesc.Format = kPointFormat;
 		uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 		device_->CreateUnorderedAccessView(pointWide_.resource12.Get(), nullptr, &uavDesc, StagingCpu(kDynPointWide));
-		D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = kPointFormat;
-		srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-		srvDesc.Texture2D.MipLevels = 1;
-		device_->CreateShaderResourceView(pointWidePrev_.Get(), &srvDesc, StagingCpu(kDynPointWidePrev));
 		logger::info("[RayTracing] Lights per pixel above 4: slot 4 - 5 textures {}x{} ({})", pointWidth_, pointHeight_,
 			std::format("{:.1f} MB", static_cast<double>(pointWideBytes_) / (1024.0 * 1024.0)));
 		return true;
@@ -2006,79 +1934,13 @@ namespace RayTracingRT
 		RecScope rec_(recorder_, RecOp::ReleasePointWideTextures);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (pointWide_.resource12)
 			Retire(pointWide_.resource12, 0, nullptr);
-		if (pointWidePrev_)
-			Retire(pointWidePrev_, 0, nullptr);
 		pointWide_ = {};
-		pointWidePrev_.Reset();
 		pointWideBytes_ = 0;
 		if (stagingHeap_ && device_) {
 			D3D12_UNORDERED_ACCESS_VIEW_DESC nullUav{};
 			nullUav.Format = kPointFormat;
 			nullUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointWide));
-			D3D12_SHADER_RESOURCE_VIEW_DESC nullSrv{};
-			nullSrv.Format = kPointFormat;
-			nullSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-			nullSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-			nullSrv.Texture2D.MipLevels = 1;
-			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynPointWidePrev));
-		}
-	}
-
-	bool Backend::EnsurePointDepthPrev()
-	{
-		RecScope rec_(recorder_, RecOp::EnsurePointDepthPrev);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
-		// (50l) Stable Light Choice: Same Surface Only. D3D12 only (the trace alone reads it), render area of the point textures.
-		if (!PointAvailable() || !pointVis_.resource12 || pointWidth_ == 0 || pointHeight_ == 0)
-			return false;
-		if (pointDepthPrev_)
-			return true;
-		D3D12_HEAP_PROPERTIES heap{};
-		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-		D3D12_RESOURCE_DESC desc{};
-		desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-		desc.Width = pointWidth_;
-		desc.Height = pointHeight_;
-		desc.DepthOrArraySize = 1;
-		desc.MipLevels = 1;
-		desc.Format = kDepthMaskFormat;
-		desc.SampleDesc.Count = 1;
-		desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-		const HRESULT hr = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&pointDepthPrev_));
-		if (FAILED(hr)) {
-			pointDepthPrev_.Reset();
-			logger::warn("[RayTracing] Point lights: previous depth texture failed ({}); Stable Light Choice: Same Surface Only is not available", HrString(hr));
-			return false;
-		}
-		pointDepthPrev_->SetName(L"RayTracing PointDepthPrev");
-		if (ResidencyHigh())
-			ApplyResidency(pointDepthPrev_.Get());
-		pointDepthPrevValid_ = false;  // nothing copied into it yet
-		D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = kDepthMaskFormat;
-		srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-		srvDesc.Texture2D.MipLevels = 1;
-		device_->CreateShaderResourceView(pointDepthPrev_.Get(), &srvDesc, StagingCpu(kDynPointDepthPrev));
-		logger::info("[RayTracing] Point lights: previous depth texture {}x{} ({:.1f} MB)", pointWidth_, pointHeight_,
-			static_cast<double>(PointDepthPrevBytes()) / (1024.0 * 1024.0));
-		return true;
-	}
-
-	void Backend::ReleasePointDepthPrev()
-	{
-		RecScope rec_(recorder_, RecOp::ReleasePointDepthPrev);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
-		if (pointDepthPrev_)
-			Retire(pointDepthPrev_, 0, nullptr);
-		pointDepthPrev_.Reset();
-		pointDepthPrevValid_ = false;
-		if (stagingHeap_ && device_) {
-			D3D12_SHADER_RESOURCE_VIEW_DESC nullSrv{};
-			nullSrv.Format = kDepthMaskFormat;
-			nullSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-			nullSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-			nullSrv.Texture2D.MipLevels = 1;
-			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynPointDepthPrev));
 		}
 	}
 
@@ -2175,10 +2037,6 @@ namespace RayTracingRT
 			Retire(pointVis_.resource12, 0, nullptr);
 		if (pointIdx_.resource12)
 			Retire(pointIdx_.resource12, 0, nullptr);
-		if (pointIdxPrev_)  // (47z)
-			Retire(pointIdxPrev_, 0, nullptr);
-		pointIdxPrev_.Reset();
-		ReleasePointDepthPrev();  // (50l) sized like them
 		if (pointCounterReadback_ && pointCounterMapped_)
 			pointCounterReadback_->Unmap(0, nullptr);
 		pointCounterMapped_ = nullptr;
@@ -2207,12 +2065,6 @@ namespace RayTracingRT
 			nullUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPoint + 2));
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPoint + 3));
-			D3D12_SHADER_RESOURCE_VIEW_DESC nullSrv{};  // (47z)
-			nullSrv.Format = kPointFormat;
-			nullSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-			nullSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-			nullSrv.Texture2D.MipLevels = 1;
-			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynPointPrev));
 		}
 	}
 
@@ -2233,9 +2085,6 @@ namespace RayTracingRT
 		uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 		device_->CreateUnorderedAccessView(pointVis_.resource12.Get(), nullptr, &uavDesc, StagingCpu(kDynPoint + 2));
 		device_->CreateUnorderedAccessView(pointIdx_.resource12.Get(), nullptr, &uavDesc, StagingCpu(kDynPoint + 3));
-		// (47z) Last frame's PLIdx (t8; null view without the copy texture).
-		srvDesc.Format = kPointFormat;
-		device_->CreateShaderResourceView(pointIdxPrev_.Get(), &srvDesc, StagingCpu(kDynPointPrev));
 	}
 
 
@@ -2817,42 +2666,11 @@ namespace RayTracingRT
 			};
 			a_list->ResourceBarrier(2, waterPre);
 		}
-		// (47z) Stable Light Choice When the Camera Moves: last frame's PLIdx copied before this trace overwrites it (the trace reads it at
-		// the reprojected pixel, which another lane of this dispatch may already have written in PLIdx itself).
-		const bool prevCopy = pl.reproject && pointIdxPrev_;
-		if (prevCopy) {
-			D3D12_RESOURCE_BARRIER copyPre[2] = {
-				Transition(pointIdx_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
-				Transition(pointIdxPrev_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST),
-			};
-			a_list->ResourceBarrier(2, copyPre);
-			a_list->CopyResource(pointIdxPrev_.Get(), pointIdx_.resource12.Get());
-			D3D12_RESOURCE_BARRIER copyPost[2] = {
-				Transition(pointIdx_.resource12.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-				Transition(pointIdxPrev_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-			};
-			a_list->ResourceBarrier(2, copyPost);
-		}
-		// (48a) Lights per pixel 5 - 6: slots 4 - 5 written (UAV), last frame's copied first for the sticky selection (as above).
+		// (48a) Lights per pixel 5 - 6: slots 4 - 5 written (UAV).
 		const bool wide = pl.wide && PointWideReady();
-		const bool widePrevCopy = wide && pl.reproject && pointWidePrev_;
 		if (wide) {
-			if (widePrevCopy) {
-				D3D12_RESOURCE_BARRIER widePre[2] = {
-					Transition(pointWide_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE),
-					Transition(pointWidePrev_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST),
-				};
-				a_list->ResourceBarrier(2, widePre);
-				a_list->CopyResource(pointWidePrev_.Get(), pointWide_.resource12.Get());
-				D3D12_RESOURCE_BARRIER widePost[2] = {
-					Transition(pointWide_.resource12.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-					Transition(pointWidePrev_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-				};
-				a_list->ResourceBarrier(2, widePost);
-			} else {
-				D3D12_RESOURCE_BARRIER widePre = Transition(pointWide_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-				a_list->ResourceBarrier(1, &widePre);
-			}
+			D3D12_RESOURCE_BARRIER widePre = Transition(pointWide_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			a_list->ResourceBarrier(1, &widePre);
 		}
 		// (50n) Remainder Ray: the remainder sample written (u5); COMMON again after the dispatch (D3D11's remainder denoiser reads it).
 		const bool remainder = pl.remainder && PointRemainderReady();
@@ -2865,13 +2683,6 @@ namespace RayTracingRT
 		if (bandBound) {
 			D3D12_RESOURCE_BARRIER bandPre = Transition(pointBand_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			a_list->ResourceBarrier(1, &bandPre);
-		}
-		// (50l) Stable Light Choice: Same Surface Only: the last traced frame's depth read at t11 (only with the shader's flag: it was copied after
-		// that trace, below).
-		const bool depthPrevRead = pl.depthPrevRead && pointDepthPrev_ && pointDepthPrevValid_;
-		if (depthPrevRead) {
-			D3D12_RESOURCE_BARRIER readPre = Transition(pointDepthPrev_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			a_list->ResourceBarrier(1, &readPre);
 		}
 		if (dbgPoint)
 			RecordDebugPixelBarrier(a_list, true);
@@ -2896,49 +2707,9 @@ namespace RayTracingRT
 				dbgProbeRecording_.pointTraced = true;
 			}
 		}
-		if (prevCopy) {
-			D3D12_RESOURCE_BARRIER prevPost = Transition(pointIdxPrev_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-			a_list->ResourceBarrier(1, &prevPost);
-		}
-		// (50l) ... then this trace's depth (the render area of DepthMask, read-only here: a read-to-read state change, as the D3D11 queue may read
-		// it meanwhile with Split Trace Sync) copied into it for the next trace.
-		const bool depthPrevCopy = pl.depthPrevCopy && pointDepthPrev_ && depthMask_.resource12;
-		if (depthPrevCopy) {
-			constexpr auto kReadCopy = static_cast<D3D12_RESOURCE_STATES>(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE);
-			D3D12_RESOURCE_BARRIER copyPre[2] = {
-				Transition(depthMask_.resource12.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, kReadCopy),
-				Transition(pointDepthPrev_.Get(), depthPrevRead ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON,
-					D3D12_RESOURCE_STATE_COPY_DEST),
-			};
-			a_list->ResourceBarrier(2, copyPre);
-			D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
-			dst.pResource = pointDepthPrev_.Get();
-			dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-			dst.SubresourceIndex = 0;
-			src.pResource = depthMask_.resource12.Get();
-			src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-			src.SubresourceIndex = 0;
-			D3D12_BOX box{};
-			box.right = std::min(a_input.renderWidth, pointWidth_);
-			box.bottom = std::min(a_input.renderHeight, pointHeight_);
-			box.back = 1;
-			a_list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
-			D3D12_RESOURCE_BARRIER copyPost[2] = {
-				Transition(depthMask_.resource12.Get(), kReadCopy, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-				Transition(pointDepthPrev_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON),
-			};
-			a_list->ResourceBarrier(2, copyPost);
-			pointDepthPrevValid_ = true;
-		} else if (depthPrevRead) {
-			D3D12_RESOURCE_BARRIER readPost = Transition(pointDepthPrev_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-			a_list->ResourceBarrier(1, &readPost);
-		}
 		if (wide) {
-			D3D12_RESOURCE_BARRIER widePost[2] = {
-				Transition(pointWide_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
-				Transition(pointWidePrev_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
-			};
-			a_list->ResourceBarrier(widePrevCopy ? 2 : 1, widePost);
+			D3D12_RESOURCE_BARRIER widePost = Transition(pointWide_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+			a_list->ResourceBarrier(1, &widePost);
 		}
 		if (remainder) {
 			D3D12_RESOURCE_BARRIER remPost = Transition(pointRem_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -2972,9 +2743,6 @@ namespace RayTracingRT
 		a_context.pointPending = true;
 		a_context.pointFrame = ++pointFrame_;
 		stats_.pointTracesSubmitted = pointFrame_;  // (50f)
-		// (47w) Adaptive skip: which light each counted slot held in this submission (read back with its counters).
-		a_context.coverage = pl.coverage;
-		a_context.coverageCount = std::min(pl.coverageCount, kPointCoverageLights);
 	}
 
 	// ---------------------------------------------------------------------------------------------
@@ -4466,7 +4234,6 @@ namespace RayTracingRT
 		dbgPixelView_ = 0;
 		pointRem_ = {};   // (50n)
 		pointBand_ = {};  // (R6)
-		pointWidePrev_.Reset();
 		pointBlueNoise_.Reset();  // (50b)
 		pointBlueNoiseUpload_.Reset();
 		pointBlueNoiseCopyPending_ = pointBlueNoiseRetirePending_ = false;
@@ -4772,7 +4539,7 @@ namespace RayTracingRT
 		}
 		for (auto* resource : { tlas_.Get(), scratch_.Get(), skinScratch_.Get(), alphaUv_.Get(), alphaLayers12_.Get(), postbuild_.Get(), pointCounter_.Get(),
 				 aoCounter_.Get(), depthMask_.resource12.Get(), visibility_.resource12.Get(), pointVis_.resource12.Get(), pointIdx_.resource12.Get(),
-				 aoRaw_.resource12.Get(), aoNormal_.resource12.Get(), aoBent_.resource12.Get(), pointWide_.resource12.Get(), pointWidePrev_.Get(), pointRem_.resource12.Get(), pointBand_.resource12.Get(), fogSun_[0].resource12.Get(), fogSun_[1].resource12.Get(),
+				 aoRaw_.resource12.Get(), aoNormal_.resource12.Get(), aoBent_.resource12.Get(), pointWide_.resource12.Get(), pointRem_.resource12.Get(), pointBand_.resource12.Get(), fogSun_[0].resource12.Get(), fogSun_[1].resource12.Get(),
 				 fogLightVis_[0].resource12.Get(), fogLightVis_[1].resource12.Get(), fogLightId_[0].resource12.Get(), fogLightId_[1].resource12.Get() })
 			if (resource)
 				objects.push_back(resource);
@@ -5231,11 +4998,9 @@ namespace RayTracingRT
 				const auto frames = static_cast<std::uint32_t>(context.pointFrame - pointCounterLastFrame_);
 				auto perFrame = [&](std::uint32_t a_word) { return static_cast<std::int64_t>(static_cast<std::uint32_t>(words[a_word] - pointCounterWords_[a_word]) / frames); };
 				stats_.pointRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(value - pointCounterLast_) / frames);
-				// (46g) Top-K churn and the window beams' sampled pixels (traced / blocked), per frame.
 				// (S3.1a C5) Count Unanswered Lights: per frame when this submission ran the count variants (-1 otherwise).
 				for (std::uint32_t w = 0; w < Rcw::kUnansweredWordCount; ++w)
 					stats_.unansweredPoint[w] = context.pointCounted ? perFrame(Rcw::kUnansweredWord + w) : -1;
-				stats_.pointChurnPerFrame = perFrame(Rcw::kChurnWord);
 				stats_.pointWaterRaysPerFrame = perFrame(Rcw::kWaterRayWord);  // (47j)
 				// (48c) Extra Lights Where Crowded (its two counts move only on frames that ran it: the caller knows whether it did). (50f) The pixels
 				// with a traced light: on every point trace.
@@ -5270,21 +5035,6 @@ namespace RayTracingRT
 					stats_.beamBlocked[slot] = static_cast<std::uint32_t>(words[w + 1] - pointCounterWords_[w + 1]) / frames;
 				}
 				++stats_.beamSamples;
-				// (47w) Adaptive skip: the counted lights' lit / uncovered pixels per frame. Several frames in one read-back (contexts
-				// collected together) are averaged under this submission's slot assignment (slots stay with their light while it lives).
-				stats_.coverageCount = 0;
-				for (std::uint32_t c = 0; c < context.coverageCount && c < kPointCoverageLights; ++c) {
-					const auto& key = context.coverage[c];
-					if (!key.light || key.slot >= kPointBeamSlots)
-						continue;
-					const std::uint32_t w = Rcw::kCoverageWordBase + key.slot * 2;
-					auto& out = stats_.coverage[stats_.coverageCount++];
-					out.light = key.light;
-					out.lit = static_cast<std::uint32_t>(words[w] - pointCounterWords_[w]) / frames;
-					out.uncovered = static_cast<std::uint32_t>(words[w + 1] - pointCounterWords_[w + 1]) / frames;
-				}
-				if (context.coverageCount > 0)
-					++stats_.coverageSamples;
 			}
 			// (53s) Not Through Walls: this submission's wall-test answers (the words hold their tokens: any read-back may carry them).
 			std::copy_n(words + Rcw::kPairWordBase, Rcw::kPairWordBaseCount, stats_.pairWords.begin());
@@ -6695,9 +6445,6 @@ namespace RayTracingRT
 		                        EnsurePointBuffer(context, std::max<std::uint32_t>(a_input.pointLights->sourceBytes, kPointSourceBufferBytes));  // (53s) + the wall tests
 		if (pointFrame) {
 			std::memcpy(context.pointMapped, a_input.pointLights->sources, a_input.pointLights->sourceBytes);
-			// (47z) Stable Light Choice When the Camera Moves: the reprojection matrix after the sources (TracePointLightsCS kReprojectRecord).
-			if (a_input.pointLights->reproject && a_input.pointLights->sourceBytes <= kPointReprojectRecord * 64)
-				std::memcpy(static_cast<std::byte*>(context.pointMapped) + kPointReprojectRecord * 64, a_input.pointLights->reprojectMatrix, 64);
 			// (53s) Not Through Walls: the wall-test records, every frame (zero = none: this context's buffer keeps older frames' otherwise).
 			if (a_input.pointLights->sourceBytes <= kPointPairRecord * 64) {
 				auto* dst = static_cast<std::byte*>(context.pointMapped) + kPointPairRecord * 64;
@@ -7486,27 +7233,9 @@ namespace RayTracingRT
 
 	// ---- (46q) RT: Submit on a Worker Thread -------------------------------------------------------------------------
 
-	bool Backend::SetQueueAssignment(QueueStep a_step, QueueAssignment a_assignment)
-	{
-		const auto i = static_cast<std::size_t>(a_step);
-		if (i >= queueAssignment_.size())
-			return false;
-		if (a_assignment.type != D3D12_COMMAND_LIST_TYPE_DIRECT || a_assignment.priority != D3D12_COMMAND_QUEUE_PRIORITY_NORMAL) {
-			// (S1.4a C2) Only the one DIRECT / NORMAL queue exists: the step keeps it.
-			if (!queueAssignmentRefusedLogged_[i]) {
-				queueAssignmentRefusedLogged_[i] = true;
-				logger::warn("[RayTracing] Queue assignment of step {} (type {}, priority {}) does not exist; the step stays on the direct queue", i,
-					static_cast<int>(a_assignment.type), static_cast<int>(a_assignment.priority));
-			}
-			return false;
-		}
-		queueAssignment_[i] = a_assignment;
-		return true;
-	}
-
 	ID3D12CommandQueue* Backend::QueueFor(QueueStep a_step) const
 	{
-		// (S1.4a C2) Every accepted assignment is DIRECT / NORMAL (SetQueueAssignment): the one queue.
+		// (S1.4a C2) One DIRECT / NORMAL queue for every step.
 		(void)a_step;
 		return queue_.Get();
 	}

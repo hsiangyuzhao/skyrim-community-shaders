@@ -70,8 +70,8 @@ std::string RayTracing::DescribeForProfile() const
 		settings.PointLights ? "on" : "off", kTierNames[std::clamp(settings.PointQuality, 0, kTierCustom) + 1], pt.k, pt.maxSources, pt.distance,
 		settings.PointLightsSize, pointOffReason.empty() ? "" : ", switched off: " + pointOffReason);
 	// (46c)
-	text += std::format(", indoors {} (K {}, window beams {}{})", settings.PointLightsInteriors ? "on" : "off",
-		pt.kInterior, settings.PointLightsWindowBeams ? "on" : "off",
+	text += std::format(", indoors {} (K {}{})", settings.PointLightsInteriors ? "on" : "off",
+		pt.kInterior,
 		interiorOffReason.empty() ? "" : ", switched off: " + interiorOffReason);
 	// (46d)
 	text += std::format(", player lights {}, spell / effect lights {}, plants block point lights outdoors {}", pt.player ? "on" : "off",
@@ -85,9 +85,8 @@ std::string RayTracing::DescribeForProfile() const
 	// (50b)
 	static constexpr const char* kPointDenoisers[5] = { "off", "penumbra", "penumbra v2", "DLSS RR", "-" };
 	text += std::format(", point denoiser {} (in effect {}), point blue noise {}", kPointDenoisers[std::clamp(settings.PointDenoiser, 0, 3)],
-		kPointDenoisers[pointModeThisFrame < 0 ? 4 : std::clamp(pointModeThisFrame, 0, 3)], settings.PointBlueNoise ? (backend.PointBlueNoiseFailed() ? "failed" : "on") : "off");
-	text += std::format(", point RR white noise {}, v2 clean shadow history {}", settings.PointRRWhiteNoise ? "on" : "off",
-		settings.PointV2CleanHistory ? (pointV2CleanFailed ? "failed" : "on") : "off");  // (50e)
+		kPointDenoisers[pointModeThisFrame < 0 ? 4 : std::clamp(pointModeThisFrame, 0, 3)], backend.PointBlueNoiseFailed() ? "failed" : "on");
+	text += std::format(", v2 clean shadow history {}", settings.PointV2CleanHistory ? (pointV2CleanFailed ? "failed" : "on") : "off");  // (50e)
 	text += std::format(", v2 precise surface match {}", settings.PointV2PreciseMatch ? (pointV2MatchFailed ? "failed" : "on") : "off");  // (50g)
 	text += std::format(", v2 chain {}, v2 tile classification {}, v2 entry without double work {}", pointV2ChainFailed ? "failed" : "on",
 		settings.PointV2TileClass ? (pointTileClassFailed ? "failed" : "on") : "off", settings.PointV2Entry ? "on" : "off");  // (S3.2) one chain (53aa Fast Path)
@@ -96,9 +95,7 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", (R9) {}: 53bc front end not in this build, telemetry pv2_* {}", R9Running() ? "running" : "not running (not Penumbra v2)",
 		pointV2TelFailed ? "failed" : "on");  // (R9 revision 1 fallback)
 	text += std::format(", v2 smaller sparkle check {}", settings.PointV2RingFix ? (pointV2RingFixFailed ? "failed" : "on") : "off");  // (53aw)
-	text += std::format(", window beams no soft hand-off {}", settings.PointBeamNoSoftCut ? "on" : "off");  // (50k)
-	text += std::format(", steady light selection {}, memoryless per-pixel choice {}, remainder ray {}", settings.PointSteadySelection ? "on" : "off",
-		settings.PointMemorylessChoice ? "on" : "off", pointRemFailed ? "(50r) fixed, failed" : "(50r) fixed");  // (50n)
+	text += std::format(", remainder ray {}", pointRemFailed ? "(50r) fixed, failed" : "(50r) fixed");  // (50n)
 	text += std::format(", SIGMA nearest character blocker {}, SIGMA shadow from trace only {}", settings.SigmaNearestCharacter ? "on" : "off",
 		settings.SigmaThinBackFacing ? (sigmaThinFailed ? "failed" : "on") : "off");  // (50i)
 	// (48o) The fixed switches (47x - 48m) are no longer listed; the measurements stay.
@@ -239,7 +236,6 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["characters_rt"] = settings.Characters;
 	j["physics_parts_rt"] = settings.PhysicsParts;
 	j["hair_rt"] = settings.Hair;
-	j["particles_smooth_sheets"] = settings.ParticlesSmoothSheets;  // (50a)
 	j["lights_without_flame"] = settings.PointLightsMeshless;     // (50a) 0 own, 1 snap (old), 2 skip, 3 soft
 	j["first_person_player_rt"] = settings.FirstPersonPlayer;
 	j["characters_keep_while_rebuilding"] = "(50r) fixed";  // (50p)
@@ -260,8 +256,7 @@ nlohmann::json RayTracing::DescribeJson() const
 		{ "prewarm_async_late", asyncLate }, { "prewarm_topup_ms", prewarmTopUpLastMs }, { "sigma", prewarmSigmaState },
 		{ "prewarm_topups", prewarmTopUps }, { "prewarm_topup_from", prewarmTopUps ? TopUpFromName(prewarmTopUpFrom) : "none yet" },  // (54g)
 		{ "prewarm_topups_missed", prewarmTopUpMissed } };
-	j["point_blue_noise"] = settings.PointBlueNoise ? (backend.PointBlueNoiseFailed() ? "failed" : "on") : "off";
-	j["point_rr_white_noise"] = settings.PointRRWhiteNoise;  // (50e)
+	j["point_blue_noise"] = backend.PointBlueNoiseFailed() ? "failed" : "on";
 	j["point_v2_clean_history"] = settings.PointV2CleanHistory ? (pointV2CleanFailed ? "failed" : "on") : "off";
 	j["point_v2_precise_match"] = settings.PointV2PreciseMatch ? (pointV2MatchFailed ? "failed" : "on") : "off";  // (50g)
 	j["point_v2_filtered_clamp"] = "(S3.2) fixed on";
@@ -280,9 +275,6 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["point_v2_register_sweeps"] = "(S3.2) fixed on";
 	j["point_v2_light_rebuild"] = "(S3.2) fixed off";
 	j["point_v2_smaller_sparkle_check"] = settings.PointV2RingFix ? (pointV2RingFixFailed ? "failed" : (pointV2RingFixUsed ? "on" : "on (not running)")) : "off";  // (53aw)
-	j["point_beam_no_soft_cut"] = settings.PointBeamNoSoftCut;  // (50k)
-	j["point_steady_selection"] = settings.PointSteadySelection;  // (50n)
-	j["point_memoryless_choice"] = settings.PointMemorylessChoice;
 	j["point_remainder_ray"] = pointRemFailed ? "(50r) fixed, failed" : (pointRemBound ? "(50r) fixed, on" : "(50r) fixed, not running");
 	j["point_remainder_merge_distance"] = settings.PointRemainderMergeDistance;  // (50o)
 	j["point_remainder_mb"] = static_cast<double>(backend.PointRemainderBytes() + pointRemD3D11Bytes) / (1024.0 * 1024.0);
@@ -479,13 +471,11 @@ nlohmann::json RayTracing::DescribeJson() const
 		// (46c)
 		const auto& sc = scene.GetStats();
 		j["interior"] = { { "enabled", settings.PointLightsInteriors }, { "k", pt.kInterior },
-			{ "window_beams", settings.PointLightsWindowBeams }, { "this_frame", interiorThisFrame },
+			{ "this_frame", interiorThisFrame },
 			{ "captured", sc.interior }, { "shapes", sc.interiorShapes }, { "triangles", sc.interiorTriangles }, { "capture_cpu_ms", sc.interiorGatherMs },
 			{ "window_masks", sc.windowMasks }, { "ready_ms", interiorReadyMs }, { "beams", ps.beams }, { "spots", ps.spots }, { "spots_invalid", ps.spotsInvalid },
 			{ "mask_channels", maskChannelsWritten }, { "shadow_maps_skipped", skippedLastFrame }, { "shadow_maps_skipped_total", skippedTotal },
-			{ "fallback_frames", skipFallbackFrames }, { "off_reason", interiorOffReason },
-			{ "adaptive_maps_kept", restoredLastFrame }, { "adaptive_uncovered_share_max", coverageShareMax },
-			{ "adaptive_switches_to_kept", restoreEvents } };  // (47w)
+			{ "fallback_frames", skipFallbackFrames }, { "off_reason", interiorOffReason } };
 		// (53am) Window Beams: Softness From the Opening: this frame's counts and every fit of the interior.
 		nlohmann::json fits = nlohmann::json::array();
 		for (const auto& e : beamOpenings.Entries()) {

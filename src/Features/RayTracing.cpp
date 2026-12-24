@@ -198,23 +198,20 @@ namespace
 	constexpr float kPointHistoryWeight = 0.25f;     // this frame's weight in the denoiser's history blend
 	constexpr float kPointMaxFilterRadius = 12.0f;   // px
 	constexpr float kPointSunShare = 0.05f;          // at a sunlit pixel a point light under 5 % of the sun's light there is not traced
-	constexpr std::uint32_t kPointFlagCharacters = 1u, kPointFlagFirstPerson = 2u, kPointFlagCharCull = 4u;  // TracePointLightsCS
-	constexpr std::uint32_t kPointFlagSticky = 8u;  // (46g) TracePointLightsCS ((47q) 16 = cull front: always, 32 = cull back: gone since 47n)
+	// TracePointLightsCS. Bits 8u, 512u, 8192u, 32768u, 268435456u and 536870912u stay unused (older recordings carry them).
+	constexpr std::uint32_t kPointFlagCharacters = 1u, kPointFlagFirstPerson = 2u, kPointFlagCharCull = 4u;
 	constexpr std::uint32_t kPointFlagBeamOpening = 16u;  // (53am) TracePointLightsCS: Window Beams: Softness From the Opening (free since 47q)
 	constexpr std::uint32_t kPointFlagRtSurface = 64u;  // (46y) TracePointLightsCS: mark traced-caster surfaces for SSPLS
 	constexpr std::uint32_t kPointFlagWater = 128u;     // (47i) TracePointLightsCS: trace the sources from last frame's water too
 	constexpr std::uint32_t kPointFlagSunProbe = 256u;  // (47q) TracePointLightsCS: reuse the sun pass's surface probe (its alpha variant)
 	constexpr std::uint32_t kPointFlagSunCodes = 32u;  // (U1-3) TracePointLightsCS kFlagSunCodes: the sun output carries its no-answer codes (as Combine's kFlagSunCodes)
-	constexpr std::uint32_t kPointFlagCoverage = 512u;  // (47w) TracePointLightsCS: count the engine shadow-map lights' uncovered pixels
 	constexpr std::uint32_t kPointFlagCurvedRanking = 1024u;  // (47x) TracePointLightsCS: wider-fit normal + wrapped facing in the ranking
 	constexpr std::uint32_t kPointFlagBeamRange = 4096u;        // (47z) TracePointLightsCS: beams rank 0 past their radius, not in the share total
-	constexpr std::uint32_t kPointFlagStickyReproject = 8192u;  // (47z) TracePointLightsCS: sticky sources read where the surface was last frame
-	constexpr std::uint32_t kPointDenoiseSmooth = 4u;          // (47x) PointDenoiseCS: per-slot rotated Poisson taps (Smoother Shadow Edges)
-	constexpr std::uint32_t kPointDenoiseMotion = 8u, kPointDenoiseNoHistorySmooth = 16u;  // (47y) PointDenoiseCS: motion-vector history (t6), no-history smoothing
-	// (48a) TracePointLightsCS: slots 4 - 5 (u4), last frame's slots 4 - 5 valid, Window Beams: Smooth Edges. PointDenoiseCS: slots 4 - 5
-	// (t7 / u4), their history (t8) valid, Window Beams: Smooth Edges.
-	constexpr std::uint32_t kPointFlagWide = 16384u, kPointFlagWidePrev = 32768u, kPointFlagBeamSmooth = 65536u;
-	constexpr std::uint32_t kPointDenoiseWide = 32u, kPointDenoiseWideHistory = 64u, kPointDenoiseBeamSmooth = 128u;
+	constexpr std::uint32_t kPointDenoiseMotion = 8u;  // (47y) PointDenoiseCS: motion-vector history (t6)
+	// (48a) TracePointLightsCS: slots 4 - 5 (u4), Window Beams: Smooth Edges. PointDenoiseCS: slots 4 - 5
+	// (t7 / u4), their history (t8) valid.
+	constexpr std::uint32_t kPointFlagWide = 16384u, kPointFlagBeamSmooth = 65536u;
+	constexpr std::uint32_t kPointDenoiseWide = 32u, kPointDenoiseWideHistory = 64u;
 	// (48c) TracePointLightsCS kFlagExtra: Extra Lights Where Crowded (K < 6: ranks K..5 traced where they hold kExtraShare of the pixel's point light).
 	constexpr std::uint32_t kPointFlagExtra = 131072u;
 	// (48k) Point Lights: Noise Fix. TracePointLightsCS: Decorrelated Sampling (every slot's disc sample from the beam pattern). PointDenoiseCS (PL_FIX variant):
@@ -229,25 +226,13 @@ namespace
 	// TracePointLightsCS Params.w above K (bits 0 - 2), all exact in a float: Hair Shadow Density x 255 in bits 5 - 12, Own Clothing Cut-outs: Shadow
 	// Strength x 255 in bits 15 - 22. Bits 3, 4, 13, 14 and 23 stay unused (older recordings carry them).
 	constexpr std::uint32_t kPointParamHairDensityShift = 5u, kPointParamClothStrengthShift = 15u;
-	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
 	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
-	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
 	constexpr std::uint32_t kPointFlagBlueNoise = 16777216u;  // (50b) TracePointLightsCS: Blue-Noise Sampling (t10)
 	constexpr std::uint32_t kPointFlagWhiteNoise = 33554432u;  // (50e) TracePointLightsCS: RR: White-Noise Sampling (the DLSS RR route only)
 	// (49m) PointDenoiseCS: the trace wrote the fractional encoding (kFlagSoftCut).
 	constexpr std::uint32_t kPointDenoiseFractional = 65536u;
-	constexpr std::uint32_t kPointDenoiseNoiseDecorrelate = 256u, kPointDenoiseNoiseStable = 512u, kPointDenoiseNoiseCloseBlur = 1024u;
 	// (48m) PointDenoiseCS PL_CLEAN: Moving Characters: Clean Shadow History used / its moving test runs (t6 bound; also for the debug views).
 	constexpr std::uint32_t kPointDenoiseClean = 4096u, kPointDenoiseCleanDetect = 8192u;
-	// (49i) PointDenoiseCS PL_FIX: Smooth Hard Edges / Steady Edges (Point Lights > Advanced).
-	constexpr std::uint32_t kPointDenoiseSmoothHard = 16384u, kPointDenoiseSteadyEdges = 32768u;
-	// (47w) Adaptive skip thresholds (per frame, read back). Bad: more than 1 % of its lit pixels uncovered (and at least 32 pixels, so a
-	// light lighting a handful of pixels does not flip on noise), or 4096 uncovered pixels whatever the share. Good: under 0.25 % and
-	// under 1024 pixels. Skip again after kCoverageEnterFrames good frames (first time) or kCoverageRestoreFrames (after a bad frame);
-	// the counts are stale (unsure: draw the map) kCoverageStaleFrames frames after the last read-back holding the light.
-	constexpr float kCoverageBadShare = 0.01f, kCoverageGoodShare = 0.0025f;
-	constexpr std::uint32_t kCoverageBadMinPixels = 32, kCoverageBadPixels = 4096, kCoverageGoodPixels = 1024;
-	constexpr std::uint32_t kCoverageEnterFrames = 10, kCoverageRestoreFrames = 60, kCoverageStaleFrames = 15, kCoverageForgetFrames = 600;
 	constexpr std::uint32_t kFlagProbeShare = 8192u;    // (47q) TraceShadowsCS: write the probe as the point pass makes it (Output.w 64 / 128)
 	constexpr std::uint32_t kFlagProbeShareOpaque = 16384u;  // (47r) TraceShadowsCS: ... for the non-alpha point variant (no hit / opaque hit only)
 	constexpr std::uint32_t kFlagCharNearest = 32768u;  // (50i) TraceShadowsCS: SIGMA: Nearest Character Blocker (closest-hit character ray, SIGMA only)
@@ -274,10 +259,9 @@ namespace
 	// (46t) Two scales and the RTAO filters.
 	constexpr float kAONormalPower = 8.0f;  // Normal-Guided: tap weight dot(N, N_tap)^8 (0.6 at 20 degrees, 0.06 at the 45 degree gate)
 	constexpr std::uint32_t kAOTraceDetail = 4u, kAOTraceAlphaHalf = 8u, kAOTraceAlphaOpen = 16u;  // TraceAOCS
-	constexpr std::uint32_t kAOTraceSingleRay = 32u, kAOTraceHalfFar = 64u;  // (46y) TraceAOCS (two scales only)
-	constexpr std::uint32_t kAOTraceDither8 = 128u;  // (47h) TraceAOCS: RGBA8 output dither. Bit 256u stays unused (older recordings carry it)
+	constexpr std::uint32_t kAOTraceHalfFar = 64u;  // (46y) TraceAOCS (two scales only)
+	constexpr std::uint32_t kAOTraceDither8 = 128u;  // (47h) TraceAOCS: RGBA8 output dither. Bits 32u, 256u and 1024u stay unused (older recordings carry them)
 	constexpr std::uint32_t kAOTraceSmoothNormals = 512u;  // (47j) TraceAOCS: RTAO: Smooth Normals (AONormalPrepCS)
-	constexpr std::uint32_t kAOTraceSmoothNormals2 = 1024u;  // (47k) TraceAOCS: RTAO: Smooth Normals v2 (sent, not read there)
 	constexpr std::uint32_t kAOTraceDynamicFlag = 2048u;     // (47n) TraceAOCS: mark pixels whose rays hit characters / moving objects (.b + 0.6)
 	constexpr std::uint32_t kAOTraceQuarterFar = 4096u;      // (47q) TraceAOCS: the broad ray on one pixel of each 2x2, rotating
 	constexpr std::uint32_t kAOTraceBent = 8192u;            // (49a) TraceAOCS: RT Specular Occlusion (the bent normal, u2)
@@ -373,28 +357,10 @@ namespace
 	{
 		explicit GpuBucketScope(Util::GpuBucket a_bucket) :
 			bucket(a_bucket) { Util::GpuPassTimers::GetSingleton()->Begin(bucket); }
-		~GpuBucketScope()
-		{
-			if (open)
-				Util::GpuPassTimers::GetSingleton()->End(bucket);
-		}
+		~GpuBucketScope() { Util::GpuPassTimers::GetSingleton()->End(bucket); }
 		GpuBucketScope(const GpuBucketScope&) = delete;
 		GpuBucketScope& operator=(const GpuBucketScope&) = delete;
-		// (45k) Another timed pass in between (GPU timer intervals cannot nest).
-		void Pause()
-		{
-			if (open)
-				Util::GpuPassTimers::GetSingleton()->End(bucket);
-			open = false;
-		}
-		void Resume()
-		{
-			if (!open)
-				Util::GpuPassTimers::GetSingleton()->Begin(bucket);
-			open = true;
-		}
 		Util::GpuBucket bucket;
-		bool open = true;
 	};
 
 	std::int64_t Qpc()
@@ -747,7 +713,6 @@ void RayTracing::ArrivalPrepare(RayTracingArrival::From a_from, bool a_loadSucce
 	Gate::Inputs in;
 	in.loadSucceeded = a_loadSucceeded;
 	in.loadingOpen = loadingOpen.load();
-	in.switchedOn = LoadOn(settings.LoadPrepareArrival);
 	in.worldThread = renderThreadId.load() != 0 && thread == renderThreadId.load();
 	in.wanted = RtWanted();
 	in.running = !(status == Status::Unavailable || status == Status::Failed || status == Status::Off);
@@ -764,18 +729,16 @@ void RayTracing::ArrivalPrepare(RayTracingArrival::From a_from, bool a_loadSucce
 			arrivalLog.skipped += std::format(" (this one is {}, the world's is {})", thread, renderThreadId.load());
 		else if (verdict == Gate::Verdict::kFaulted && !cellEventFault.empty())
 			arrivalLog.skipped += ": " + cellEventFault;
-		if (verdict != Gate::Verdict::kSwitchedOff)
-			logger::info("[RayTracing] Prepare When Arriving{}: not run ({})", saveLoad ? " (save load)" : "", arrivalLog.skipped);
+		logger::info("[RayTracing] Prepare When Arriving{}: not run ({})", saveLoad ? " (save load)" : "", arrivalLog.skipped);
 		return;
 	}
 	backend.LogMultithreadProtection();
 	// The loading-screen thread's work: the alpha copy shader must exist before (never compiled there).
-	const bool threadCopies = LoadOn(settings.LoadThreadCopies);
-	if (threadCopies && (scene.AlphaWanted() || settings.Characters) && backend.AlphaAvailable())
+	if ((scene.AlphaWanted() || settings.Characters) && backend.AlphaAvailable())
 		AlphaMaskShader();
 	arrivalPresents.store(0);
 	arrivalActive.store(true);
-	if (threadCopies) {
+	{
 		std::scoped_lock lock(loadThreadMutex);
 		loadThreadLog = {};
 		loadThreadGate.store(true);
@@ -807,9 +770,8 @@ void RayTracing::ArrivalPrepare(RayTracingArrival::From a_from, bool a_loadSucce
 		saveLoad ? "save load" : "teleport", a.ms, a.result, a.iterations, a.cells, a.shapes, a.builds, a.characterShapes, a.waitMs, a.alphaQueued, a.loadingPresents,
 		a.loadingClosedAtMs >= 0.0 ? std::format("; the loading screen closed {:.0f} ms into it (loadingOpen flipped)", a.loadingClosedAtMs) :
 		                             std::string("; the loading screen was still open at the end"),
-		!threadCopies     ? std::string("off") :
-		t.presents == 0   ? std::string("did not present while it ran (nothing copied there)") :
-		                    std::format("{} presents with work, {} cut-out copies ({:.1f} ms), {} grass uploads ({:.1f} ms), longest present work {:.1f} ms", t.presents,
+		t.presents == 0 ? std::string("did not present while it ran (nothing copied there)") :
+		                  std::format("{} presents with work, {} cut-out copies ({:.1f} ms), {} grass uploads ({:.1f} ms), longest present work {:.1f} ms", t.presents,
 								t.alphaCopies, t.alphaMs, t.grassApplies, t.grassMs, t.maxMs));
 }
 
@@ -874,7 +836,7 @@ void RayTracing::ArrivalLoop()
 			}
 		}
 		// 49b E (Reserve Shaders and Memory Up Front): the alpha record buffers at full size (D3D12 upload heaps), once.
-		if (!alphaReserved && ReserveOn()) {
+		if (!alphaReserved) {
 			backend.PreallocateAlphaInfoBuffers();
 			alphaReserved = true;
 			// 49b D: the slot 4 - 5 textures (device calls only, no immediate context), kept for the session once made.
@@ -1155,7 +1117,6 @@ void RayTracing::UpdatePhase()
 		pointSelector.ForgetHistory();  // (46s) per-light positions / groups of the place left behind
 		pointR6.Clear();  // (R6)
 		++pairEpoch;                    // (53s) and the wall tests' scene
-		ClearCoverage();                // (47w) the adaptive skip states belong to it too
 		scene.SetHold(true);
 		for (auto& entry : transitionLog)
 			entry = {};
@@ -1257,8 +1218,6 @@ bool RayTracing::DestinationReady(double a_sinceCloseMs) const
 	const auto position = player->GetPosition();
 	if (!(std::isfinite(position.x) && std::isfinite(position.y) && scene.Covers(position.x, position.y)))
 		return false;
-	if (!settings.LoadFinish)
-		return true;  // 48o / 49a
 	// (49c) The destination complete, not only its cells: every complete cell scanned for objects (trees, doors, items), no cut-out copy left,
 	// every held item ready (BLAS built, texture copied). 49a handed off with 243 - 288 items still pending that then built in the visible
 	// frames. A no-progress rule keeps an item that never becomes ready from holding the hand-off: nothing changed for kReadyNoProgressMs.
@@ -1300,16 +1259,15 @@ void RayTracing::HandOffNow(const char* a_when)
 								 "{} cells capturing, {} character shapes waiting, {} cut-out copies){}",
 		static_cast<double>(now - warmUpStart) * QpcMs(), a_when, counts.shown, counts.pending, backend.QueuedBuilds(), sc.cellsGathering,
 		backend.PendingSkinUploads(), backend.PendingAlphaCopies(),
-		!settings.LoadFinish ? std::string() :
-		readyStalled         ? std::format("; no progress for {:.0f} ms while waiting for: {} (handed off anyway)", kReadyNoProgressMs, readyWaiting) :
-		counts.pending > 0   ? std::format("; last wait: {}", readyWaiting) :
-		                       std::string());
+		readyStalled       ? std::format("; no progress for {:.0f} ms while waiting for: {} (handed off anyway)", kReadyNoProgressMs, readyWaiting) :
+		counts.pending > 0 ? std::format("; last wait: {}", readyWaiting) :
+		                     std::string());
 	readyStalled = false;
 	readySignatureQpc = 0;
 	logger::info("[RayTracing] {}", handOffSummary);
 	// (49c) The fallback: whatever is still pending now is built in visible frames at the play budgets. Say why it was not done behind the
 	// loading screen.
-	if (settings.LoadFinish && (counts.pending > 0 || std::strstr(a_when, "visible"))) {
+	if (counts.pending > 0 || std::strstr(a_when, "visible")) {
 		std::string why;
 		std::int64_t openQpc = 0;
 		{
@@ -1376,16 +1334,15 @@ void RayTracing::TransitionFrame()
 	// (49c) Cut-out texture copies of the destination before the hand-off (49a / 49b made them only once playing: no cut-out could be ready at the
 	// hand-off). Never behind the loading screen from here (the loading-screen thread does those itself, LoadingThreadWork); many while the screen
 	// is black, the play rate on visible frames (shapes captured after the loading screen: the fallback).
-	if (!loading && !inLoadingPump && settings.LoadFinish && (scene.AlphaWanted() || settings.Characters) && backend.AlphaAvailable() &&
+	if (!loading && !inLoadingPump && (scene.AlphaWanted() || settings.Characters) && backend.AlphaAvailable() &&
 		backend.PendingAlphaCopies() > 0) {
 		if (auto* shader = AlphaMaskShader())
 			backend.RecordAlphaCopies(shader, (!visible || lastFadeFactor > 0.0f) ? kBlackAlphaCopies : kAlphaCopiesPerFrame);
 	}
 	// (49b) Hitch fix E: the alpha record buffers at full size now, not on the first frames with many new cut-out shapes.
-	if (ReserveOn())
-		backend.PreallocateAlphaInfoBuffers();
+	backend.PreallocateAlphaInfoBuffers();
 	// (49b) Hitch fix D: the slot 4 - 5 textures while the picture is dark (not behind the loading screen: no D3D11 work there).
-	if (!loading && (!visible || lastFadeFactor > 0.0f) && ReserveOn() && PointWideMayBeUsed() && settings.PointLights && !pointWideDenoiseFailed &&
+	if (!loading && (!visible || lastFadeFactor > 0.0f) && PointWideMayBeUsed() && settings.PointLights && !pointWideDenoiseFailed &&
 		pointVis[0].texture && !pointWide[0].texture) {
 		D3D11_TEXTURE2D_DESC d{};
 		pointVis[0].texture->GetDesc(&d);
@@ -1660,8 +1617,7 @@ void RayTracing::FillWind(RayTracingRT::FrameInput& a_input)
 		return;
 	// (47q) Keep Leaves Moving on Long Frames: this frame's game time step (0 while the game is paused: nothing advanced).
 	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
-	scene.UpdateWindPoses(backend, globals::state->frameCount, settings.FoliageKeepMoving, paused ? 0.0f : RE::GetSecondsSinceLastFrame(),
-		settings.FoliageKeepMoving && settings.FoliageLearnAnyFrame, CurrentRelevance());
+	scene.UpdateWindPoses(backend, globals::state->frameCount, true, paused ? 0.0f : RE::GetSecondsSinceLastFrame(), true, CurrentRelevance());
 }
 
 const RayTracingRelevance::Region* RayTracing::CurrentRelevance()
@@ -1779,9 +1735,8 @@ RayTracingScene::SceneConfig RayTracing::SceneConfigFromSettings() const
 	in.pointAlphaAvailable = backend.PointAlphaAvailable();
 	in.pointLightsOn = PointLightsOn();
 	in.interiorsOn = InteriorsOn();
-	in.spatialChunks = settings.SpatialStaticChunks;
 	in.materialsWanted = MaterialsWanted();
-	in.hairFaintStrands = settings.HairFaintStrands;
+	in.hairFaintStrands = true;
 	in.matchScreen = settings.ReflectionsMatchScreen;
 	in.matchPbr = settings.ReflectionsMatchPbr;
 	in.matchVertexColor = settings.ReflectionsMatchVertexColor;
@@ -1819,10 +1774,10 @@ void RayTracing::UpdateCharacters()
 	// (45j) Alpha-tested parts (fur trims, cut-out cloth; hair when Hair is ray traced) whenever the
 	// alpha pipeline exists; a change of the first three re-captures the characters.
 	// (46m) Read lanes, scan cache and merged BLASes are always on (47m).
-	characters.SetStrictAlpha(settings.HairFaintStrands);  // (49h) a change re-captures the characters
+	characters.SetStrictAlpha(true);  // (49h) faint strands and cut-out fringes are left out
 	characters.Configure(settings.PhysicsParts, settings.Hair, backend.SkinAlphaAvailable(), settings.FirstPersonPlayer, PerfOptions::settings.RtDropTinyParts);
 	characters.SetBonesTolerant(PerfOptions::settings.RtBonesTolerant);  // (47p)
-	characters.SetRefreshShapes(settings.CharRefreshShapes);              // (49m)
+	characters.SetRefreshShapes(true);                                   // (49m)
 	characters.SetRefreshInPlace(settings.CharRefreshInPlace);            // (53k)
 	characters.SetFaceSync(settings.CharFaceSync);                        // (54m)
 	characters.SetTessHeads(settings.CharTessHeads);                     // (54n E) a change re-captures the characters
@@ -1836,8 +1791,8 @@ void RayTracing::UpdateCharacters()
 	characters.SetKeepMaterials(settings.ReflectionsKeepMaterials);       // (53k)
 	characters.SetBodyOnlyDistance(NpcFullDistance());                   // (47q) the NPC rule
 	// (50p) Characters: Keep Shadows While Rebuilding (F1 / F2 in the backend's merged builds, F4 the 16-character cap's rank hysteresis).
-	backend.SetSkinKeep(settings.CharactersKeepWhileRebuilding);
-	characters.SetRankHysteresis(settings.CharactersKeepWhileRebuilding);
+	backend.SetSkinKeep(true);
+	characters.SetRankHysteresis(true);
 	backend.SetCountUnanswered(countUnanswered);  // (S3.1a C5) Diagnostics > Count Unanswered Lights
 }
 
@@ -1881,7 +1836,7 @@ bool RayTracing::SkipShadowMap(RE::BSShadowLight* a_light)
 		return false;
 	if (!std::binary_search(skipCandidates.begin(), skipCandidates.end(), static_cast<const RE::BSLight*>(a_light)))
 		return false;
-	// (47w) Adaptive skip: (48o) fixed off (as is Skip the Game's Shadow Maps itself, so this function is never reached).
+	// (48o) Skip the Game's Shadow Maps is fixed off: this function is never reached.
 	const std::uint32_t channel = ReadShadowChannel(a_light);
 	if (channel > 3)
 		return false;
@@ -1897,56 +1852,6 @@ bool RayTracing::SkipShadowMap(RE::BSShadowLight* a_light)
 	skippedLights.insert(std::upper_bound(skippedLights.begin(), skippedLights.end(), static_cast<const RE::BSLight*>(a_light)), a_light);
 	++skippedTotal;
 	return true;
-}
-
-void RayTracing::UpdateCoverage()
-{
-	// (47w) Adaptive skip: fold in the newest read-back of the trace's per-light coverage counts (render thread, LatchFrame).
-	const auto& stats = backend.GetStats();
-	const std::uint32_t frame = globals::state->frameCount;
-	if (stats.coverageSamples != coverageSamplesSeen) {
-		coverageSamplesSeen = stats.coverageSamples;
-		coverageShareMax = -1.0f;
-		for (std::uint32_t i = 0; i < stats.coverageCount && i < stats.coverage.size(); ++i) {
-			const auto& c = stats.coverage[i];
-			auto& state = coverageStates[static_cast<const RE::BSLight*>(c.light)];
-			// Frames since the last read-back holding this light (several frames can arrive in one read-back): the good run counts frames.
-			const std::uint32_t frames = state.lastSampleFrame != 0 ? std::clamp<std::uint32_t>(frame - state.lastSampleFrame, 1u, 8u) : 1u;
-			state.lastSampleFrame = frame;
-			state.share = c.lit > 0 ? static_cast<float>(c.uncovered) / static_cast<float>(c.lit) : 0.0f;
-			coverageShareMax = std::max(coverageShareMax, state.share);
-			const bool bad = (state.share > kCoverageBadShare && c.uncovered >= kCoverageBadMinPixels) || c.uncovered >= kCoverageBadPixels;
-			const bool good = state.share < kCoverageGoodShare && c.uncovered < kCoverageGoodPixels;
-			if (bad) {
-				if (state.skipAllowed)
-					++restoreEvents;
-				state.skipAllowed = false;
-				state.everRestored = true;
-				state.goodFrames = 0;
-			} else if (good) {
-				state.goodFrames += frames;
-				if (!state.skipAllowed && state.goodFrames >= (state.everRestored ? kCoverageRestoreFrames : kCoverageEnterFrames))
-					state.skipAllowed = true;
-			} else {
-				state.goodFrames = 0;  // between the two thresholds: the current state holds, the good run starts over
-			}
-		}
-	}
-	// Lights not counted for a long time (gone, another cell): forgotten.
-	if ((frame & 63u) == 0u) {
-		for (auto it = coverageStates.begin(); it != coverageStates.end();) {
-			if (frame - it->second.lastSampleFrame > kCoverageForgetFrames)
-				it = coverageStates.erase(it);
-			else
-				++it;
-		}
-	}
-}
-
-void RayTracing::ClearCoverage()
-{
-	coverageStates.clear();
-	coverageShareMax = -1.0f;
 }
 
 void RayTracing::SetupResources()
@@ -2212,7 +2117,6 @@ void RayTracing::Disable(Status a_status, std::string a_reason)
 	interiorTracedLastFrame = false;
 	skipLatched = false;
 	skipCandidates.clear(); skipEntries.clear();
-	ClearCoverage();  // (47w)
 	aoThisFrame = false;  // (46f) SSGI's own AO from the next frame on
 	aoHistoryValid = false;
 	aoDetailHistoryValid = false;  // (46t)
@@ -2390,7 +2294,6 @@ void RayTracing::ReleaseD3D11Resources()
 	sunFallbackWidth = sunFallbackHeight = 0;
 	ReleaseForwardShadowMap();             // (47z)
 	RayTracingCasterFilter::ReleaseKept();
-	pointPrevValid = false;
 	prevCameraValid = false;
 	maskDesc = {};
 	maskDescValid = false;  // (47n)
@@ -2824,12 +2727,12 @@ bool RayTracing::EnsureDebugColor()
 // Frame
 // ---------------------------------------------------------------------------------------------
 
-// (49b) Hitch fix E: the backend's per-frame switch (before the early prep records any build). (49c) B removed.
+// (49b) Hitch fix E: full-size alpha record buffers, asked of the backend every frame (before the early prep records any build). (49c) B removed.
 void RayTracing::UpdateHitchState()
 {
 	if (!backend.IsReady())
 		return;
-	backend.SetAlphaPrealloc(ReserveOn());
+	backend.SetAlphaPrealloc(true);
 }
 
 void RayTracing::LatchFrame()
@@ -2851,8 +2754,6 @@ void RayTracing::LatchFrame()
 	// after the trace (or with the fallback, should it not run after all).
 	skippedMaps.clear();
 	skippedLights.clear();
-	restoredThisFrame = 0;  // (47w)
-	UpdateCoverage();       // (47w) the newest read-back's coverage counts decide which maps may be skipped this frame
 	skipLatched =RtWanted() && PointLightsOn() && InteriorsOn() &&
 	              settings.PointLightsSkipShadowMaps && hooksInstalled && status == Status::Active && phase == Phase::Play && !loadingOpen.load() &&
 	              interiorTracedLastFrame && Util::IsInterior() && backend.HasFreeContext() && scene.HasCoverage() && !skipCandidates.empty();
@@ -2864,7 +2765,7 @@ void RayTracing::LatchFrame()
 	// (45f) Watch for big casters the scene lacks while Ray Tracing runs (also when nothing is left out).
 	const bool watch = RtWanted() && SunOn() && status == Status::Active;
 	RayTracingCasterFilter::SetOptions(keptGroupDraws, keptLostDrawFix);  // (perf-keptgroup) Sun Shadows > Diagnostics > RT Casters in the Game's Sun Shadow Map
-	RayTracingCasterFilter::Latch(active, filterRect, watch, settings.KeepBuildingsInSunMap, settings.KeepCharactersInSunMap);  // (47z) keep: Keep Buildings in the Game's Sun Shadow Map; (53w) and the characters
+	RayTracingCasterFilter::Latch(active, filterRect, watch, true, settings.KeepCharactersInSunMap);  // (47z) keep: Keep Buildings in the Game's Sun Shadow Map; (53w) and the characters
 	filterLatched = RayTracingCasterFilter::IsLatched();
 	RunEarlyPrep();
 }
@@ -3032,7 +2933,6 @@ void RayTracing::Prepass()
 	pointMaskDone = false;
 	maskChannelsWritten = 0;
 	skippedLastFrame = static_cast<std::uint32_t>(skippedMaps.size());
-	restoredLastFrame = restoredThisFrame;  // (47w)
 	// (46f) RTAO: nothing for the AO consumers until this frame's trace carries it.
 	aoThisFrame = false;
 	aoInteriorThisFrame = false;  // (46h)
@@ -3642,7 +3542,7 @@ void RayTracing::PublishCpuSplit()
 			detail.chunksPerCell = chunkStatsPerCell;
 			detail.chunkOverlap = chunkStatsOverlap;
 		}
-		// (47u) Start Sun Trace Earlier, Skip Updates That Cannot Affect the Image, Spatial Static Chunks.
+		// (47u) Start Sun Trace Earlier, Skip Updates That Cannot Affect the Image.
 		detail.earlyNormal = earlyNormalThisFrame;
 		{
 			const auto& ws = backend.GetWindStats();
@@ -3760,7 +3660,6 @@ void RayTracing::PublishCpuSplit()
 		detail.plRejRadius = ps.byReason[1];
 		detail.plRejIntensity = ps.byReason[2];
 		detail.plKept = ps.kept;
-		detail.plChurn = pointThisFrame ? stats.pointChurnPerFrame : -1;
 		// (48c) Extra Lights Where Crowded: pixels with an extra rank traced / pixels with a traced light (newest read-back).
 		detail.plExtraPct = pointThisFrame && pointExtraThisFrame && stats.pointTracedPixelsPerFrame > 0 && stats.pointExtraPixelsPerFrame >= 0 ?
 		                        static_cast<float>(100.0 * static_cast<double>(stats.pointExtraPixelsPerFrame) / static_cast<double>(stats.pointTracedPixelsPerFrame)) :
@@ -3889,11 +3788,11 @@ void RayTracing::PublishCpuSplit()
 				x.retiredCount, x.retire, x.early ? "yes" : "no");
 		}
 	}
-	// (49b) Hitch fixes in effect, the build queue, and the RT fog passes of this frame (F7 rt_hitch_mode, rt_builds_waiting, rt_fog_*).
+	// (49b) The hitch fixes (all fixed on), the build queue, and the RT fog passes of this frame (F7 rt_hitch_mode, rt_builds_waiting, rt_fog_*).
 	if (backend.IsReady()) {
 		const auto& fs = backend.GetStats();
 		// (49c) Bits: 4 / 8 / 16 Reserve Shaders and Memory Up Front (49b D / E / F), 32 Prepare When Arriving, 64 the loading-screen thread's copies.
-		detail.hitchMode = (ReserveOn() ? (4 | 8 | 16) : 0) | (LoadOn(settings.LoadPrepareArrival) ? 32 : 0) | (LoadOn(settings.LoadThreadCopies) ? 64 : 0);
+		detail.hitchMode = 4 | 8 | 16 | 32 | 64;
 		detail.buildsWaiting = static_cast<int>(backend.QueuedBuilds());
 		detail.fogSun = fs.fogTracedLastFrame && fs.fogSunLastFrame ? 1 : 0;
 		detail.fogLights = fs.fogTracedLastFrame && fs.fogLightsLastFrame ? 1 : 0;
@@ -5633,7 +5532,7 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 		c.bounds[0] = -1e9f;
 		c.bounds[1] = 1e9f;
 		c.bounds[2] = kBeamRayMargin;
-		if (settings.PointRRWhiteNoise && DenoiseRoute::PointWhiteNoise(EffectivePointDenoiser()))  // (S3.2 C2)
+		if (DenoiseRoute::PointWhiteNoise(EffectivePointDenoiser()))  // (S3.2 C2)
 			pointFlags = kPointFlagWhiteNoise;
 	}
 	std::uint32_t flags = (points ? RayTracingRT::kHairFlagPoints : 0u) | (sun ? RayTracingRT::kHairFlagSun : 0u);
@@ -6381,7 +6280,7 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 	// The trace reads it.
 	std::uint32_t flags;
 	std::memcpy(&flags, &aoInput.constants.params[1], sizeof(flags));
-	flags |= kAOTraceSmoothNormals | kAOTraceSmoothNormals2;  // (47n) v2 always
+	flags |= kAOTraceSmoothNormals;
 	std::memcpy(&aoInput.constants.params[1], &flags, sizeof(flags));
 	aoNormalsThisFrame = true;
 	return true;
@@ -6905,19 +6804,15 @@ void RayTracing::ReleasePointWide()
 	if (backend.IsReady() && backend.PointWideReady())
 		backend.ReleasePointWideTextures();
 	pointWideThisFrame = false;
-	pointWideTraced = false;
 	pointWideHistoryValid = false;
 	pointWideIdleFrames = 0;
 }
 
 bool RayTracing::EnsurePointWide(std::uint32_t a_width, std::uint32_t a_height)
 {
-	// (48a) Lights per pixel 5 - 6: created on first use; a fresh texture holds no last frame (no sticky / history from it).
-	const bool backendWasReady = backend.PointWideReady();
+	// (48a) Lights per pixel 5 - 6: created on first use; a fresh texture holds no last frame (no history from it).
 	if (!backend.EnsurePointWideTextures())
 		return false;
-	if (!backendWasReady)
-		pointWideTraced = false;
 	if (pointWide[0].texture && pointWide[1].texture) {
 		D3D11_TEXTURE2D_DESC d{};
 		pointWide[0].texture->GetDesc(&d);
@@ -6984,7 +6879,7 @@ void RayTracing::UpdateBeamOpenings(const float a_traceRect[4], double a_camX, d
 			beamOpenings.Clear();
 		return;
 	}
-	if (!settings.PointBeamOpening || !settings.PointLightsWindowBeams)
+	if (!settings.PointBeamOpening)
 		return;
 	double lo[3], hi[3];
 	if (!scene.HasCoverage() || !scene.GetInteriorBounds(lo, hi))
@@ -7125,7 +7020,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	config.clearance = settings.PointLightsClearance;
 	// (46c) Indoors: spot shadow lights, window beams, the lights whose shadow map was left out this frame.
 	config.interior = a_interior;
-	config.beams = settings.PointLightsWindowBeams;
+	config.beams = true;
 	// (46d) The player's lights (the player's own body: the carrier rule below) and ownerless spell / effect lights.
 	// (47q) Tier knobs: the player's lights from Medium up, spell / effect lights in High and Ultra (Custom: the two keys). NPC-carried
 	// lights are always traced.
@@ -7144,7 +7039,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// (46x) Direct fills' emitter. (47m) Native shadow lights, stable selection, steady flickering lights, merge hysteresis, direct
 	// fills, plugin-only fill fixtures, wider window beams, portals and room boxes are always on.
 	config.directEmitter = std::min(std::max(settings.PointLightsSize, 0.0f) * 4.0f, 64.0f);
-	config.steadySelection = settings.PointSteadySelection;  // (50n) Steady Light Selection (CPU)
+	config.steadySelection = true;  // (50n) Steady Light Selection (CPU)
 	// (50n) Remainder Ray: this frame's trace samples the remainder (both textures made on first use; failing that: off this frame). Decided here,
 	// before the selection: the admission band and the light tags (kTagRemainder, LLF reads them before the denoiser) follow it.
 	// (50r) The switch is fixed on (its "switched off: release the memory" branch is gone).
@@ -7333,13 +7228,11 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		pointWideIdleFrames = 0;
 	} else if (backend.PointWideReady() || pointWide[0].texture) {
 		// (49b) Hitch fix D: kept for the session once made (no free / re-create churn: +15.8 MB at most).
-		if ((!ReserveOn() || !PointWideMayBeUsed()) && ++pointWideIdleFrames >= kPointWideIdleFrames) {  // (53q) Extra off: not kept for it
+		if (!PointWideMayBeUsed() && ++pointWideIdleFrames >= kPointWideIdleFrames) {  // (53q) Extra off: not kept for it
 			logger::info("[RayTracing] Lights per pixel above 4: unused for {} frames, slot 4 - 5 textures freed", kPointWideIdleFrames);
 			ReleasePointWide();
 		}
 	}
-	const bool widePrev = wide && pointWideTraced;
-	pointNextWide = wide;  // (50f) pointWideTraced follows once this trace is submitted (CommitPointTraceState)
 	pointWideThisFrame = wide;
 	pointInput.wide = wide;
 	auto& c = pointInput.constants;
@@ -7352,7 +7245,6 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		if (auto* playerCamera = RE::PlayerCamera::GetSingleton(); playerCamera && playerCamera->IsInFirstPerson())
 			flags |= kPointFlagFirstPerson;
 	}
-	flags |= kPointFlagSticky;  // (46g) Stable Light Selection: fixed (47m)
 	// (46y) Screen-Space Shadows for Non-RT Casters: the trace marks the pixels whose surface is a traced caster (PLIdx.w bit 7).
 	if (globals::features::screenSpacePointLightShadows.loaded && globals::features::screenSpacePointLightShadows.settings.Enable)
 		flags |= kPointFlagRtSurface;
@@ -7388,99 +7280,30 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		backend.ReleasePointWaterTextures();
 		waterDistValid = false;
 	}
-	// (47w) Adaptive skip coverage counts: (48o) never (Skip the Game's Shadow Maps and Adaptive are fixed off).
-	pointInput.coverageCount = 0;
 	// (48o) Always on: (47x) Trace Lights on Curved Surfaces Reliably; (47z) Window Beams: Respect Their Range; (48a) Window Beams: Smooth
 	// Edges; (48k) Noise Fix: Decorrelated Sampling.
 	flags |= kPointFlagCurvedRanking | kPointFlagBeamRange | kPointFlagBeamSmooth | kPointFlagNoiseDecorrelate;
 	// (49m) Soft Hand-Off for Weak Lights. It switches the trace to the fractional encoding, which the denoiser of this frame must read too.
-	if constexpr (Settings::PointSoftCut)
-		flags |= kPointFlagSoftCut;
-	if constexpr (Settings::PointSoftCut && Settings::PointBeamNoSoftCut)  // (50k) (50p) fixed on
-		flags |= kPointFlagBeamNoSoftCut;
-	if constexpr (Settings::PointMemorylessChoice)  // (50n) Memoryless Per-Pixel Choice (GPU) (50p) fixed on
-		flags |= kPointFlagMemoryless;
+	flags |= kPointFlagSoftCut | kPointFlagBeamNoSoftCut;  // (50k) window beams keep their full shadow at their cut
 	pointInput.remainder = pointRemThisFrame;  // (50n) Remainder Ray (Ratio Estimator)
 	if (pointRemThisFrame)
 		flags |= kPointFlagRemainder;
-	pointFractionalThisFrame = settings.PointSoftCut;  // (50b) Smooth Shadow Edges (extra rays) deleted
+	pointFractionalThisFrame = true;
 	// (53r) Asks for the skin and actor marks (PrepareDepthMask, right after this), also on a frame without characters, and for the tight form from now on.
 	bodyMarkThisFrame = bodyMarkTight = true;
 	const std::uint32_t bodyRules = debugView == DebugView::PLCharNormal ? kPointBody2DebugNormal : 0u;  // (53v) the debug view
 	// (50b) Blue-Noise Sampling (loaded on first use; its copy goes out in this frame's point list before the trace).
-	if (settings.PointBlueNoise && backend.EnsurePointBlueNoise())
+	if (backend.EnsurePointBlueNoise())
 		flags |= kPointFlagBlueNoise;
 	// (50e) RR: White-Noise Sampling: on the DLSS RR route (the denoiser of this frame, decided as FinishPointLights will) the disc samples
 	// come from an independent hash per pixel, frame, slot and source (Ray Reconstruction wants uncorrelated per-pixel noise; the tiled
 	// blue noise is a screen-space pattern shared by the lights). Other denoisers: unchanged.
-	if (settings.PointRRWhiteNoise && DenoiseRoute::PointWhiteNoise(EffectivePointDenoiser()))  // (S3.2 C2)
+	if (DenoiseRoute::PointWhiteNoise(EffectivePointDenoiser()))  // (S3.2 C2)
 		flags |= kPointFlagWhiteNoise;
 	if (wide)  // (48a)
-		flags |= kPointFlagWide | (widePrev ? kPointFlagWidePrev : 0u);
+		flags |= kPointFlagWide;
 	if (extra)  // (48c)
 		flags |= kPointFlagExtra;
-	// (47z) Stable Light Choice When the Camera Moves: last trace's camera -> this frame's camera-relative positions to last trace's clip
-	// space, one matrix (last view-projection x the translation by the camera's move), appended to the sources (Backend). The trace
-	// reads its copy of last frame's PLIdx there. Without a last camera: 47y (the same pixel).
-	pointInput.reproject = false;
-	// (48c) This frame's jitter in NDC (x right, y up), the offset between the jittered and the unjittered view-projection of the same frame:
-	// jittered row r = unjittered row r + j_r x row 3 (r = 0, 1), so j_r = (difference . row 3) / |row 3|^2. Not finite or more than 4 px:
-	// none (a matrix that is not a jittered copy). Recorded every trace, so the first frame after the switch goes on has last frame's too.
-	float jitterNow[2] = { 0.0f, 0.0f };
-	{
-		const auto& unjittered = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraViewProjUnjittered(0);
-		float unjitteredF[16];
-		std::memcpy(unjitteredF, &unjittered, sizeof(unjitteredF));
-		double w2 = 0.0;
-		for (int c4 = 0; c4 < 4; ++c4)
-			w2 += static_cast<double>(viewProjF[12 + c4]) * viewProjF[12 + c4];
-		for (int r = 0; r < 2 && w2 > 1e-20; ++r) {
-			double dot = 0.0;
-			for (int c4 = 0; c4 < 4; ++c4)
-				dot += (static_cast<double>(viewProjF[r * 4 + c4]) - unjitteredF[r * 4 + c4]) * viewProjF[12 + c4];
-			const double j = dot / w2;
-			const double limit = 8.0 / static_cast<double>(r == 0 ? width : height);  // 4 px in NDC (2 / size per px)
-			jitterNow[r] = std::isfinite(j) && std::abs(j) <= limit ? static_cast<float>(j) : 0.0f;
-		}
-	}
-	if (pointPrevValid) {  // (48o) Stable Light Choice When the Camera Moves always on
-		const double delta[3] = { a_camX - pointPrevCamera[0], a_camY - pointPrevCamera[1], a_camZ - pointPrevCamera[2] };
-		for (int r = 0; r < 4; ++r) {
-			const float* row = pointPrevViewProj + r * 4;
-			pointInput.reprojectMatrix[r * 4 + 0] = row[0];
-			pointInput.reprojectMatrix[r * 4 + 1] = row[1];
-			pointInput.reprojectMatrix[r * 4 + 2] = row[2];
-			pointInput.reprojectMatrix[r * 4 + 3] = static_cast<float>(static_cast<double>(row[3]) + row[0] * delta[0] + row[1] * delta[1] + row[2] * delta[2]);
-		}
-		// (48c) Stable Light Choice: Jitter Fix. Last trace's matrix is jittered by its jitter, this frame's positions come from pixel centres
-		// under this frame's jitter: a still camera landed (this jitter - last jitter) off the pixel centre, often in the neighbour (48b).
-		// Shift the result by this frame's jitter minus last frame's (clip.xy += delta x clip.w: rows 0 / 1 += delta x row 3), so a still
-		// camera maps every pixel centre onto itself; a moving camera keeps the true motion. (48o) Always on.
-		{
-			const float jx = jitterNow[0] - pointPrevJitter[0], jy = jitterNow[1] - pointPrevJitter[1];
-			for (int c4 = 0; c4 < 4; ++c4) {
-				const float w = pointInput.reprojectMatrix[12 + c4];
-				pointInput.reprojectMatrix[0 + c4] += jx * w;
-				pointInput.reprojectMatrix[4 + c4] += jy * w;
-			}
-		}
-		pointInput.reproject = true;
-		flags |= kPointFlagStickyReproject;
-	}
-	// (50p) (50l) Stable Light Choice: Same Surface Only removed (no sticky choice with Memoryless Per-Pixel Choice, fixed on): no depth copy,
-	// no check; a copy left from an earlier session state goes.
-	pointInput.depthPrevCopy = false;
-	pointInput.depthPrevRead = false;
-	if (backend.PointDepthPrevBytes() != 0)
-		backend.ReleasePointDepthPrev();
-	// (50f) This trace's camera becomes the next one's "last trace" only once it is submitted (CommitPointTraceState): 47z kept it here, so
-	// after a trace that did not go out the next one reprojected the older trace's PLIdx with the skipped frame's camera.
-	std::copy_n(viewProjF, 16, pointNextViewProj);
-	pointNextJitter[0] = jitterNow[0];  // (48c)
-	pointNextJitter[1] = jitterNow[1];
-	pointNextCamera[0] = a_camX;
-	pointNextCamera[1] = a_camY;
-	pointNextCamera[2] = a_camZ;
 	c.params[0] = static_cast<float>(scan + 256u * bodyRules);  // (53t) scan <= 64; the shader takes the low 8 bits
 	c.params[1] = static_cast<float>(frameIndex % 1024);
 	std::memcpy(&c.params[2], &flags, sizeof(float));
@@ -7502,7 +7325,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	c.bounds[1] = 1e9f;
 	c.bounds[2] = kBeamRayMargin;
 	// (46o) Window beams' angular size: their rays are jittered inside this cone (tan of the half angle; 0 = 46n).
-	pointBeamTan = settings.PointLightsWindowBeams && settings.PointLightsBeamSoftness > 0.0f ?
+	pointBeamTan = settings.PointLightsBeamSoftness > 0.0f ?
 	                   std::tan(std::clamp(settings.PointLightsBeamSoftness, 0.0f, 3.0f) * 0.017453293f) :
 	                   0.0f;
 	c.bounds[3] = pointBeamTan;
@@ -8037,10 +7860,9 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, const std::str
 	m["interior"] = pending.interior;
 	m["debug_view"] = static_cast<int>(debugView);
 	m["settings"] = { { "PointV2CleanHistory", settings.PointV2CleanHistory }, { "PointV2PreciseMatch", settings.PointV2PreciseMatch },
-		{ "PointV2FilteredClamp", settings.PointV2FilteredClamp }, { "PointV2ShortHistoryFill", settings.PointV2ShortHistoryFill }, { "PointBeamNoSoftCut", settings.PointBeamNoSoftCut },
-		{ "PointBlueNoise", settings.PointBlueNoise }, { "PointRRWhiteNoise", settings.PointRRWhiteNoise }, { "PointLightsSize", settings.PointLightsSize },
+		{ "PointV2FilteredClamp", settings.PointV2FilteredClamp }, { "PointV2ShortHistoryFill", settings.PointV2ShortHistoryFill },
+		{ "PointLightsSize", settings.PointLightsSize },
 		{ "PointDenoiser", settings.PointDenoiser },  // (50p) the 50l switches removed
-		{ "PointSteadySelection", settings.PointSteadySelection }, { "PointMemorylessChoice", settings.PointMemorylessChoice },
 		{ "PointRemainderRay", "(50r) fixed" }, { "point_rem_this_frame", pointRemThisFrame },  // (50n)
 		{ "PointRemainderMergeDistance", settings.PointRemainderMergeDistance } };  // (50o)
 	// (S3.2 C9) The Penumbra v2 chain that produced the recorded outputs (a capture no longer forces the 53w chain): its passes (file +
@@ -8676,14 +8498,12 @@ void RayTracing::NotePointTrace(const RayTracingRT::FrameInput& a_input, bool a_
 	}
 	if (st.pointTracedLastFrame) {
 		if (pointCapture.InSession()) [[unlikely]] {
-			// (50h) Capture: this trace's constants and its source buffer exactly as Backend uploads it (the sources, then the Stable Light
-			// Choice reprojection matrix at record kPointReprojectRecord when reproject is set).
+			// (50h) Capture: this trace's constants and its source buffer exactly as Backend uploads it (the
+			// sources, then the wall-test and opening records).
 			const auto& pl = *a_input.pointLights;
 			std::vector<std::uint8_t> upload(std::max<std::size_t>(pl.sourceBytes, RayTracingRT::kPointSourceBufferBytes), 0);
 			if (pl.sources)
 				std::memcpy(upload.data(), pl.sources, pl.sourceBytes);
-			if (pl.reproject && pl.sourceBytes <= RayTracingRT::kPointReprojectRecord * 64)
-				std::memcpy(upload.data() + RayTracingRT::kPointReprojectRecord * 64, pl.reprojectMatrix, 64);
 			if (pl.pairs && pl.sourceBytes <= RayTracingRT::kPointPairRecord * 64)  // (53s) the wall-test records
 				std::memcpy(upload.data() + RayTracingRT::kPointPairRecord * 64, pl.pairs, RayTracingRT::kPointPairs * 64);
 			if (pl.openings && pl.sourceBytes <= RayTracingRT::kPointOpeningProbeRecord * 64)  // (53am) the opening probes / records
@@ -8696,21 +8516,16 @@ void RayTracing::NotePointTrace(const RayTracingRT::FrameInput& a_input, bool a_
 			info["param_word"] = static_cast<std::uint32_t>(pl.constants.params[3]);
 			info["trace_flags"] = traceFlags;
 			info["trace_flags_hex"] = std::format("0x{:08X}", traceFlags);
-			info["sticky"] = (traceFlags & kPointFlagSticky) != 0u;
-			info["sticky_reproject"] = (traceFlags & kPointFlagStickyReproject) != 0u;
 			info["wide"] = pl.wide;
 			info["extra_ranks"] = (traceFlags & kPointFlagExtra) != 0u;
 			info["blue_noise"] = (traceFlags & kPointFlagBlueNoise) != 0u;
 			info["white_noise"] = (traceFlags & kPointFlagWhiteNoise) != 0u;
 			info["soft_cut_fractional"] = (traceFlags & kPointFlagSoftCut) != 0u;
 			info["alpha"] = pl.alpha;
-			info["reproject"] = pl.reproject;
-			info["reproject_matrix"] = Matrix16(pl.reprojectMatrix);
 			info["source_bytes"] = pl.sourceBytes;
 			info["traces_submitted"] = st.pointTracesSubmitted;
 			pointCapture.NoteTrace(globals::state->frameCount, &pl.constants, sizeof(pl.constants), upload.data(), static_cast<std::uint32_t>(upload.size()), std::move(info));
 		}
-		CommitPointTraceState();
 		pointTraceFrames[st.pointTracesSubmitted % pointTraceFrames.size()] = { st.pointTracesSubmitted, globals::state->frameCount };
 	}
 }
@@ -8721,16 +8536,6 @@ void RayTracing::CarrySkippedMotion()
 	for (std::size_t s = 0; s < motion.size(); ++s)
 		pointMotionCarry[s] = pointMotionCarryOn ? static_cast<std::uint8_t>(std::min(255u, static_cast<std::uint32_t>(pointMotionCarry[s]) + motion[s])) : motion[s];
 	pointMotionCarryOn = true;
-}
-
-void RayTracing::CommitPointTraceState()
-{
-	std::copy_n(pointNextViewProj, 16, pointPrevViewProj);
-	pointPrevJitter[0] = pointNextJitter[0];
-	pointPrevJitter[1] = pointNextJitter[1];
-	std::copy_n(pointNextCamera, 3, pointPrevCamera);
-	pointPrevValid = true;
-	pointWideTraced = pointNextWide;
 }
 
 void RayTracing::NotePointOutcome()
@@ -9325,7 +9130,7 @@ bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_trac
 	shape.detailLength = std::min(std::clamp(settings.AODetailLength, kAODetailLengthMin, kAODetailLengthMax), rayLength * 0.5f);
 	// (46y) Single Long Ray (always, 47n) / Half-Resolution Broad Term (a tier knob: the far part on a checkerboard; the filter's far
 	// weight .b = 0 elsewhere).
-	flags |= kAOTraceDetail | kAOTraceSingleRay;
+	flags |= kAOTraceDetail;
 	if (tier.broadRate == 1)
 		flags |= kAOTraceHalfFar;
 	else if (tier.broadRate == 2)
@@ -11166,7 +10971,7 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	// history). A change of the switch, a camera cut (moved more than kAOCutDistance or turned more than 60 degrees since the last
 	// frame) or a gap of a frame resets every history; this frame's camera is kept for the next one.
 	const std::uint32_t frameNow = globals::state->frameCount;
-	const bool wantV2 = settings.AOTemporal && aoTier.temporalV2 && aoV2Fault.empty();
+	const bool wantV2 = aoTier.temporalV2 && aoV2Fault.empty();
 	ID3D11ComputeShader* temporalV2 = nullptr;
 	if (wantV2) {
 		temporalV2 = GetShaderDefined(aoTemporalV2CS, L"Data\\Shaders\\RayTracing\\RTAOTemporalCS.hlsl", "RTAOTemporalCS (v2)", "RTAO_TEMPORAL_V2");
@@ -11218,12 +11023,11 @@ void RayTracing::DrawAmbientOcclusionImpl()
 		}
 	}
 	const bool geometryValid = v2 && prevCameraUsable && aoV2Valid && aoV2Frame + 1 == frameNow && aoV2Width == width && aoV2Height == height;
-	const bool historyValid = settings.AOTemporal && aoHistoryValid && aoHistoryFrame + 1 == globals::state->frameCount;
-	const bool detailHistoryValid = detail && settings.AOTemporal && aoDetailHistoryValid && aoDetailHistoryFrame + 1 == globals::state->frameCount;
+	const bool historyValid = aoHistoryValid && aoHistoryFrame + 1 == globals::state->frameCount;
+	const bool detailHistoryValid = detail && aoDetailHistoryValid && aoDetailHistoryFrame + 1 == globals::state->frameCount;
 	// (stage C, C4) History registry: RTAO large-scale, detail, Temporal v2 (the checkerboard below).
-	if (settings.AOTemporal)
-		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtao, !historyValid);
-	if (detail && settings.AOTemporal)
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtao, !historyValid);
+	if (detail)
 		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtaoDetail, !detailHistoryValid);
 	if (v2)
 		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtaoV2, !geometryValid);
@@ -11239,7 +11043,7 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	cb.Size[2] = (contact ? kAOFlagContact : 0u) | (aoModeThisFrame == static_cast<int>(AOModeKind::Darker) ? kAOFlagDarker : 0u) |
 	             (historyValid ? kAOFlagHistory : 0u) | (aoDebugView == AODebugView::Split ? kAOFlagSplit : 0u) |
 	             (detail ? (kAOFlagDetail | kAOFlagValidity) : 0u) | (detailHistoryValid ? kAOFlagDetailHistory : 0u);
-	if (contact && settings.AOContactOnce)
+	if (contact)
 		cb.Size[2] |= kAOFlagContactOnce;  // (49h)
 	// (47k) The Smooth Normals debug view of this frame (AONormalPrepCS), when it was written at this size.
 	const bool normalDebug = debugOverlay && aoNormalDebug.srv && aoNormalDebugFrame == globals::state->frameCount && aoNormalDebugWidth == width &&
@@ -11589,32 +11393,25 @@ void RayTracing::DrawAmbientOcclusionImpl()
 		aoV2Index = v2Write;
 		aoV2Valid = true;
 		aoV2Frame = frameNow;
-	} else if constexpr (Settings::AOTemporal) {
+	} else {
 		aoV2Valid = false;  // (47l)
 		dispatch(temporal, { aoFiltered.srv.get(), aoHistory[read].srv.get(), motion.SRV, backend.AORawSRV() }, { aoHistory[write].uav.get() }, groupsX, groupsY);
 		blended = &aoHistory[write];
 		aoHistoryIndex = write;
 		aoHistoryValid = true;
 		aoHistoryFrame = globals::state->frameCount;
-	} else {
-		aoHistoryValid = false;
-		aoV2Valid = false;  // (47l)
 	}
 	if (v2) {
 		// (47l) The detail term was done above.
 	} else if (detail) {
 		// (46t) The detail term: this frame's near rays, 5x5 edge-aware at full resolution, then its own clamped history.
 		dispatch(detailCS, { backend.AORawSRV(), depth.depthSRV, normal.SRV }, { aoDetailFiltered.uav.get() }, groupsX, groupsY);
-		if constexpr (Settings::AOTemporal) {
-			dispatch(detailTemporal, { aoDetailFiltered.srv.get(), aoDetailHistory[detailRead].srv.get(), motion.SRV, backend.AORawSRV() },
-				{ aoDetailHistory[detailWrite].uav.get() }, groupsX, groupsY);
-			detailBlended = &aoDetailHistory[detailWrite];
-			aoDetailHistoryIndex = detailWrite;
-			aoDetailHistoryValid = true;
-			aoDetailHistoryFrame = globals::state->frameCount;
-		} else {
-			aoDetailHistoryValid = false;
-		}
+		dispatch(detailTemporal, { aoDetailFiltered.srv.get(), aoDetailHistory[detailRead].srv.get(), motion.SRV, backend.AORawSRV() },
+			{ aoDetailHistory[detailWrite].uav.get() }, groupsX, groupsY);
+		detailBlended = &aoDetailHistory[detailWrite];
+		aoDetailHistoryIndex = detailWrite;
+		aoDetailHistoryValid = true;
+		aoDetailHistoryFrame = globals::state->frameCount;
 	} else {
 		aoDetailHistoryValid = false;
 	}
@@ -12046,7 +11843,6 @@ void RayTracing::SwitchOffInteriors(std::string a_reason)
 	pointHistoryValid = false;
 	interiorTracedLastFrame = false;
 	skipCandidates.clear(); skipEntries.clear();
-	ClearCoverage();  // (47w)
 	UnbindPointLights();
 	if (status == Status::Active && Util::IsInterior()) {
 		status = Status::Inactive;

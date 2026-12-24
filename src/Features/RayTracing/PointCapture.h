@@ -24,7 +24,7 @@
  *     and at u0 - u7 after it (except u3 DebugColor), copied GPU -> staging with the D3D11 context, cropped to the render size (Size.xy);
  *   - both constant buffers as the shader saw them (b0 RayTracingCB, b1 PointDenoiseCB, raw bytes);
  *   - the point-light trace that produced this frame's PLVis / PLIdx: its constants and the source table exactly as uploaded (the 64
- *     sources plus the Stable Light Choice reprojection record);
+ *     sources plus the wall-test and opening records);
  *   - the light tags handed to Lighting this frame (LightLimitFix -> RayTracing::PointLightTag), what was bound at t40 / t41 / t46;
  *   - the presented frame (full resolution PNG, HDR10 tone-mapped as the screenshot does).
  * A frame without the denoiser is recorded too (frame.json only, with the reason) and the capture goes on.

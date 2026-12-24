@@ -17,6 +17,9 @@ namespace RayTracingRT
 	{
 		thread_local int t_recDepth = 0;
 
+		/// Bytes of a recorded point-light input between its alpha byte and its wide byte: unused, always 0; older recordings carry values.
+		using PointUnused = std::array<std::uint8_t, 8 * (sizeof(std::uint64_t) + sizeof(std::uint32_t)) + sizeof(std::uint32_t) + 1 + 16 * sizeof(float)>;
+
 		/// (R8) FogInput as recorded before R8 (and still in the old arm): the stream keeps this layout; R8's fields follow it only when used.
 		struct FogInputV1
 		{
@@ -597,17 +600,9 @@ namespace RayTracingRT
 				a_w.Raw(pl->sources, pl->sourceBytes);
 			a_w.Pod(pl->scan);
 			a_w.Pod<std::uint8_t>(pl->alpha ? 1 : 0);
-			for (const auto& c : pl->coverage) {
-				a_w.Pod(Identity(c.light));
-				a_w.Pod(c.slot);
-			}
-			a_w.Pod(pl->coverageCount);
-			a_w.Pod<std::uint8_t>(pl->reproject ? 1 : 0);
-			a_w.Raw(pl->reprojectMatrix, sizeof(pl->reprojectMatrix));
+			a_w.Pod(PointUnused{});
 			a_w.Pod<std::uint8_t>(pl->wide ? 1 : 0);
-			a_w.Pod<std::uint8_t>(0);  // an unused byte of the format: always 0
-			a_w.Pod<std::uint8_t>(pl->depthPrevCopy ? 1 : 0);
-			a_w.Pod<std::uint8_t>(pl->depthPrevRead ? 1 : 0);
+			a_w.Pod(std::array<std::uint8_t, 3>{});  // unused bytes of the format: always 0
 			a_w.Pod<std::uint8_t>(pl->remainder ? 1 : 0);
 			a_w.Pod<std::uint8_t>(pl->pairs ? 1 : 0);
 			if (pl->pairs)
@@ -1081,17 +1076,9 @@ namespace RayTracingRT
 			pl.sources = io_s.sources.data();
 			pl.scan = a_r.Pod<std::uint32_t>();
 			pl.alpha = a_r.Pod<std::uint8_t>() != 0;
-			for (auto& c : pl.coverage) {
-				c.light = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(a_r.Pod<std::uint64_t>()));  // an opaque key (never dereferenced)
-				c.slot = a_r.Pod<std::uint32_t>();
-			}
-			pl.coverageCount = a_r.Pod<std::uint32_t>();
-			pl.reproject = a_r.Pod<std::uint8_t>() != 0;
-			a_r.Raw(pl.reprojectMatrix, sizeof(pl.reprojectMatrix));
+			(void)a_r.Pod<PointUnused>();
 			pl.wide = a_r.Pod<std::uint8_t>() != 0;
-			(void)a_r.Pod<std::uint8_t>();  // the unused byte (older recordings of a capture hold 1)
-			pl.depthPrevCopy = a_r.Pod<std::uint8_t>() != 0;
-			pl.depthPrevRead = a_r.Pod<std::uint8_t>() != 0;
+			(void)a_r.Pod<std::array<std::uint8_t, 3>>();  // the unused bytes (older recordings carry values)
 			pl.remainder = a_r.Pod<std::uint8_t>() != 0;
 			if (a_r.Pod<std::uint8_t>()) {
 				io_s.pairs.resize(kPointPairs * 64);

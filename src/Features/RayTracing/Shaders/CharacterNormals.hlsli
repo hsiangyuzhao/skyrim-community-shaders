@@ -1,6 +1,6 @@
 // (53v; S1.2, spec-rt-refactor-2026-12.md section 1.3 / section 3.2) Reading the published skinned-normals buffer ("character normals"):
 // the one access include for every reader. Layout: Features/RayTracing/CharacterNormalsLayout.h (records kRecordBytes = 32 per triangle;
-// table uint2 entries; kNoEntry = 0xFFFFFFFF); specs\spec-batch53v.md "Scene: skinned normals buffer".
+// table uint2 entries; 0xFFFFFFFF = no entry); specs\spec-batch53v.md "Scene: skinned normals buffer".
 //
 // The includer declares before including: ByteAddressBuffer CharSurface (the records) and CharSurfaceTable (the table), bound at the
 // Backend's staged slots kDynPointCharSurf / kDynPointCharTable in its own descriptor table (null views when the frame did not make them:

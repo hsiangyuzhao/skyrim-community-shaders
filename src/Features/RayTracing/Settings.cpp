@@ -394,10 +394,10 @@ void RayTracing::LoadSettings(json& o_json)
 		// Medium 0.27, Custom its CustomSunCone -- so the picture stays as it was.
 		settings.CustomNpcFullDistance = read("CustomNpcFullDistance", defaults.CustomNpcFullDistance);
 		// (48o) The confirmed fixes and speed-ups of 47n-48m (point-light noise fix and its parts, clean / kept shadow history,
-		// smoother edges, curved ranking, close contact, beam range / smooth edges, stable light choice and its jitter fix, extra
+		// smoother edges, curved ranking, close contact, beam range / smooth edges, extra
 		// slots, probe sharing, keep leaves moving and learn on any frame, start sun trace earlier, skip irrelevant updates, the
 		// sun's uniform-tile fast path, the SSS tile mask, smooth blur width, keep buildings in the sun map, RTAO tight history and
-		// filter only where traced) are fixed on; Spatial Static Chunks and Skip the Game's Shadow Maps (with Adaptive) fixed off.
+		// filter only where traced) are fixed on; Skip the Game's Shadow Maps fixed off.
 		// Their keys (and 48l's PointNoiseFastHistory) are ignored and dropped on the next save.
 		// (53f) RT reflections revived. 48k-53e forced the mode to 0 (Off) and wrote the loaded value back, so a saved 0 without
 		// "ReflectionsModeChosen" was never the user's choice: it becomes Gap Fill (2) once; from then on the saved mode is the user's own.

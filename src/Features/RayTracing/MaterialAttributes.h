@@ -1,7 +1,7 @@
 #pragma once
 
 // (48f) RT reflections, material data: the per-triangle attribute words the scene capture writes (ChunkGeometry::attributes) and
-// TraceReflectCS (RT_MATERIAL) reads, and the 47u staged-chunk packing they must follow. Pure functions without engine types, so the
+// TraceReflectCS (RT_MATERIAL) reads. Pure functions without engine types, so the
 // offline sanity check (tools\sanity48f) compiles this very header.
 //
 // One triangle = 4 uints (16 bytes):
@@ -137,39 +137,6 @@ namespace RayTracingRT
 			return true;
 		}
 
-		/// (47u) The staged shapes' order: by side, then by the shape's Morton key (ties: staging order). a_keys[i] = (side << 63) | (morton
-		/// >> 1), as Scene::FlushStaged builds them.
-		inline std::vector<std::uint32_t> StagedOrder(const std::vector<std::uint64_t>& a_keys)
-		{
-			std::vector<std::pair<std::uint64_t, std::uint32_t>> order;
-			order.reserve(a_keys.size());
-			for (std::uint32_t i = 0; i < a_keys.size(); ++i)
-				order.emplace_back(a_keys[i], i);
-			std::sort(order.begin(), order.end());
-			std::vector<std::uint32_t> result;
-			result.reserve(order.size());
-			for (const auto& entry : order)
-				result.push_back(entry.second);
-			return result;
-		}
-
-		/// (48f) One staged shape appended to a chunk: its positions, its indices (rebased onto the chunk's vertices) and, when the cell
-		/// staged attributes, exactly its triangles' attributes in the same order (triangle t of the shape -> its t-th attribute block).
-		/// a_firstTriangle: the shape's first triangle in a_stageAttributes (UINT32_MAX: none staged).
-		inline void AppendStagedShape(const float* a_stagePositions, std::uint32_t a_firstVertex, std::uint32_t a_vertices, const std::uint32_t* a_stageIndices,
-			std::uint32_t a_firstIndex, std::uint32_t a_indices, const std::uint32_t* a_stageAttributes, std::uint32_t a_firstTriangle, std::vector<float>& o_positions,
-			std::vector<std::uint32_t>& o_indices, std::vector<std::uint32_t>* o_attributes)
-		{
-			const auto base = static_cast<std::uint32_t>(o_positions.size() / 3);
-			const float* positions = a_stagePositions + static_cast<std::size_t>(a_firstVertex) * 3;
-			o_positions.insert(o_positions.end(), positions, positions + static_cast<std::size_t>(a_vertices) * 3);
-			for (std::uint32_t k = 0; k < a_indices; ++k)
-				o_indices.push_back(base + a_stageIndices[a_firstIndex + k]);
-			if (o_attributes && a_stageAttributes && a_firstTriangle != UINT32_MAX) {
-				const std::uint32_t* attributes = a_stageAttributes + static_cast<std::size_t>(a_firstTriangle) * kAttributeWords;
-				o_attributes->insert(o_attributes->end(), attributes, attributes + static_cast<std::size_t>(a_indices / 3) * kAttributeWords);
-			}
-		}
 	}
 	/// (48g) The attribute buffer's ranges (in uint4 elements): best fit over a coalescing free list, growable at the end. Pure (the offline
 	/// sanity check runs synthetic churn through it). 48f used first fit, which at 80-90 % occupancy leaves the large holes cut up by small

@@ -89,7 +89,7 @@ namespace DenoiseRegistry
 	};
 
 	// Route index helpers for the chain table.
-	inline constexpr std::size_t kNoneIdx = static_cast<std::size_t>(Route::kNone), kOwnIdx = static_cast<std::size_t>(Route::kOwn),
+	inline constexpr std::size_t kOwnIdx = static_cast<std::size_t>(Route::kOwn),
 								 kNRDIdx = static_cast<std::size_t>(Route::kNRD), kRRIdx = static_cast<std::size_t>(Route::kRR);
 
 	inline constexpr std::array<Entry, kSignalCount> kEntries = { {

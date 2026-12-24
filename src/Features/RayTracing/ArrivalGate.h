@@ -62,7 +62,6 @@ namespace RayTracingArrival
 	{
 		bool loadSucceeded = true;   ///< SKSE's result (save loads)
 		bool loadingOpen = false;    ///< the loading screen is up
-		bool switchedOn = false;     ///< Prepare When Arriving
 		bool worldThread = false;    ///< this is the thread that renders the world
 		bool wanted = false;         ///< Ray Tracing has work to do with the current settings
 		bool running = false;        ///< not off / unavailable / failed (the top-up starts it on a first load)
@@ -77,7 +76,6 @@ namespace RayTracingArrival
 		kRun,
 		kNoLoadingScreen,  ///< nothing to hide the work behind
 		kLoadFailed,
-		kSwitchedOff,
 		kOtherThread,
 		kNotWanted,
 		kNotRunning,
@@ -93,8 +91,6 @@ namespace RayTracingArrival
 			return Verdict::kNoLoadingScreen;
 		if (!a_in.loadSucceeded)
 			return Verdict::kLoadFailed;
-		if (!a_in.switchedOn)
-			return Verdict::kSwitchedOff;
 		if (!a_in.worldThread)
 			return Verdict::kOtherThread;
 		if (!a_in.wanted)
@@ -121,8 +117,6 @@ namespace RayTracingArrival
 			return "no loading screen up";
 		case Verdict::kLoadFailed:
 			return "the game reports that the load failed";
-		case Verdict::kSwitchedOff:
-			return "switched off";
 		case Verdict::kOtherThread:
 			return "not on the thread the world is rendered on";
 		case Verdict::kNotWanted:

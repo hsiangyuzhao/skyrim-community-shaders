@@ -523,21 +523,6 @@ namespace RayTracingRT
 		std::uint32_t lampWordCount = 0;
 	};
 
-	/// (47w) Adaptive skip: an engine shadow-map light and its source slot this frame (PointLightInput::coverage).
-	inline constexpr std::uint32_t kPointCoverageLights = 8;
-	struct PointCoverageKey
-	{
-		const void* light = nullptr;
-		std::uint32_t slot = 0;
-	};
-	/// (47w) Its counts as read back (per frame): pixels it lit, of which not in the pixel's top K (no traced shadow there).
-	struct PointCoverage
-	{
-		const void* light = nullptr;
-		std::uint32_t lit = 0;
-		std::uint32_t uncovered = 0;
-	};
-
 	/// (46b) This frame's point-light trace (FrameInput::pointLights; null = none, the 45 frame exactly).
 	struct PointLightInput
 	{
@@ -546,22 +531,9 @@ namespace RayTracingRT
 		std::uint32_t sourceBytes = 0;  // of the whole array
 		std::uint32_t scan = 0;         // slots to scan (> 0)
 		bool alpha = false;             // (46c) alpha-tested instances (window masks) are tested against their cut-out (interiors)
-		// (47w) Adaptive skip: the engine shadow-map lights whose coverage the trace counts this frame (the caller sets the shader's
-		// coverage flag); read back with the timestamps (Stats::coverage). coverageCount = 0: nothing counted.
-		std::array<PointCoverageKey, kPointCoverageLights> coverage{};
-		std::uint32_t coverageCount = 0;
-		// (47z) Stable Light Choice When the Camera Moves (the caller sets the shader's flag): last frame's PLIdx is copied before the
-		// trace (t8) and this matrix (row-major: this frame's camera-relative position -> last trace's clip space) is appended to the
-		// sources at record kPointReprojectRecord.
-		bool reproject = false;
-		float reprojectMatrix[16]{};
-		// (48a) Lights per pixel 5 - 6 (the caller sets the shader's wide flags): slots 4 - 5 are written to the wide texture (u4; with
-		// reproject, last frame's is copied to t9 first). Only when PointWideReady().
+		// (48a) Lights per pixel 5 - 6 (the caller sets the shader's wide flag): slots 4 - 5 are written to the wide texture (u4). Only when
+		// PointWideReady().
 		bool wide = false;
-		// (50l) Stable Light Choice: Same Surface Only: this trace's DepthMask is copied (render area) into the previous-depth texture after
-		// the trace (the next trace reads it at t11 when the caller sets the shader's flag). Only when EnsurePointDepthPrev() succeeded.
-		bool depthPrevCopy = false;
-		bool depthPrevRead = false;  // (50l) the shader reads the previous depth this trace (its flag set; only when PointDepthPrevValid())
 		// (50n) Remainder Ray (Ratio Estimator): the trace writes the remainder sample (u5) into the remainder texture. Only when
 		// PointRemainderReady() (the caller sets the shader's flag).
 		bool remainder = false;
@@ -594,8 +566,7 @@ namespace RayTracingRT
 	// (53al2) Hair Shadow Density: the density x 255 in bits 8 - 15 of the same word (Params.x is a bit pattern).
 	inline constexpr std::uint32_t kHairDensityShift = 8u;
 	inline constexpr std::uint32_t kHairSkinReliefShift = 19u;    // (contract T) TraceHairCS bits 19 - 26: SkinReliefCode, thousandths of a unit
-	inline constexpr std::uint32_t kPointReprojectRecord = 64;  // (47z) TracePointLightsCS kReprojectRecord (after the 64 sources)
-	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the reprojection record)
+	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the 64 sources and the unused record 64)
 	inline constexpr std::uint32_t kPointPairs = 64;            // (53s) TracePointLightsCS kPairRecords (= RayTracingPointLights::kPairRays)
 	// (R6, spec-r6-r8 2.3 "lights past the table also read R") Under the header's kFamLightSelection the wall-test area (deleted from the new
 	// arm) holds the GROUP-ONLY sources: the valid lights past the table, strongest first, full GpuSource records (keep byte = presence, strength
@@ -967,9 +938,6 @@ namespace RayTracingRT
 		std::int64_t pointRaysPerFrame = -1;
 		std::int64_t pointWaterRaysPerFrame = -1;  // (47j) of those, traced from the water surface
 		bool pointTracedLastFrame = false;
-		// (46g) Point lights: pixels whose top-K source set changed per frame (-1 = not known); window beams per slot: sampled cone
-		// pixels traced / blocked per frame (1 of 16 pixels), beamSamples counts the read-backs.
-		std::int64_t pointChurnPerFrame = -1;
 		// (48c) Extra Lights Where Crowded (counted only on frames that ran it; -1 = not known): pixels with a traced
 		// light, of which with an extra rank traced, and pixels where an extra rank 4 - 5 passed its cut (needs the slot 4 - 5 textures).
 		std::int64_t pointTracedPixelsPerFrame = -1, pointExtraPixelsPerFrame = -1, pointExtraWideWantPerFrame = -1;
@@ -1002,12 +970,9 @@ namespace RayTracingRT
 		std::uint32_t pointCounterReadTraces = 0;
 		std::uint64_t pointTracesSubmitted = 0;
 		std::uint64_t pointExtraWideWantTrace = 0;
+		// (46g) Window beams per slot: sampled cone pixels traced / blocked per frame (1 of 16 pixels); beamSamples counts the read-backs.
 		std::array<std::uint32_t, 64> beamTraced{}, beamBlocked{};
 		std::uint64_t beamSamples = 0;
-		// (47w) Adaptive skip: the last read-back's counts per engine shadow-map light (per frame), coverageSamples counts the read-backs.
-		std::array<PointCoverage, kPointCoverageLights> coverage{};
-		std::uint32_t coverageCount = 0;
-		std::uint64_t coverageSamples = 0;
 		// (53s) Not Through Walls: the last read-back's wall-test words (token << 2 | 1 open / 2 blocked), pairSamples counts the read-backs.
 		std::array<std::uint32_t, RayCounterWords::kPairWordBaseCount> pairWords{};
 		std::uint64_t pairSamples = 0;
@@ -1133,19 +1098,10 @@ namespace RayTracingRT
 		Fog,        // the fog tables
 		Count
 	};
-	struct QueueAssignment
-	{
-		D3D12_COMMAND_LIST_TYPE type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-		D3D12_COMMAND_QUEUE_PRIORITY priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
-	};
-
 	class Backend
 	{
 	public:
 		~Backend();
-		/// (S1.4a C2) Sets a step's queue; false (logged once per step) when the assignment does not exist (only DIRECT / NORMAL does).
-		bool SetQueueAssignment(QueueStep a_step, QueueAssignment a_assignment);
-		[[nodiscard]] QueueAssignment GetQueueAssignment(QueueStep a_step) const { return queueAssignment_[static_cast<std::size_t>(a_step)]; }
 
 
 		/// Creates the device, queue, fence, pipeline. On failure fills o_reason and returns false.
@@ -1334,8 +1290,6 @@ namespace RayTracingRT
 		void OnSwitchedOff();
 		/// (46i) The pools for the log: per pool reserved / used MB, blocks, a waiting allocation, a request in flight.
 		[[nodiscard]] std::string PoolSummary() const;
-		/// (46i) Ms the oldest waiting pool allocation has waited for a block (0 = none waits).
-		[[nodiscard]] double PoolWaitMs() const;
 		/// (46g) Start of a frame: the per-frame pool counters start from zero.
 		void BeginFrame()
 		{
@@ -1721,8 +1675,8 @@ namespace RayTracingRT
 		[[nodiscard]] ID3D11ShaderResourceView* PointWaterDistSRV() const { return pointWaterDist_.srv11.Get(); }
 		[[nodiscard]] ID3D11ShaderResourceView* PointWaterVisSRV() const { return pointWaterVis_.srv11.Get(); }
 		[[nodiscard]] std::uint64_t PointWaterBytes() const { return pointWaterBytes_; }
-		/// (48a) Lights per pixel 5 - 6: the shared RGBA8 texture of slots 4 - 5 (xy source + 1, zw PLVis values) and its D3D12 copy of
-		/// last frame (sticky selection). Created on first use (K > 4), sized like the point textures; released by the caller when K
+		/// (48a) Lights per pixel 5 - 6: the shared RGBA8 texture of slots 4 - 5 (xy source + 1, zw PLVis values).
+		/// Created on first use (K > 4), sized like the point textures; released by the caller when K
 		/// stays <= 4 for a while (and with the point textures). False = not available (the caller then traces 4 slots).
 		bool EnsurePointWideTextures();
 		void ReleasePointWideTextures();
@@ -1791,13 +1745,6 @@ namespace RayTracingRT
 		void ReleaseDebugTools();
 		[[nodiscard]] ID3D11ShaderResourceView* PointWideSRV() const { return pointWide_.srv11.Get(); }
 		[[nodiscard]] std::uint64_t PointWideBytes() const { return pointWideBytes_; }
-		/// (50l) Stable Light Choice: Same Surface Only: a D3D12-only R32F copy of the last traced frame's DepthMask (render area), made on
-		/// first use (sized like the point textures, released with them). PointDepthPrevValid: a trace has recorded its copy since it was
-		/// made (the next trace may read it). False = not available (the caller leaves the shader's flag off).
-		bool EnsurePointDepthPrev();
-		void ReleasePointDepthPrev();
-		[[nodiscard]] bool PointDepthPrevValid() const { return pointDepthPrev_ && pointDepthPrevValid_; }
-		[[nodiscard]] std::uint64_t PointDepthPrevBytes() const { return pointDepthPrev_ ? static_cast<std::uint64_t>(pointWidth_) * pointHeight_ * 4 : 0u; }
 		/// (50n) Remainder Ray (Ratio Estimator): the shared RGBA8 texture of the trace's remainder sample per pixel (TracePointLightsCS u5: x the
 		/// sampled light's visibility, y the remainder group is not empty, z a hash of the pixel's traced set, w the blocked ray's distance
 		/// ratio). Created on first use, sized like the point textures, released with them or when the switch goes off. False = not available.
@@ -2258,9 +2205,6 @@ namespace RayTracingRT
 			bool reflectCounted = false;  // (S3.1a C5) this submission's reflection trace ran a count variant
 			bool fogCounted = false;      // (R8 telemetry) this submission's fog list ran an R8 kernel (its counters were copied for read-back)
 			std::uint64_t pointFrame = 0;     // pointFrame_ when it was submitted
-			// (47w) Adaptive skip: the lights whose coverage this submission counted (PointLightInput::coverage).
-			std::array<PointCoverageKey, kPointCoverageLights> coverage{};
-			std::uint32_t coverageCount = 0;
 			// (46f) RTAO: its own list (same allocator, recorded after the trace list), the second fence's value its
 			// submission signalled (0 = none: the context is free once fenceValue completed), read-back pending.
 			ComPtr<ID3D12GraphicsCommandList4> aoList;
@@ -3085,8 +3029,6 @@ namespace RayTracingRT
 		ComPtr<ID3D11Fence> fence11_;
 		ComPtr<ID3D12Device5> device_;
 		ComPtr<ID3D12CommandQueue> queue_;
-		std::array<QueueAssignment, static_cast<std::size_t>(QueueStep::Count)> queueAssignment_{};  // (S1.4a C2)
-		std::array<bool, static_cast<std::size_t>(QueueStep::Count)> queueAssignmentRefusedLogged_{};
 		ComPtr<ID3D12Fence> fence_;
 		std::array<CommandContext, kContexts> contexts_;
 		std::size_t cursor_ = 0;
@@ -3344,9 +3286,6 @@ namespace RayTracingRT
 		void CollectDebugProbe(std::size_t a_index);
 		bool pointAlphaLastFrame_ = false;
 		SharedTexture pointVis_, pointIdx_;
-		// (47z) Stable Light Choice When the Camera Moves: last frame's PLIdx, copied in the point list right before the trace (D3D12 only;
-		// COMMON between frames). Null = not available (the trace then reads zeros there: no sticky bonus, no harm).
-		ComPtr<ID3D12Resource> pointIdxPrev_;
 		SharedTexture pointWaterDist_, pointWaterVis_;  // (47i) Point Light Shadows on Water
 		std::uint64_t pointWaterBytes_ = 0;
 		SharedTexture hairLayer_;  // (53aj) Hair: Own Shadow Rays
@@ -3395,13 +3334,9 @@ namespace RayTracingRT
 		std::string hairLayerFailure_;
 		std::uint32_t hairLayerFailW_ = 0, hairLayerFailH_ = 0;
 		std::string lastSharedError_;  // (53ax) the last non-fatal shared-texture refusal (CheckSharedFormat / CreateSharedTexture)
-		// (48a) Lights per pixel 5 - 6: slots 4 - 5 (u4) and last frame's copy (t9, D3D12 only, COMMON between frames).
+		// (48a) Lights per pixel 5 - 6: slots 4 - 5 (u4; COMMON between frames).
 		SharedTexture pointWide_;
-		ComPtr<ID3D12Resource> pointWidePrev_;
 		std::uint64_t pointWideBytes_ = 0;
-		// (50l) Stable Light Choice: Same Surface Only: the last traced frame's DepthMask (render area; t11, D3D12 only, COMMON between frames).
-		ComPtr<ID3D12Resource> pointDepthPrev_;
-		bool pointDepthPrevValid_ = false;
 		// (50n) Remainder Ray: the remainder sample (u5; COMMON between frames, shared with D3D11 for the remainder denoiser).
 		SharedTexture pointRem_;
 		SharedTexture pointBand_;  // (R6) the band weights (u9; COMMON between frames, shared with D3D11 for PointResolveCS)
@@ -3422,7 +3357,7 @@ namespace RayTracingRT
 		static constexpr std::uint32_t kAOReadWords = RayCounterWords::kAoCounterWordsEnd;
 		static constexpr std::uint32_t kSunReadWords = RayCounterWords::kSunCounterWordsEnd;
 		// What the readers index by, against the rows' word counts.
-		static_assert(RayCounterWords::kBeamWordBaseCount == kPointBeamSlots * 2 && RayCounterWords::kCoverageWordBaseCount == kPointBeamSlots * 2);
+		static_assert(RayCounterWords::kBeamWordBaseCount == kPointBeamSlots * 2);
 		static_assert(RayCounterWords::kPairWordBaseCount == kPointPairs && RayCounterWords::kOpeningProbeSlots == kPointOpeningProbes);
 		static_assert(RayCounterWords::kUnansweredWordCount == std::tuple_size_v<decltype(Stats::unansweredPoint)> && RayCounterWords::kReflectUnansweredWordCount >= std::tuple_size_v<decltype(Stats::unansweredReflect)>);
 		static_assert(RayCounterWords::kPointSegWordCount == Stats::kSegCounters && RayCounterWords::kHairSegWordCount == Stats::kSegCounters &&
@@ -3463,13 +3398,12 @@ namespace RayTracingRT
 		// Block layout: sun table (depth SRV, visibility UAV), point table (depth SRV, sun visibility SRV, PLVis UAV,
 		// PLIdx UAV), RTAO table (depth SRV, AO UAV).
 		// (47i) + the point table's water views (water distance SRV, water visibility UAV) after the RTAO table (offsets 6, 7 of the point table).
-		// (47n) The 47l RTAO blue noise SRV (slot 11) is gone.
-		// (47z) + last frame's PLIdx SRV (point table offset 9, t8).
-		static constexpr std::uint32_t kDynSun = 0, kDynPoint = 2, kDynAO = 6, kDynWater = 8, kDynAONormal = 10, kDynPointPrev = 11, kDynPointWide = 12, kDynPointWidePrev = 13,
-		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointDepthPrev = 30, kDynPointRemainder = 31,
+		// Slots 11, 13 and 30 are unused.
+		static constexpr std::uint32_t kDynSun = 0, kDynPoint = 2, kDynAO = 6, kDynWater = 8, kDynAONormal = 10, kDynPointWide = 12,
+		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointRemainder = 31,
 		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynDbgTable = 36, kDynDbgPixel = 37, kDynDbgProbe = 38, kDynPointHair = 39, kDynFogWater = 40, kDynFogCount = 42, kDynPointBand = 47, kDynWorldSurf = 48, kDynWorldSurfIndex = 49, kDynSunRefNormal = 50, kDynPointRefNormal = 51, kDynTraceShadeNormal = 52,
 		                               kDynSunSurfId = 53, kDynPointSurfId = 54,  // (F2-D) the surface identity's UAV in the sun table (u5) and the point table (u11)
-		                               kDynamicDescriptors = 55;  // (U3-1 / U3-3) + a reserved view of the trace tables (sun t10, point t17): always null, no shader reads it. (U3-3) + the reference normal's UAV in the sun table (u4) and in the point table (u10): the writing pass's, null for the other. (fix54m F4) + the world surface records (raw SRV) and this frame's per-instance index (raw SRV): ranges of the sun table (t8 / t9) and the point table (t15 / t16). (merge refactor-d2) R6 band at slot 47 = point table offset 45 (after R8 fog slots 40-46; R6 had 40 on its own branch). (R6) + the band weights UAV (point table offset 45, u9: New Rules: Light Selection). (R8) + the fog tables' water ranges (table offsets 19 / 20: surface SRV t6, own lights UAV u3), slots 40 / 41 for set 0 and 44 / 45 for set 1, and (R8 telemetry) the counter UAV u4 (table offset 21: slots 42 / 46; 43 unused). (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
+		                               kDynamicDescriptors = 55;  // (U3-1 / U3-3) + a reserved view of the trace tables (sun t10, point t17): always null, no shader reads it. (U3-3) + the reference normal's UAV in the sun table (u4) and in the point table (u10): the writing pass's, null for the other. (fix54m F4) + the world surface records (raw SRV) and this frame's per-instance index (raw SRV): ranges of the sun table (t8 / t9) and the point table (t15 / t16). (merge refactor-d2) R6 band at slot 47 = point table offset 45 (after R8 fog slots 40-46; R6 had 40 on its own branch). (R6) + the band weights UAV (point table offset 45, u9: New Rules: Light Selection). (R8) + the fog tables' water ranges (table offsets 19 / 20: surface SRV t6, own lights UAV u3), slots 40 / 41 for set 0 and 44 / 45 for set 1, and (R8 telemetry) the counter UAV u4 (table offset 21: slots 42 / 46; 43 unused). (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV (point table offset 10) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
 		static constexpr std::uint32_t kDynamicBase = kPointDescriptorBase + kPointDescriptors;  // after the (unused) 46b point slots
 		ComPtr<ID3D12DescriptorHeap> stagingHeap_;
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE StagingCpu(std::uint32_t a_slot) const;

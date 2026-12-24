@@ -30,7 +30,7 @@
 //   than D along that direction, by the far term otherwise. (A single long ray with TMin = D would count a direction
 //   blocked near AND far twice -- in crevices and next to walls the long ray passes through the near wall and hits the
 //   same mesh's other side -- darkening exactly the places the detail term is for.)
-//   (46y) kFlagSingleRay: the long direction is one closest-hit ray over [0, L], classified by its hit distance (the same
+//   (46y) The long direction is one closest-hit ray over [0, L], classified by its hit distance (the same
 //   near / far values with one ray instead of two; past the alpha budget the two segments are traced instead). kFlagHalfFar: the
 //   far part only on a checkerboard that swaps every frame; elsewhere .b = 0 (no far sample), filled by the filter's weighted mean.
 //
@@ -92,11 +92,10 @@ static const uint kFlagFirstPerson = 2u;  // first person: passed to the receivi
 static const uint kFlagDetail = 4u;       // (46t) two scales (see the top)
 static const uint kFlagAlphaHalf = 8u;    // (46t) past the alpha candidate budget: half open
 static const uint kFlagAlphaOpen = 16u;   // (46t) past the alpha candidate budget: open
-static const uint kFlagSingleRay = 32u;   // (46y) two scales: the long direction as one closest-hit ray (see ClosestBlocker)
+// Bits 32u, 256u and 1024u stay unused (older recordings carry them).
 static const uint kFlagHalfFar = 64u;     // (46y) two scales: the far part only on a checkerboard that swaps every frame
 static const uint kFlagDither8 = 128u;    // (47h) the output is RGBA8: dither the weight (.g)
 static const uint kFlagSmoothNormals = 512u;  // (47j) RTAO: Smooth Normals (see main)
-static const uint kFlagSmoothNormals2 = 1024u;  // (47k) RTAO: Smooth Normals v2: sent by RayTracing.cpp (kAOTraceSmoothNormals2), not read here
 static const uint kFlagDynamic = 2048u;         // (47n) RTAO: Tight History Near Moving Things (see the top)
 #include "RayLibConstants.hlsli"  // (A2 r9) the shared kernel constants: one definition each
 static const uint kFlagQuarterFar = 4096u;      // (47q) two scales: the far part on one pixel of each 2x2, rotating every frame
@@ -228,7 +227,7 @@ float InterleavedGradientNoise(float2 p, uint frame)
 	return 1.0;
 #include "RayLibTrace.inl"
 
-// (46y, kFlagSingleRay) The nearest blocker on [tMin, tMax] (closest hit; cut-outs tested against their alpha as in Visibility):
+// (46y) The nearest blocker on [tMin, tMax] (closest hit; cut-outs tested against their alpha as in Visibility):
 // o_hit / o_tHit. Returns false when the ray went past the alpha candidate budget (twice Visibility's: it covers both segments);
 // the caller then traces the two segments instead, so the near / far result is always the one the segments define. Row kAO_Closest.
 #define RL_ROW kAO_Closest

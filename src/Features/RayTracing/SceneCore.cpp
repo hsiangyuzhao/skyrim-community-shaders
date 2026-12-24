@@ -11,7 +11,7 @@
 #include <cstring>
 
 // (S1.1a) The bodies below are moved from Scene.cpp (ReadMesh, PlaceVertices, AddVertexColors, GetAlphaSource, CaptureAlphaShape, CaptureObjectRef,
-// AppendShape, FlushStaged, CloseChunk, MortonKey, ReadTerrainQuad, AcquireWind, AppendShapeInstance, AcquireShapeMaterial) with their engine
+// AppendShape, CloseChunk, ReadTerrainQuad, AcquireWind, AppendShapeInstance, AcquireShapeMaterial) with their engine
 // reads replaced by the facts the callers pass. Statement order and arithmetic are kept.
 namespace RayTracingSceneCore
 {
@@ -547,27 +547,6 @@ namespace RayTracingSceneCore
 		return (flags & Vertex::VF_COLORS) && (flags & Vertex::VF_NORMAL);
 	}
 
-	std::uint64_t MortonKey(const float a_lo[3], const float a_hi[3])
-	{
-		// (47u) 2D Morton code of the box centre within the 4096-unit cell (x, y; 16 bits each over 8192 units: shapes may stick out), then
-		// the centre's height as the low bits: neighbours in the cell end up next to each other in the order.
-		auto spread = [](std::uint64_t a_v) {
-			a_v &= 0xFFFFull;
-			a_v = (a_v | (a_v << 8)) & 0x00FF00FFull;
-			a_v = (a_v | (a_v << 4)) & 0x0F0F0F0Full;
-			a_v = (a_v | (a_v << 2)) & 0x33333333ull;
-			a_v = (a_v | (a_v << 1)) & 0x55555555ull;
-			return a_v;
-		};
-		auto quantize = [](float a_value, float a_lo, float a_span) {
-			const float t = std::clamp((a_value - a_lo) / a_span, 0.0f, 1.0f);
-			return static_cast<std::uint64_t>(t * 65535.0f);
-		};
-		const float cx = 0.5f * (a_lo[0] + a_hi[0]), cy = 0.5f * (a_lo[1] + a_hi[1]), cz = 0.5f * (a_lo[2] + a_hi[2]);
-		const std::uint64_t morton = spread(quantize(cx, -2048.0f, 8192.0f)) | (spread(quantize(cy, -2048.0f, 8192.0f)) << 1);
-		return (morton << 16) | quantize(cz, -32768.0f, 65536.0f);
-	}
-
 	void CloseChunk(RayTracingRT::Backend& a_backend, ChunkCell& a_cell, int a_side)
 	{
 		// (46n) One side's chunk: one-sided shapes (a_side 0) and two-sided ones (1) never share a BLAS. 46g marked a whole chunk
@@ -590,58 +569,8 @@ namespace RayTracingSceneCore
 		current.reset();
 	}
 
-	void FlushStaged(RayTracingRT::Backend& a_backend, ChunkCell& a_cell)
-	{
-		// (47u) Spatial Static Chunks: the cell's shapes in Morton order of their box centres, filled into chunks of kChunkTriangles as
-		// before (a chunk closes once it holds at least that many). One- and two-sided shapes stay apart indoors (the window beams' face
-		// culling); outdoors they were staged on one side (no ray culls faces there).
-		// (48f) The order and the per-shape append live in MaterialAttributes.h (StagedOrder / AppendStagedShape), so the offline check runs this
-		// very code: a shape's attributes follow its triangles into the chunk in the same order.
-		std::vector<std::uint64_t> keys;
-		keys.reserve(a_cell.staged.size());
-		for (const auto& shape : a_cell.staged)
-			keys.push_back((static_cast<std::uint64_t>(shape.side) << 63) | (MortonKey(shape.lo, shape.hi) >> 1));
-		// Attributes only when every staged shape has them (a chunk's attributes must match its triangles one to one).
-		bool attributes = !a_cell.stageAttributes.empty();
-		for (const auto& shape : a_cell.staged)
-			attributes = attributes && shape.firstTriangle != UINT32_MAX;
-		for (const std::uint32_t i : RayTracingRT::Attributes::StagedOrder(keys)) {
-			const auto& shape = a_cell.staged[i];
-			const int side = shape.side;
-			if (!a_cell.current[side])
-				a_cell.current[side] = std::make_unique<RayTracingRT::ChunkGeometry>();
-			auto& chunk = *a_cell.current[side];
-			// No per-shape reserve (an exact reserve per shape would copy the whole chunk again for every shape): geometric growth.
-			// (fix54m F4) The shape's vertex normals go with its vertices (in step: stageNormals has one word per staged vertex).
-			// Nothing when the scene captures no normals (SceneConfig::vertexNormals off: the chunk carries none).
-			if (!a_cell.stageNormals.empty()) {
-				if (chunk.normals.size() != static_cast<std::size_t>(chunk.Vertices()))
-					chunk.normals.resize(chunk.Vertices(), 0u);
-				if (a_cell.stageNormals.size() * 3 == a_cell.stagePositions.size())
-					chunk.normals.insert(chunk.normals.end(), a_cell.stageNormals.begin() + shape.firstVertex, a_cell.stageNormals.begin() + shape.firstVertex + shape.vertices);
-				else
-					chunk.normals.insert(chunk.normals.end(), shape.vertices, 0u);
-			}
-			RayTracingRT::Attributes::AppendStagedShape(a_cell.stagePositions.data(), shape.firstVertex, shape.vertices, a_cell.stageIndices.data(), shape.firstIndex,
-				shape.indices, attributes ? a_cell.stageAttributes.data() : nullptr, shape.firstTriangle, chunk.positions, chunk.indices,
-				attributes ? &chunk.attributes : nullptr);
-			for (int k = 0; k < 3; ++k)  // (53o) its vertex colours go with it
-				chunk.colorSum[k] += shape.colorSum[k];
-			chunk.colorVertices += shape.colorVertices;
-			chunk.plainVertices += shape.plainVertices;
-			a_cell.currentGeometries[side].push_back(shape.geometry);
-			if (chunk.Triangles() >= kChunkTriangles)
-				CloseChunk(a_backend, a_cell, side);
-		}
-		a_cell.stagePositions = {};
-		a_cell.stageNormals = {};
-		a_cell.stageIndices = {};
-		a_cell.stageAttributes = {};
-		a_cell.staged = {};
-	}
-
 	void AppendPlaced(RayTracingRT::Backend* a_backend, ChunkCell& a_cell, std::uint32_t a_geometry, const RawMesh& a_mesh, const std::vector<float>& a_placed, int a_side,
-		bool a_interior, bool a_attributes, std::uint16_t a_material, const ColorFacts* a_colors, bool a_treeVertexColors, const std::vector<std::uint32_t>* a_normals)
+		bool a_attributes, std::uint16_t a_material, const ColorFacts* a_colors, bool a_treeVertexColors, const std::vector<std::uint32_t>* a_normals)
 	{
 		const RawMesh& mesh = a_mesh;
 		const std::vector<float>& placed = a_placed;
@@ -655,41 +584,6 @@ namespace RayTracingSceneCore
 				o_out.insert(o_out.end(), vertexCount, 0u);
 		};
 		auto colored = [&] { return VertexColored(a_colors->hasLighting, a_colors->shaderFlags, mesh.stride, mesh.colorOffset, a_treeVertexColors); };
-		if (a_cell.spatial) {
-			// (47u) Spatial Static Chunks: staged; packed by place when the cell is complete (FlushStaged).
-			ChunkCell::StagedShape staged;
-			staged.geometry = a_geometry;
-			staged.firstVertex = static_cast<std::uint32_t>(a_cell.stagePositions.size() / 3);
-			staged.vertices = static_cast<std::uint32_t>(placed.size() / 3);
-			staged.firstIndex = static_cast<std::uint32_t>(a_cell.stageIndices.size());
-			staged.indices = static_cast<std::uint32_t>(mesh.indices.size());
-			// Outdoors no ray culls faces (window beams are interior only): one- and two-sided shapes may share a chunk there.
-			staged.side = a_interior ? static_cast<std::uint8_t>(side) : 0u;
-			for (int a = 0; a < 3; ++a) {
-				staged.lo[a] = FLT_MAX;
-				staged.hi[a] = -FLT_MAX;
-			}
-			for (std::size_t v = 0; v + 2 < placed.size(); v += 3)
-				for (int a = 0; a < 3; ++a) {
-					staged.lo[a] = std::min(staged.lo[a], placed[v + a]);
-					staged.hi[a] = std::max(staged.hi[a], placed[v + a]);
-				}
-			if (a_attributes) {
-				// (48f) Staged with the shape; FlushStaged moves them with its triangles (same order).
-				staged.firstTriangle = static_cast<std::uint32_t>(a_cell.stageAttributes.size() / RayTracingRT::kAttributeWords);
-				if (!RayTracingRT::Attributes::AppendMeshAttributes(mesh.vertexBytes.data(), mesh.stride, mesh.uvOffset, mesh.vertexCount, placed.data(), mesh.indices.data(),
-						mesh.indices.size(), a_material, a_cell.stageAttributes))
-					staged.firstTriangle = UINT32_MAX;
-			}
-			if (a_colors)  // (53o)
-				AddVertexColors(colored(), mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, staged.colorSum, staged.colorVertices, staged.plainVertices);
-			if (a_normals)
-				appendNormals(a_cell.stageNormals);  // (fix54m F4)
-			a_cell.stagePositions.insert(a_cell.stagePositions.end(), placed.begin(), placed.end());
-			a_cell.stageIndices.insert(a_cell.stageIndices.end(), mesh.indices.begin(), mesh.indices.end());
-			a_cell.staged.push_back(staged);
-			return;
-		}
 		if (!a_cell.current[side])
 			a_cell.current[side] = std::make_unique<RayTracingRT::ChunkGeometry>();
 		auto& chunk = *a_cell.current[side];
@@ -905,8 +799,7 @@ namespace RayTracingSceneCore
 		config.cutoutAsOpaque = true;
 		// (46c) Window Shadows Ultimate's window masks indoors: with the alpha-tested point-light trace only.
 		config.windowMasks = alpha && a_in.pointAlphaAvailable && a_in.pointLightsOn && a_in.interiorsOn;
-		config.spatialChunks = a_in.spatialChunks;  // (47u) a change re-captures the scene
-		config.materials = a_in.materialsWanted;      // (48f) likewise
+		config.materials = a_in.materialsWanted;      // (48f) a change re-captures the scene
 		config.strictAlpha = a_in.hairFaintStrands;   // (49h) likewise
 		// (53o) Shading Matches Screen: True PBR / Vertex Colour are captured with the scene (likewise re-captured on a change).
 		config.pbrMaterials = config.materials && a_in.matchScreen && a_in.matchPbr;

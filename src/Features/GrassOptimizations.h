@@ -221,7 +221,7 @@ public:
 	std::string DescribeStaging(int64_t a_openQpc, int64_t a_closeQpc);
 	std::atomic<uint32_t> loadThreadPoolHits{ 0 }, loadThreadPoolMisses{ 0 }, loadThreadApplies{ 0 };
 	bool applyOnLoadingThread = false;
-	/** @brief (49c) The bucket buffer pool is on: Ray Tracing's "Finish Loading Work Behind the Loading Screen" (its master switch). */
+	/** @brief (49c) The bucket buffer pool is on: Ray Tracing is loaded. */
 	bool PoolWanted() const;
 
 	/// (44e, fix D) Unsmoothed ApplyPending time of the last grass frame (ms), for the frame trace.

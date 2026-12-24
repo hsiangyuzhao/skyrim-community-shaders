@@ -37,7 +37,7 @@ namespace
 			G::Inputs in;
 			in.loadSucceeded = a_ok;
 			in.loadingOpen = open;
-			in.switchedOn = in.wanted = in.running = true;
+			in.wanted = in.running = true;
 			in.worldThread = a_mainThread;
 			backend = backend || (open && a_mainThread);
 			in.backendReady = backend;

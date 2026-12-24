@@ -68,9 +68,6 @@ namespace RayTracingScene
 	/// (45f) Landscape is not an RT occluder (user decision): it stays a shadow receiver and keeps
 	/// casting through the shadow map / Terrain Shadows. The capture path stays behind this switch.
 	inline constexpr bool kCaptureLandscape = false;
-	/// (45f) References held by the worldspace's persistent cell (not by the grid cell they stand
-	/// in) are captured with the grid cell whose square they stand in.
-	inline constexpr bool kCapturePersistent = true;
 	/// (45g) CutoutAsOpaque criteria: alpha test "greater (or equal) than" at most this threshold
 	/// (0-255; roof tiles use 80, plank cut-outs 128) on a one-sided shape at least this large.
 	inline constexpr std::uint8_t kCutoutMaxThreshold = 128;
@@ -537,7 +534,7 @@ namespace RayTracingScene
 			bool disabled = false;
 		};
 
-		// (S1.1a) The chunk-building part (current chunks, staged shapes, BLASes per chunk) is SceneCore's ChunkCell.
+		// (S1.1a) The chunk-building part (current chunks, BLASes per chunk) is SceneCore's ChunkCell.
 		struct Cell : RayTracingSceneCore::ChunkCell
 		{
 			RE::TESObjectCELL* cell = nullptr;
@@ -633,8 +630,6 @@ namespace RayTracingScene
 			std::uint32_t a_positionOffset, bool a_fullPrecision, double a_originX, double a_originY, std::vector<float>& o_positions,
 			bool a_local);
 		void CloseChunk(RayTracingRT::Backend& a_backend, Cell& a_cell, int a_side);
-		/// (47u) Spatial Static Chunks: the staged shapes of a complete cell into chunks, in Morton order.
-		void FlushStaged(RayTracingRT::Backend& a_backend, Cell& a_cell);
 
 		/// The engine's CPU copy of a shape's mesh, read and validated (SceneCore.h).
 		using RawMesh = RayTracingSceneCore::RawMesh;
@@ -770,7 +765,6 @@ namespace RayTracingScene
 		/// for references of the persistent cell); nullptr when none.
 		[[nodiscard]] const Cell* CapturedCellOf(RE::TESObjectREFR* a_ref) const;
 
-		static constexpr std::uint32_t kMissedLogLimit = 32;
 		struct ObjectRef
 		{
 			RE::NiPointer<RE::TESObjectREFR> ref;

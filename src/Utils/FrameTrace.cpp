@@ -1230,7 +1230,7 @@ namespace Util::FrameTrace
 				out << "#   rt_pool_ms = render-thread pool upkeep (deferred frees, finished blocks, growth); rt_pool_sync_blocks = blocks created on the render\n";
 				out << "#   thread (loading / black screen only); rt_pool_mb = MB reserved; rt_pool_waits = allocations waiting for a new block; rt_pool_worker_ms = last block on the pool thread.\n";
 				out << "#   rt_pl_slot_changes / merged / rej_radius / rej_intensity / kept = point-light selection this frame (kept = held by the hysteresis);\n";
-				out << "#   rt_pl_churn = pixels whose traced light set changed (GPU, a few frames late, -1 = not known); rt_pl_beams_excluded = implausible window beams.\n";
+				out << "#   rt_pl_beams_excluded = implausible window beams.\n";
 				out << "# (46h) RTAO indoors too: the rtao_* columns are filled indoors as outdoors; rt_interior 2 = indoors traced (point lights and / or RTAO).\n";
 				out << "#   rtao_indoors = this frame's RTAO traced indoors (1) / outdoors (0), -1 = not traced; rtao_mode = its mode (0 RTAO + SSGI contact AO,\n";
 				out << "#   1 darker of both), -1 = not traced. Indoors with RTAO only (no light traced) rt_sync_gpu_ms is 0: the AO wait covers the trace.\n";
@@ -1336,8 +1336,7 @@ namespace Util::FrameTrace
 				out << "#   Image (-1 = off): rt_rel_wind_culled = plant refits skipped (no ray could reach them), rt_rel_wind_late = plants culled at the\n";
 				out << "#   frame start that this frame's rays reach after all (refit before the TLAS), rt_rel_npc_culled = NPCs not posed, rt_rel_fallback\n";
 				out << "#   = 1 when a culled NPC was reachable after all (the frame's characters redone without culling). (48o) Both are\n";
-				out << "#   always on; rt_chunk_spatial (Spatial Static Chunks, fixed off) and the 47w rt_sm_native_* / rt_sm_uncovered_max_pct\n";
-				out << "#   (Adaptive skip, fixed off) are dropped.\n";
+				out << "#   always on.\n";
 				out << "# (48a) rt_refl_gpu_ms = RT reflections: GPU ms of the reflection rays (D3D12 queue, between its timestamps, so it includes D3D11\n";
 				out << "#   work running in between: wall time, not their cost; the cost is the gpu_work A/B; -1 = not traced); rt_refl_traced_pct = the share\n";
 				out << "#   of the render pixels that traced one ((48d) the importance-selected pixels; -1 = not traced). (48d) Their own list and fence.\n";
@@ -1473,7 +1472,7 @@ namespace Util::FrameTrace
 				       "rtao_gpu_ms,rtao_filter_gpu_ms,rtao_sync_gpu_ms,rtao_rays,"
 				       "rt_black,rt_since_close_ms,rt_handoff,rt_held_ready,rt_held_pending,rt_e_collect_ms,rt_e_timestamps_ms,rt_e_reset_ms,rt_e_build_ms,rt_e_skin_ms,"
 				       "rt_e_close_ms,rt_e_execute_ms,rt_x_timestamps_ms,rt_x_ensure_ms,rt_x_publish_ms,rt_x_ao_ms,rt_pool_ms,rt_pool_sync_blocks,rt_pool_mb,rt_pool_waits,"
-				       "rt_pool_worker_ms,rt_pl_slot_changes,rt_pl_merged,rt_pl_rej_radius,rt_pl_rej_intensity,rt_pl_kept,rt_pl_churn,rt_pl_beams_excluded,"
+				       "rt_pool_worker_ms,rt_pl_slot_changes,rt_pl_merged,rt_pl_rej_radius,rt_pl_rej_intensity,rt_pl_kept,rt_pl_beams_excluded,"
 				       "rtao_indoors,rtao_mode,rt_pump,rt_pump_ms,"
 				       "rt_ch_cand_ms,rt_ch_reads_ms,rt_ch_capture_ms,rt_ch_commit_ms,rt_ch_filter_ms,rt_ch_collect_ms,rt_ch_bones,rt_ch_rescans,rt_ch_lanes,"
 				       "rt_ch_actors,rt_ch_shapes,rt_skin_groups,rt_skin_group_builds,rt_skin_group_refits,rt_skin_instances,rt_skin_dispatches,"
@@ -1600,7 +1599,7 @@ namespace Util::FrameTrace
 						t.eCollect, t.eTimestamps, t.eReset, t.eBuild, t.eSkin, t.eClose, t.eExecute);
 					s += std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{:.1f},{},{:.3f}", t.xTimestamps, t.xEnsure, t.xPublish, t.xAo, t.poolMs, t.poolSyncBlocks,
 						t.poolMb, t.poolAllocFails, t.poolWorkerMs);
-					s += std::format(",{},{},{},{},{},{},{}", t.plSlotChanges, t.plMerged, t.plRejRadius, t.plRejIntensity, t.plKept, t.plChurn, t.plBeamsExcluded);
+					s += std::format(",{},{},{},{},{},{}", t.plSlotChanges, t.plMerged, t.plRejRadius, t.plRejIntensity, t.plKept, t.plBeamsExcluded);
 					s += std::format(",{},{}", t.rtaoIndoors, t.rtaoMode);  // (46h)
 					s += std::format(",{},{:.3f}", t.pump, t.pumpMs);         // (46k)
 					// (46m)

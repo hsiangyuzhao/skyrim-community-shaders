@@ -10,10 +10,10 @@
 //   camera-relative world axes (character instances have identity rotation).
 // Table (per frame and command context, raw upload buffer, uint2 entries):
 //   [0] = (first character TLAS instance, character instance count); then per character instance in TLAS order (first member entry, member
-//   count), kNoEntry = none (an alpha-tested own-BLAS shape, a held merged BLAS); then per member geometry (first record, triangle count),
+//   count), 0xFFFFFFFF = none (an alpha-tested own-BLAS shape, a held merged BLAS); then per member geometry (first record, triangle count),
 //   0 triangles = none (a shape without normals, not skinned yet).
 // Lookup from a hit (instance, geometry, primitive): h = table[0]; valid if h.x <= inst < h.x + h.y; e = table[1 + inst - h.x]; valid if
-//   e.x != kNoEntry && geom < e.y; m = table[e.x + geom]; valid if prim < m.y; the record at byte (m.x + prim) x kRecordBytes.
+//   e.x != 0xFFFFFFFF && geom < e.y; m = table[e.x + geom]; valid if prim < m.y; the record at byte (m.x + prim) x kRecordBytes.
 // (U1-1) Deformation versions, in the same table between the instance entries and the member entries (a reader of the records alone never
 //   meets them: it follows e.x): table[1 + h.y] = (this frame's producer frame, flags: kVersionFlagAssumed); table[2 + h.y] = (the largest
 //   deformation bound published this frame as float bits, (54r F1) the largest weight term published as float bits): how far a reader must
@@ -41,11 +41,6 @@ namespace CharacterNormalsLayout
 	inline constexpr std::uint64_t kRecordBytes = 32;           // per triangle
 	inline constexpr std::uint64_t kMaxRecords = (4ull << 20) - 2;  // 128 MB at most; past it: no records this frame. (F2-D) first record + 1 fits 22 bits (the skin bit above it)
 	inline constexpr std::uint64_t kMinCapacity = 128 * 1024;   // the record buffer grows in powers of two from here
-	inline constexpr std::uint32_t kTableEntryWords = 2;        // uint2
-	inline constexpr std::uint32_t kNoEntry = 0xFFFFFFFFu;      // an instance without member entries
-	inline constexpr std::uint32_t kNormalWord[3] = { 0, 1, 2 };  // n0, n1, n2 (octahedral snorm16 x 2)
-	inline constexpr std::uint32_t kFaceNormalWord = 3;           // nf
-	inline constexpr std::uint32_t kHeightsByte = 16;             // the second uint4 (half2 corner heights)
 	inline constexpr std::uint32_t kVersionWords = 4;             // (U1-1) per geometry: pose frame, morph frame, pose bound (float bits), cut-out first record + 1
 	inline constexpr std::uint32_t kVersionNoBound = 0xFFFFFFFFu; // (U1-1) no bound for a pose that is not this frame's
 	inline constexpr std::uint32_t kVersionFlagAssumed = 1u;      // (U1-1) the versions are a recording's assumption (BackendRecord), not the producer's

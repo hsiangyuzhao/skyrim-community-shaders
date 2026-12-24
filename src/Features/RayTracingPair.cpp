@@ -260,9 +260,9 @@ void RayTracing::PairFinish()
 	const std::string lightRecError = RayTracingLightRec::Error();  // (S3.1b C12)
 	pairCpu["rtFrame"] = "rt_frame.json (the snapshot section: frame index of the recorded frame's trace)";
 	pairCpu["selectorAtTrace"] = "lights/selector_state.json (the snapshot section: after the recorded frame's selection, at trace time)";
-	pairCpu["previousPLIdx"] = "backend/captures.jsonl set \"entry\": resource PointSources (last frame's light indices; the Backend copies them before the trace)";
+	pairCpu["previousPLIdx"] = "backend/captures.jsonl set \"entry\": resource PointSources (last frame's light indices; the trace overwrites them unread)";
 	pairCpu["previousWide"] = "backend/captures.jsonl set \"entry\": resource PointWide";
-	pairCpu["previousDepthPointTrace"] = "backend/captures.jsonl set \"previous-entry\": DepthMask of the frame before (copied after its trace into the point trace's previous depth)";
+	pairCpu["previousDepthPointTrace"] = "backend/captures.jsonl set \"previous-entry\": DepthMask of the frame before";
 	pairCpu["aoNormalPrepInputs"] = "ao_prev/inputs.json (previous depth; last frame's normals and motion: screen/prepass)";
 	pairCpu["chunkMembership"] = "geometry/chunk_membership.json";
 	pairCpu["uploads"] = "backend/stream.bin: the recorded frame's ExecuteFrame record (GpuSource table, wall-test and opening records, instances, skin draws, bones, "

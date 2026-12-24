@@ -711,8 +711,8 @@ void RayTracing::DrawObjectRows()
 		ImGui::EndDisabled();
 		ImGui::Unindent();
 	}
-	// (47u) RT: Start Sun Trace Earlier, RT: Skip Updates That Cannot Affect the Image: (48o) fixed on; RT: Spatial Static Chunks:
-	// fixed off (no switches). The skipped-updates stats line is in Developer (main page).
+	// (47u) RT: Start Sun Trace Earlier, RT: Skip Updates That Cannot Affect the Image: (48o) fixed on
+	// (no switches). The skipped-updates stats line is in Developer (main page).
 	ImGui::TreePop();
 }
 

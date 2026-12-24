@@ -62,7 +62,6 @@ RCW_CONST kOpeningProbeSlots = 2u, kOpeningWordsPerProbe = 23u;
 
 // ---- The point-light trace and the hair pass (TracePointLightsCS u2, TraceHairCS the same buffer; Backend pointCounter_) ----
 //   kRayWord                rays of the point trace (the water's included)
-//   kChurnWord              pixels whose source set changed
 //   kWaterRayWord           of the rays, those traced from the water surface
 //   kTracedPixelWord        pixels with a traced light
 //   kExtraPixelWord         of which with at least one extra rank traced
@@ -77,7 +76,6 @@ RCW_CONST kOpeningProbeSlots = 2u, kOpeningWordsPerProbe = 23u;
 //   kUnansweredWord         the unanswered-light counters, + site (TracePointLightsCS lists the sites; only the count variants)
 //   kBeamWordBase           per source slot: sampled beam cone pixels traced, blocked
 //   kPairWordBase           token: the wall tests' answers, one word per test
-//   kCoverageWordBase       per source slot: lit pixels, of which not in the pixel's top K
 //   kNoAnswerWord           pixels of the point trace without an answer
 //   kHairNoAnswerWord       the hair pass's skin receivers without one
 //   kHairFilledWord         of them filled from the group
@@ -88,7 +86,6 @@ RCW_CONST kOpeningProbeSlots = 2u, kOpeningWordsPerProbe = 23u;
 //   kOpeningWordBase        token: the opening probe's answers
 #define RCW_POINT_TABLE(X)             \
 	X(kRayWord, 0u, 1u)                \
-	X(kChurnWord, 1u, 1u)              \
 	X(kWaterRayWord, 2u, 1u)           \
 	X(kTracedPixelWord, 3u, 1u)        \
 	X(kExtraPixelWord, 4u, 1u)         \
@@ -103,7 +100,6 @@ RCW_CONST kOpeningProbeSlots = 2u, kOpeningWordsPerProbe = 23u;
 	X(kUnansweredWord, 56u, 8u)        \
 	X(kBeamWordBase, 64u, 128u)        \
 	X(kPairWordBase, 192u, 64u)        \
-	X(kCoverageWordBase, 256u, 128u)   \
 	X(kNoAnswerWord, 384u, 1u)         \
 	X(kHairNoAnswerWord, 385u, 1u)     \
 	X(kHairFilledWord, 386u, 1u)       \

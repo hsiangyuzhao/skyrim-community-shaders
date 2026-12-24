@@ -643,21 +643,11 @@ namespace RayTracingScene
 			a_cell.current[side].reset();
 			a_cell.currentGeometries[side].clear();
 		}
-		a_cell.stagePositions = {};  // (47u)
-		a_cell.stageIndices = {};
-		a_cell.staged = {};
-		a_cell.stageAttributes = {};  // (48f)
 		for (const auto material : a_cell.materials)
 			a_backend.ReleaseMaterial(material);
 		a_cell.materials.clear();
 	}
 
-
-	void Scene::FlushStaged(RayTracingRT::Backend& a_backend, Cell& a_cell)
-	{
-		// (47u) Spatial Static Chunks: the cell's shapes in Morton order (S1.1a: SceneCore::FlushStaged).
-		RayTracingSceneCore::FlushStaged(a_backend, a_cell);
-	}
 
 	void Scene::ReleaseAll(RayTracingRT::Backend& a_backend)
 	{
@@ -956,7 +946,7 @@ namespace RayTracingScene
 			if (material != RayTracingRT::kNoMaterial)
 				a_cell.materials.push_back(material);
 		}
-		// (S1.1a) Into the chunk (or staged, 47u): SceneCore::AppendPlaced.
+		// (S1.1a) Into the chunk: SceneCore::AppendPlaced.
 		RayTracingSceneCore::ColorFacts colors;
 		const bool countColors = config_.vertexColors && !a_landscape;  // (53o)
 		if (countColors)
@@ -973,8 +963,8 @@ namespace RayTracingScene
 			const auto xform = RayTracingSceneCore::ToXform(a_shape->world);
 			RayTracingSceneCore::AppendVertexNormals(mesh, &xform, placedNormals);
 		}
-		lap.emplace(Laps::Process);  // a full non-spatial chunk is closed inside (its CreateBlas: Commit)
-		RayTracingSceneCore::AppendPlaced(a_cell.spatial ? nullptr : gatherBackend_, a_cell, geometryIndex, mesh, placed, side, a_cell.interior, attributes, material,
+		lap.emplace(Laps::Process);  // a full chunk is closed inside (its CreateBlas: Commit)
+		RayTracingSceneCore::AppendPlaced(gatherBackend_, a_cell, geometryIndex, mesh, placed, side, attributes, material,
 			countColors ? &colors : nullptr, config_.treeVertexColors, config_.vertexNormals ? &placedNormals : nullptr);
 		lap.reset();
 		lap.emplace(Laps::Commit);
@@ -1954,7 +1944,6 @@ namespace RayTracingScene
 
 		if (!a_cell.snapshotTaken) {
 			a_cell.snapshotTaken = true;
-			a_cell.spatial = config_.spatialChunks;  // (47u) fixed for this capture
 			CollectCellRefs(a_cell.cell, a_cell.x, a_cell.y, a_cell.pending, &stats_.persistentRefs);
 			if constexpr (!kCaptureLandscape)
 				a_cell.landDone = true;  // (45f) landscape only receives (kCaptureLandscape)
@@ -2049,8 +2038,6 @@ namespace RayTracingScene
 			return false;
 
 		RayTracingRT::Laps::Scope closeLap(RayTracingRT::Laps::Process);  // (S1.4a C3) the chunk close (its BLAS creation: Commit)
-		if (a_cell.spatial)
-			FlushStaged(a_backend, a_cell);  // (47u)
 		CloseChunk(a_backend, a_cell, 0);
 		CloseChunk(a_backend, a_cell, 1);  // (46n)
 		a_cell.pending.clear();
@@ -2504,8 +2491,6 @@ namespace RayTracingScene
 				if (ref)
 					o_refs.push_back(ref);
 		}
-		if constexpr (!kCapturePersistent)
-			return;
 		// (46c) An interior holds all of its references itself (the worldspace pointer may still name the last exterior).
 		if (a_cell->IsInteriorCell())
 			return;
@@ -2534,8 +2519,6 @@ namespace RayTracingScene
 				if (cell->cell == parent)
 					return cell.get();
 		}
-		if constexpr (!kCapturePersistent)
-			return nullptr;
 		const auto position = a_ref->GetPosition();
 		const auto cx = static_cast<std::int32_t>(std::floor(position.x / kCellUnits));
 		const auto cy = static_cast<std::int32_t>(std::floor(position.y / kCellUnits));

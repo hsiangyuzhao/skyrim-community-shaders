@@ -2,8 +2,8 @@
 
 // (S1.4a C3, specs/spec-s14.md §6 S1.4a; definitions fixed by review-s14a SF2 to the §8 cut line) Sub-lap timing of the capture work (F7
 // rt_gather_* / rt_chcap_*): which part of a capture the calling thread is in. Timing only (QPC reads); nothing here changes what runs.
-//   Process  exactly the work S1.4b / S1.4c would move to a job: cells: PlaceVertices' placement, AppendPlaced, the chunk close (FlushStaged /
-//            CloseChunk) without its BLAS creation; characters: CharacterCore::CaptureSkin without its Backend calls
+//   Process  exactly the work S1.4b / S1.4c would move to a job: cells: PlaceVertices' placement, AppendPlaced, the chunk close (CloseChunk)
+//            without its BLAS creation; characters: CharacterCore::CaptureSkin without its Backend calls
 //   Commit   what stays on the render thread after the job: every Backend entry point (RecScope), NewRecord, the cell's lists, IndexGeometry,
 //            AddRecord, cut-out shapes inside cells (they stay synchronous, their engine reads excepted), character hair twins
 //   Read     the rest of the session: the engine reads (traversal, ReadMesh with MeshLayout / MeshFinish, the world transform and bound,
