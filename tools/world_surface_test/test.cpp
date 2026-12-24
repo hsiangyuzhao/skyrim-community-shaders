@@ -15,27 +15,52 @@
 #	define WITH_JOBS
 #	include <condition_variable>
 #	include "WorldSurfaceJobs.h"
-// The pool, for the test: a thread per lane, held back while g_hold is set.
-std::atomic<bool> g_hold{ false }, g_noPool{ false };
-std::atomic<int> g_live{ 0 };
+// The pool, for the test: a thread per lane at the workers' priority, held back while g_hold is set.
+std::atomic<bool> g_hold{ false }, g_noPool{ false }, g_poolThrows{ false };
+std::atomic<int> g_live{ 0 }, g_started{ 0 }, g_polls{ 0 }, g_left{ 0 };  // g_left: lanes that ended at another priority than they began
 namespace RayTracingRT::Jobs
 {
 	std::uint32_t WorkerCount() { return 3; }
 	std::uint64_t Submit(std::uint64_t, std::function<void()> a_work)
 	{
+		if (g_poolThrows)
+			throw std::bad_alloc();
 		if (g_noPool)
 			return 0;
 		++g_live;
+		++g_started;
 		std::thread([w = std::move(a_work)] {
+			SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 			while (g_hold)
 				std::this_thread::yield();
 			w();
+			g_left += GetThreadPriority(GetCurrentThread()) != THREAD_PRIORITY_HIGHEST;
 			--g_live;
 		}).detach();
 		return 1;
 	}
-	Status Poll(std::uint64_t) { return Status::Finished; }
+	Status Poll(std::uint64_t)
+	{
+		++g_polls;
+		return g_live > 0 ? Status::Pending : Status::Finished;
+	}
 }
+// While a block is made: large allocations fail on demand, and the priority it is made at.
+std::atomic<bool> g_fail{ false };
+std::atomic<int> g_madeAt{ -100 };
+const DWORD g_main = GetCurrentThreadId();
+void* operator new(std::size_t a_size)
+{
+	if (a_size > 16384 && g_madeAt != -100 && GetCurrentThreadId() != g_main)
+		g_madeAt = std::max(g_madeAt.load(), GetThreadPriority(GetCurrentThread()));
+	if (a_size > 16384 && g_fail && GetCurrentThreadId() != g_main)
+		throw std::bad_alloc();
+	if (void* p = std::malloc(a_size ? a_size : 1))
+		return p;
+	throw std::bad_alloc();
+}
+void operator delete(void* a_p) noexcept { std::free(a_p); }
+void operator delete(void* a_p, std::size_t) noexcept { std::free(a_p); }
 #endif
 
 namespace
@@ -387,6 +412,7 @@ int main(int a_argc, char** a_argv)
 			block = Block(a_m.p, a_m.i, a_m.authored, st);
 			return st.records;
 		};
+		Check(records(Bend(3.0)) == 4, "an edge of 3 degrees lifts: over the flat limit, and by more than the least lift");
 		Check(records(Bend(58.0)) == 4 && records(Bend(62.0)) == 0, "an edge of 58 degrees is round, one of 62 hard");
 		const auto uneven = Bend(40.0, 30.0f);  // the second side three times as wide: the edge's normal leans to it
 		(void)records(uneven);
@@ -483,6 +509,88 @@ int main(int a_argc, char** a_argv)
 		g_hold = false;
 		idle();
 		Check(alive.expired(), "a queue that goes takes what has not begun with it");
+		{
+			// A lane is given back whatever happens to its jobs: else no later block would ever be made and its shapes would never be shown.
+			const auto done = [](const auto& a_job) {
+				for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5); !a_job->done.load(std::memory_order_acquire);) {
+					if (std::chrono::steady_clock::now() > end)
+						return false;
+					std::this_thread::yield();
+				}
+				return true;
+			};
+			Queue q;
+			q.SetInPlace(false);
+			bool all = true;
+			for (int k = 0; k < 3000 && all; ++k) {
+				const auto job = q.Add(geometry(), 1);
+				all = done(job) && job->words == want;
+				if (k % 3 == 0)
+					idle();
+			}
+			Check(all, "3000 blocks one after another through one lane: every one is made");
+			idle();
+			g_fail = true;
+			auto large = Pot(1024, false);
+			const auto big = std::make_shared<const Geometry>(Geometry{ large.p, large.i });
+			const auto starved = q.Add(big, 1);
+			const bool ended = done(starved);
+			idle();
+			g_fail = false;
+			const auto after = q.Add(geometry(), 1);
+			Check(ended && starved->words.empty() && starved->stats.records == 0 && done(after) && after->words == want, "out of memory: no records for that one, and the next is made");
+			idle();
+			g_poolThrows = true;
+			const auto here = q.Add(geometry(), 1);
+			g_poolThrows = false;
+			const auto next = q.Add(geometry(), 1);
+			Check(here->done && here->words == want && done(next), "a pool that cannot take the lane: made here, and the next has a lane again");
+			idle();
+			g_madeAt = THREAD_PRIORITY_IDLE;
+			(void)done(q.Add(big, 1));
+			idle();
+			Check(g_madeAt == THREAD_PRIORITY_NORMAL && g_left == 0, "a block is made at normal priority, and the worker has its own again after it");
+			g_madeAt = -100;
+			g_polls = 0;
+			q.Tidy();
+			const int asked = g_polls.exchange(0);
+			q.Tidy();
+			Check(asked > 0 && g_polls == 0, "ended lanes are forgotten");
+
+			g_hold = true;
+			g_started = 0;
+			std::vector<std::shared_ptr<Queue::Job>> held;
+			for (int k = 0; k < 10; ++k)
+				held.push_back(q.Add(geometry(), 2));
+			Check(g_started == 2, "no more lanes than asked for");
+			q.Clear();
+			const auto later = q.Add(geometry(), 2);
+			g_hold = false;
+			Check(done(later) && later->words == want, "a queue that was cleared goes on");
+			idle();
+			bool none = true;
+			for (const auto& j : held)
+				none = none && !j->done && j->words.empty();
+			Check(none, "what was cleared is not made");
+
+			g_hold = true;
+			std::shared_ptr<Queue::Job> orphan, left;
+			{
+				Queue d;
+				d.SetInPlace(false);
+				orphan = d.Add(geometry(), 1);
+			}
+			Queue x;
+			x.SetInPlace(false);
+			left = x.Add(geometry(), 1);
+			x.Abandon();
+			x.Clear();
+			x.Tidy();
+			g_hold = false;
+			idle();
+			Check(!orphan->done && orphan->words.empty(), "nor what is left when a queue goes");
+			Check(left->done && x.Add(geometry(), 1)->done, "an abandoned queue touches its lock no more: its lanes end by themselves");
+		}
 		g_noPool = true;
 		Queue bare, placed;
 		bare.SetInPlace(false);

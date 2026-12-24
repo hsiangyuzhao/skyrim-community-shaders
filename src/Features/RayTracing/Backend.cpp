@@ -803,6 +803,7 @@ namespace RayTracingRT
 			std::ignore = new std::shared_ptr<PsoShared>(std::move(psoShared_));  // never released here: a killed worker never drops its reference either
 			psoDeferred_ = false;
 		}
+		surfaceQueue_.Abandon();  // likewise: a worker may have died holding its lock
 		Shutdown(false);
 	}
 
