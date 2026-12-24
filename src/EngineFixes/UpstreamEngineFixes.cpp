@@ -88,6 +88,7 @@ namespace UpstreamEngineFixes
 		Status overlayStatus = Status::NotTried;
 		Status sunMaskStatus = Status::NotTried;
 		Status lodRingStatus = Status::NotTried;
+		Status treeUpdateStatus = Status::NotTried;
 
 		// ------------------------------------------------------------------ A1: sun occlusion poll (#2901)
 
@@ -120,6 +121,32 @@ namespace UpstreamEngineFixes
 			sunPollFlushByte = args + flushFlagOffset;
 			sunPollStatus = Status::Installed;
 			ApplySunPoll();
+		}
+
+		// ------------------------------------------------------------------ trees update on long frames (ours)
+
+		void InstallTreeUpdate()
+		{
+			// SE 1.5.97 0x1403DDC30, called by Main::Update (0x1405B32AB) before the frame is drawn, not while the game is paused: it moves every plant's leaf
+			// timer, sway strength and distance, for at most clamp(35 - (frame time - its own last time), 0, 1.5) ms. From 35 ms on that is nothing, and the
+			// leaves stand still. Without the subtraction it is 1.5 ms (its usual limit) on every frame. The depth prepass, the shadow maps, the opaque pass and
+			// the ray tracer all read the timer afterwards: whoever wrote it later in the frame would give them different leaves.
+			constexpr std::string_view budget =
+				"F3 0F 10 35 ?? ?? ?? ?? 0F 29 7C 24 20 F3 0F 10 3D ?? ?? ?? ?? 0F 28 C7 F3 0F 59 05 ?? ?? ?? ?? F3 0F 5C 41 7C F3 0F 5C F0 0F 2F F1";
+			constexpr std::uintptr_t budgetOffset = 0x35, subtractionOffset = 0x25;
+			constexpr std::uint8_t nop4[] = { 0x0F, 0x1F, 0x40, 0x00 };
+			if (!REL::Module::IsSE()) {
+				treeUpdateStatus = Status::Skipped;
+				return;
+			}
+			const auto code = REL::ID(26497).address() + budgetOffset;
+			if (!MatchesPattern(code, budget)) {
+				logger::warn("[Engine Fixes] Trees Update on Long Frames not applied: unexpected code at the tree update; leaves stand still on frames of 35 ms or more");
+				treeUpdateStatus = Status::CodeMismatch;
+				return;
+			}
+			REL::safe_write(code + subtractionOffset, nop4, sizeof(nop4));
+			treeUpdateStatus = Status::Installed;
 		}
 
 		// ------------------------------------------------------------------ A2: light list search (#3031)
@@ -472,6 +499,7 @@ namespace UpstreamEngineFixes
 			{ "Empty Overlay Cull Fix (official CS #3050)", &overlayStatus },
 			{ "Sun Shadow Mask Fix (official CS #2925)", &sunMaskStatus },
 			{ "LOD Blend Ring Fix (official CS #2894)", &lodRingStatus },
+			{ "Trees Update on Long Frames", &treeUpdateStatus },
 		};
 
 		void LogStatus()
@@ -489,7 +517,7 @@ namespace UpstreamEngineFixes
 	{
 		if (REL::Module::IsVR()) {
 			logger::info("[Engine Fixes] (48n) upstream engine fixes are flat-only; none installed in VR");
-			for (auto* s : { &sunPollStatus, &lightListStatus, &overlayStatus, &sunMaskStatus, &lodRingStatus })
+			for (auto* s : { &sunPollStatus, &lightListStatus, &overlayStatus, &sunMaskStatus, &lodRingStatus, &treeUpdateStatus })
 				*s = Status::Skipped;
 			return;
 		}
@@ -497,6 +525,7 @@ namespace UpstreamEngineFixes
 		InstallLightList();
 		InstallRenderPassHook();
 		InstallLodRing();
+		InstallTreeUpdate();
 		LogStatus();
 	}
 

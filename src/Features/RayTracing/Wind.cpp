@@ -355,30 +355,6 @@ namespace RayTracingWind
 		}
 	}
 
-	bool WriteTimer(RE::NiNode* a_node, float a_timer)
-	{
-		if (!a_node || !Available() || !std::isfinite(a_timer))
-			return false;
-		__try {
-			*reinterpret_cast<float*>(reinterpret_cast<std::uintptr_t>(a_node) + kNodeTimer) = a_timer;
-			return true;
-		} __except (EXCEPTION_EXECUTE_HANDLER) {
-			return false;
-		}
-	}
-
-	bool ReadFrequency(const RE::NiNode* a_node, float& o_frequency)
-	{
-		if (!a_node || !Available())
-			return false;
-		__try {
-			o_frequency = *reinterpret_cast<const float*>(reinterpret_cast<std::uintptr_t>(a_node) + kNodeFrequency);
-			return std::isfinite(o_frequency);
-		} __except (EXCEPTION_EXECUTE_HANDLER) {
-			return false;
-		}
-	}
-
 	bool ReadDrawWindTimers(float o_timers[2])
 	{
 		float tree[4];

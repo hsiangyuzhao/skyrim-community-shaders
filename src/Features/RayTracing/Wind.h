@@ -80,13 +80,9 @@ namespace RayTracingWind
 	[[nodiscard]] bool TreeAnimsEnabled();
 	[[nodiscard]] Stats GetStats();
 
-	/// (47q) The node's leaf timer (+0x164): read / written (SEH-guarded; false = refused). "Keep Leaves Moving on Long Frames": the
-	/// game does not advance its leaf timers on a frame of 35 ms or more (trace-20261020-164255: every frame with eng_dt < 35 ms
-	/// refit, none at 35.2 ms and up, the same frame's dt); the scene advances the frozen ones of its swaying plants itself.
+	/// The node's leaf timer (+0x164; SEH-guarded, false = refused). Only the game writes it, in its own update before the frame is drawn (on long frames too:
+	/// UpstreamEngineFixes, Trees Update on Long Frames).
 	bool ReadTimer(const RE::NiNode* a_node, float& o_timer);
-	bool WriteTimer(RE::NiNode* a_node, float a_timer);
-	/// (47r) The leaf node's frequency (BSLeafAnimNode +0x160; SEH: false when it cannot be read or is not finite).
-	bool ReadFrequency(const RE::NiNode* a_node, float& o_frequency);
 	/// (54a) The Lighting VS's WindTimers (x = 6 x node +0x164, y = 6 x node +0x168) as the engine's SetupGeometry just wrote them
 	/// for this draw (SE 1.5.97 0x1412F510A-0x1412F5142: .y is the node's timer at its previous Lighting SetupGeometry, after which
 	/// the engine copies +0x164 into +0x168). False when they cannot be read. Call right after the engine's SetupGeometry.

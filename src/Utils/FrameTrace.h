@@ -246,16 +246,12 @@ namespace Util::FrameTrace
 		int64_t windInRadius = -1, windSources = -1, windBuilds = -1, windRefitVertices = -1;
 		float windRadius = -1.0f;
 		// (47q) The NPC rule: NPCs traced with their body only (-1 = characters not traced); tiny face
-		// parts left out (session total, -1 = off); Keep Leaves Moving: leaf timers advanced this frame (-1 = sway off); static chunks:
+		// parts left out (session total, -1 = off); static chunks:
 		// captured exterior cells, chunk BLASes per cell, their pairwise overlap (intersection volume / summed volume; -1 = none).
 		int npcBodyOnly = -1;
 		int64_t skipTinyFace = -1;
-		int windCatchups = -1;
 		int chunkCells = -1;
 		float chunksPerCell = -1.0f, chunkOverlap = -1.0f;
-		// (47r) Keep Leaves Moving: leaf timers frozen this frame without any rate (left as they were), catch-ups at the shared rate
-		// (-1 = sway off).
-		int windFrozenUnlearned = -1, windSharedCatchups = -1;
 		// (47u) Start Sun Trace Earlier: 1 = RTAO's normal prep ran behind the ready signal, 0 = before it (47t order), -1 = none / off.
 		// Skip Updates That Cannot Affect the Image (-1 = off): plant refits skipped, plants refit late (reachable after all), NPCs
 		// culled, 1 = this frame's characters were redone without culling. (48o) Both always on.

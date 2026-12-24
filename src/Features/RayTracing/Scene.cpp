@@ -3168,44 +3168,15 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 		return late;
 	}
 
-	void Scene::UpdateWindPoses(RayTracingRT::Backend& a_backend, std::uint32_t a_frame, bool a_keepMoving, float a_dt, bool a_learnAnyFrame,
-		const RayTracingRelevance::Region* a_relevance)
+	void Scene::UpdateWindPoses(RayTracingRT::Backend& a_backend, std::uint32_t a_frame, const RayTracingRelevance::Region* a_relevance)
 	{
-		if (windInstances_.empty()) {
-			windClocks_.clear();
+		if (windInstances_.empty())
 			return;
-		}
 		if (a_frame != windPoseStatsFrame_) {
 			windPoseStatsFrame_ = a_frame;
 			windCulled_ = 0;  // (47u)
 			windStats_.poses = windStats_.poseFaults = 0;
-			windStats_.catchups = windStats_.frozenUnlearned = 0;
-			windStats_.catchupsShared = 0;  // (47r)
-			// Nodes not visited for a while (their plants left the radius) are forgotten.
-			if (windClocks_.size() > windInstances_.size() * 2 + 256) {
-				for (auto it = windClocks_.begin(); it != windClocks_.end();) {
-					if (a_frame - it->second.frame > 600u)
-						it = windClocks_.erase(it);
-					else
-						++it;
-				}
-			}
 		}
-		// (47q) Keep Leaves Moving on Long Frames. The game advances a leaf node's timer before the frame's Early Prep, except on a frame of
-		// 35 ms or more (then it stays as it was: leaves, their shadow maps and the RT shadow freeze). Per node (once per frame): an advance
-		// since our last visit is the game's own (our writes are in `last`): its rate per second of game time is learned there (frames
-		// under kFreezeDt only); a timer still at `last` on a frame of at least kFreezeDt is advanced by rate x dt here, before the draws.
-		constexpr float kFreezeDt = 0.0345f;
-		constexpr float kLearnMinDt = 0.001f;
-		const bool longFrame = a_keepMoving && a_dt >= kFreezeDt && a_dt < 1.0f;
-		// (47r) "Learn on Any Frame": every advance the game makes is learned (whatever the frame time: at a steady 35-37 ms the game
-		// advances only on the odd shorter frame, and 47q learned only below 34.5 ms, so those plants never learned). Off = 47q.
-		const bool learnFrame = a_learnAnyFrame ? (a_dt >= kLearnMinDt && a_dt < 1.0f) : (a_dt >= kLearnMinDt && a_dt < kFreezeDt);
-		// (47r) The shared rate (from last frame's learned plants) for plants without their own: 1 = k x the node's frequency, 2 one rate.
-		const int sharedMode = a_learnAnyFrame ? windSharedMode_ : 0;
-		const float sharedValue = windSharedValue_;
-		windStats_.sharedMode = sharedMode;
-		windStats_.sharedValue = sharedMode != 0 ? sharedValue : 0.0f;
 		const auto globals = RayTracingWind::FrameGlobals(a_frame);
 		for (auto& [handle, instance] : windInstances_) {
 			if (instance.poseFrame == a_frame)
@@ -3215,53 +3186,6 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 			RE::NiNode* node = RayTracingWind::LeafNodeOf(instance.geometry.get());
 			if (node != instance.node.get())
 				instance.node.reset(node);
-			float timer;
-			if (node && RayTracingWind::ReadTimer(node, timer)) {
-				auto& clock = windClocks_[node];
-				if (clock.frame != a_frame) {
-					const bool consecutive = clock.frame != UINT32_MAX && clock.frame + 1 == a_frame;
-					if (consecutive && timer != clock.last) {
-						const float rate = (timer - clock.last) / std::max(a_dt, kLearnMinDt);
-						const bool plausible = std::isfinite(rate) && rate > 0.0f && rate < 1000.0f &&
-						                       (clock.learned < 3 || (rate > clock.rate * 0.5f && rate < clock.rate * 2.0f));
-						if (learnFrame && plausible) {
-							clock.rate = clock.learned == 0 ? rate : clock.rate * 0.8f + rate * 0.2f;
-							clock.learned = std::min(clock.learned + 1, 1000u);
-							if (a_learnAnyFrame) {
-								float frequency = 0.0f;
-								clock.frequency = RayTracingWind::ReadFrequency(node, frequency) ? frequency : 0.0f;
-							}
-						}
-					} else if (consecutive && longFrame) {
-						float useRate = clock.learned > 0 && clock.rate > 0.0f ? clock.rate : 0.0f;
-						bool shared = false;
-						if (useRate <= 0.0f && sharedMode != 0) {
-							// (47r) No rate of its own yet: the one the other plants share (only while they agree; see the end).
-							float frequency = 0.0f;
-							if (sharedMode == 2)
-								useRate = sharedValue;
-							else if (RayTracingWind::ReadFrequency(node, frequency) && frequency > 0.0f)
-								useRate = sharedValue * frequency;
-							shared = useRate > 0.0f && std::isfinite(useRate) && useRate < 1000.0f;
-							if (!shared)
-								useRate = 0.0f;
-						}
-						if (useRate > 0.0f) {
-							const float advanced = timer + useRate * a_dt;
-							if (RayTracingWind::WriteTimer(node, advanced)) {
-								timer = advanced;
-								++windStats_.catchups;
-								if (shared)
-									++windStats_.catchupsShared;
-							}
-						} else {
-							++windStats_.frozenUnlearned;
-						}
-					}
-					clock.last = timer;
-					clock.frame = a_frame;
-				}
-			}
 			RayTracingWind::Pose pose;
 			if (!RayTracingWind::Evaluate(node, globals, pose)) {
 				++windStats_.poseFaults;
@@ -3297,47 +3221,6 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 			a_backend.SetWindCull(handle, cull);
 			windCulled_ += cull ? 1u : 0u;
 		}
-		if (a_learnAnyFrame)
-			UpdateWindSharedRate();
-	}
-
-	void Scene::UpdateWindSharedRate()
-	{
-		// (47r) The shared rate for plants that never learned their own, from the plants that did (3 learns or more): k = rate / frequency
-		// when those agree within 10 % (interquartile range over the median), else one rate for all when the rates agree, else none (such
-		// plants stay frozen on long frames, as in 47q). At least 4 plants. Robust: medians and quartiles, not means.
-		windShareK_.clear();
-		windShareRate_.clear();
-		for (const auto& [node, clock] : windClocks_) {
-			if (clock.learned < 3 || !(clock.rate > 0.0f))
-				continue;
-			windShareRate_.push_back(clock.rate);
-			if (clock.frequency > 0.0f)
-				windShareK_.push_back(clock.rate / clock.frequency);
-		}
-		constexpr std::size_t kMinPlants = 4;
-		constexpr float kAgree = 0.1f;
-		auto spread = [](std::vector<float>& a_v, float& o_median) {
-			std::sort(a_v.begin(), a_v.end());
-			const std::size_t n = a_v.size();
-			o_median = a_v[n / 2];
-			const float q1 = a_v[n / 4], q3 = a_v[(3 * n) / 4];
-			return o_median > 0.0f ? (q3 - q1) / o_median : 1e30f;
-		};
-		int mode = 0;
-		float value = 0.0f;
-		float kMedian = 0.0f, rMedian = 0.0f;
-		const float kSpread = windShareK_.size() >= kMinPlants ? spread(windShareK_, kMedian) : 1e30f;
-		const float rSpread = windShareRate_.size() >= kMinPlants ? spread(windShareRate_, rMedian) : 1e30f;
-		if (kSpread <= kAgree && kSpread <= rSpread) {
-			mode = 1;
-			value = kMedian;
-		} else if (rSpread <= kAgree) {
-			mode = 2;
-			value = rMedian;
-		}
-		windSharedMode_ = mode;
-		windSharedValue_ = value;
 	}
 
 	// ---- (54b) Scene snapshot: reflection material inputs (raw: the readers AcquireShapeMaterial / AcquireTerrainMaterial use) ---------------

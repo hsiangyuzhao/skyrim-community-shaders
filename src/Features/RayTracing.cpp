@@ -1617,9 +1617,7 @@ void RayTracing::FillWind(RayTracingRT::FrameInput& a_input)
 	(void)a_input;
 	if (!scene.SwayActive() || !globals::state || !backend.IsReady())
 		return;
-	// (47q) Keep Leaves Moving on Long Frames: this frame's game time step (0 while the game is paused: nothing advanced).
-	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
-	scene.UpdateWindPoses(backend, globals::state->frameCount, true, paused ? 0.0f : RE::GetSecondsSinceLastFrame(), true, CurrentRelevance());
+	scene.UpdateWindPoses(backend, globals::state->frameCount, CurrentRelevance());
 }
 
 bool RayTracing::SkinsWanted() const { return backend.SkinAvailable() && (settings.Characters || !scene.SkinnedRefs().empty()); }
@@ -3550,9 +3548,6 @@ void RayTracing::PublishCpuSplit()
 			detail.windBuilds = activeThisFrame || earlyThisFrame ? ws.buildsLastFrame : 0;
 			detail.windRefitVertices = activeThisFrame || earlyThisFrame ? static_cast<std::int64_t>(ws.refitVerticesLastFrame) : 0;
 			detail.windRadius = sw.radius;
-			detail.windCatchups = static_cast<int>(sw.catchups);  // (47q)
-			detail.windFrozenUnlearned = static_cast<int>(sw.frozenUnlearned);  // (47r)
-			detail.windSharedCatchups = static_cast<int>(sw.catchupsShared);
 		}
 		// (47q) The NPC rule and tiny face parts (characters traced), static chunks (a statistic, refreshed every 120 frames).
 		if (SkinsWanted()) {

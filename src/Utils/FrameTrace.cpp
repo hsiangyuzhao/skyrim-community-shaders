@@ -1327,11 +1327,8 @@ namespace Util::FrameTrace
 				out << "#   job of ours ran is another GPU user taking the GPU (another queue or process), not our work.\n";
 				out << "#   (47q) The usual GPU work is the median of the last 64 frames (it re-learns after a change, never freezes low).\n";
 				out << "# (47q) rt_npc_body_only = NPCs traced with their body only (the NPC rule);\n";
-				out << "#   rt_skip_tiny_face = tiny face parts left out (session); rt_wind_catchup = leaf timers the game\n";
-				out << "#   froze on this long frame (35 ms+) and Keep Leaves Moving advanced; rt_chunk_cells / rt_chunks_per_cell / rt_chunk_overlap =\n";
+				out << "#   rt_skip_tiny_face = tiny face parts left out (session); rt_chunk_cells / rt_chunks_per_cell / rt_chunk_overlap =\n";
 				out << "#   captured exterior cells, static chunk BLASes per cell, their boxes' pairwise overlap (intersection / summed volume, 0 = disjoint).\n";
-				out << "# (47r) rt_wind_frozen_unlearned = leaf timers the game froze on this long frame that had no rate to advance them (no own rate,\n";
-				out << "#   no shared one); rt_wind_shared = of rt_wind_catchup, those advanced at the rate the other plants share (Learn on Any Frame).\n";
 				out << "# (47u) rt_early_normal = Start Sun Trace Earlier: 1 = RTAO's normal prep ran behind the signal the sun trace waits for, 0 = before\n";
 				out << "#   it (47t order: first frames, size changes), -1 = no normal prep / switch off. rt_rel_* = Skip Updates That Cannot Affect the\n";
 				out << "#   Image (-1 = off): rt_rel_wind_culled = plant refits skipped (no ray could reach them), rt_rel_wind_late = plants culled at the\n";
@@ -1513,8 +1510,7 @@ namespace Util::FrameTrace
 					   "pacer_learned_cap_ms,pacer_learned_cut_ms,"  // (47m)
 					   "rt_wind_in_radius,rt_wind_sources,rt_wind_builds,rt_wind_refit_verts,rt_wind_radius,"  // (47n)
 					   "gpu_spike_ms,jobs,"  // (47p)
-					   "rt_npc_body_only,rt_skip_tiny_face,rt_wind_catchup,rt_chunk_cells,rt_chunks_per_cell,rt_chunk_overlap,"  // (47q)
-					   "rt_wind_frozen_unlearned,rt_wind_shared,"  // (47r)
+					   "rt_npc_body_only,rt_skip_tiny_face,rt_chunk_cells,rt_chunks_per_cell,rt_chunk_overlap,"  // (47q)
 					   "rt_early_normal,rt_rel_wind_culled,rt_rel_wind_late,rt_rel_npc_culled,rt_rel_fallback,"  // (47u) (48o) rt_chunk_spatial, 47w rt_sm_* dropped
 					   "rt_refl_gpu_ms,rt_refl_traced_pct,"  // (48a)
 					   "rt_pl_extra_pct,"  // (48c)
@@ -1749,14 +1745,11 @@ namespace Util::FrameTrace
 					// (47p) GPU spike and our periodic jobs, after rt_wind_radius (the old last column).
 					extra.pop_back();
 					extra += std::format(",{:.3f},{}\n", r.gpuSpikeMs, JobNames(r.jobs));
-					// (47q) The NPC rule, tiny face parts, Keep Leaves Moving, static chunks, after jobs (the old last column).
+					// (47q) The NPC rule, tiny face parts, static chunks, after jobs (the old last column).
 					extra.pop_back();
-					extra += std::format(",{},{},{},{},{:.2f},{:.3f}\n", r.rt.npcBodyOnly, r.rt.skipTinyFace, r.rt.windCatchups, r.rt.chunkCells,
+					extra += std::format(",{},{},{},{:.2f},{:.3f}\n", r.rt.npcBodyOnly, r.rt.skipTinyFace, r.rt.chunkCells,
 						r.rt.chunksPerCell, r.rt.chunkOverlap);
-					// (47r) Keep Leaves Moving (frozen without a rate, at the shared rate), after rt_chunk_overlap.
-					extra.pop_back();
-					extra += std::format(",{},{}\n", r.rt.windFrozenUnlearned, r.rt.windSharedCatchups);
-					// (47u) after rt_wind_shared (the old last column; 47v removed 47r's pacer_repeat_fed and 47s / 47t's rt_ac_* / rt_omm_*).
+					// (47u) after rt_chunk_overlap (the old last column; 47v removed 47r's pacer_repeat_fed and 47s / 47t's rt_ac_* / rt_omm_*).
 					extra.pop_back();
 					extra += std::format(",{},{},{},{},{}\n", r.rt.earlyNormal, r.rt.relWindCulled, r.rt.relWindLate, r.rt.relNpcCulled, r.rt.relFallback);
 					// (48a) RT reflections step 1, after rt_rel_fallback ((48o) rt_chunk_spatial and the 47w rt_sm_* columns are gone).

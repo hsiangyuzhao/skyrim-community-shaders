@@ -592,8 +592,7 @@ void RayTracing::DrawObjectRows()
 			ImGui::Text("  No effect while the leaves are not ray traced (Trees and Plants: Shadow map or Trunks only).");
 		}
 		ImGui::EndDisabled();
-		// (47q) Keep Leaves Moving on Long Frames, (47r) Learn on Any Frame: (48o) fixed on (no switches). The sway stats line is in
-		// Developer (main page).
+		// The sway stats line is in Developer (main page).
 		if (!windOffReason.empty())
 			RtErrorLine("Sway in RT Shadows was switched off automatically", windOffReason);
 		ImGui::Unindent();

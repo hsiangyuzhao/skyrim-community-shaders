@@ -323,8 +323,6 @@ namespace RayTracingScene
 				if (RayTracingSnapshot::SafeCopy(&previous, reinterpret_cast<const std::uint8_t*>(instance.node.get()) + 0x168, sizeof(previous)))
 					w["previous"] = json{ { "nodeTimer", previous }, { "windTimerY", previous * 6.0f },
 						{ "note", "TreeParams of the previous frame are not stored by the engine; magnitude / amplitude / frequency assumed unchanged" } };
-				if (auto it = windClocks_.find(instance.node.get()); it != windClocks_.end())
-					w["clock"] = json{ { "last", it->second.last }, { "rate", it->second.rate }, { "frame", it->second.frame }, { "learned", it->second.learned } };
 			}
 			instances.push_back(std::move(w));
 		}
