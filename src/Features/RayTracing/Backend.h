@@ -89,6 +89,8 @@ namespace RayTracingRT
 		double colorSum[3] = { 0.0, 0.0, 0.0 };
 		double colorVertices = 0.0;
 		double plainVertices = 0.0;
+		/// Built after everything in the queue that does not wait, whenever that came (a chunk of a cell captured anew: the old one stands meanwhile).
+		bool waits = false;
 		/// (53o) The average as RGB8 | 1 << 24 (InstanceAttrs.w; TraceReflectCS), 0 = none.
 		[[nodiscard]] std::uint32_t AverageColor() const
 		{

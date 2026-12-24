@@ -1468,6 +1468,8 @@ private:
 	bool charactersUpdatedEarly = false;  // characters.Update / CollectDraws already ran this frame
 	float earlyCpuMs = 0.0f;           // CPU of RunEarlyPrep this frame
 	std::uint64_t earlyRan = 0;        // bit n: the early step went out n + 1 traced frames ago
+	/// The scene's update, with a_captureMs of CPU for captures; nothing new is captured past the memory budget (it keeps its shadow-map shadows).
+	void UpdateScene(float a_captureMs);
 	[[nodiscard]] float EarlyPrepShare() const { return static_cast<float>(std::popcount(earlyRan)) / 64.0f; }
 	float earlyCharactersMs = 0.0f;
 	std::int64_t frameStart = 0;

@@ -570,6 +570,7 @@ namespace RayTracingSceneCore
 			shapes.clear();
 			return;
 		}
+		current->waits = a_cell.waits;
 		const auto handle = a_backend.CreateBlas(std::move(current));
 		if (handle != RayTracingRT::kInvalidBlas) {
 			a_cell.blas.push_back(handle);

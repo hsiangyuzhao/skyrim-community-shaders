@@ -15,12 +15,27 @@ namespace RayTracingStaticMerge
 	inline constexpr std::uint32_t kApartFrames = 1200;  // many still apart this long after the capture: said in the log and the menu
 	inline constexpr std::uint32_t kApartStatics = 64;   // ... many: so many, and a quarter of those in the chunks
 
+	// A capture anew needs memory for the cell twice until it takes over. It begins with room to spare, and is given up before it takes what the arrivals need
+	// (the old capture goes on standing), or when it could not take over for long. Then it is tried again, each time after twice as long.
+	inline constexpr float kRoomToBegin = 0.90f;           // of the acceleration structures' memory budget in use, at most
+	inline constexpr float kRoomToGoOn = 0.97f;
+	inline constexpr std::uint32_t kReadyFrames = 600;     // after its capture: then what is not ready will hardly ever be
+	inline constexpr std::uint32_t kMostDoublings = 5;
+
+	/// A cell last captured at a_captured, its a_givenUp captures anew since given up, the last at a_lastTry: may it be captured anew now?
+	[[nodiscard]] inline bool MayBegin(std::uint32_t a_frame, std::uint32_t a_captured, std::uint32_t a_lastTry, std::uint32_t a_givenUp, float a_memoryUsed)
+	{
+		return a_memoryUsed <= kRoomToBegin && a_frame - a_captured >= kSettledFrames &&
+		       (a_givenUp == 0 || a_frame - a_lastTry >= (kSettledFrames << std::min(a_givenUp, kMostDoublings)));
+	}
+
 	/// One captured cell. late and apart are counted anew every frame.
 	struct State
 	{
 		std::uint32_t late = 0;         // its statics with instances of their own only because they came after its capture
 		std::uint32_t apart = 0;        // all its statics with instances of their own (also those whose parts move, or that the game hides and shows)
-		std::uint32_t merges = 0;       // captures for the sake of the late ones
+		std::uint32_t merges = 0;       // captures for the sake of the late ones that took over (one given up is not one of them)
+		bool merging = false;           // one is under way
 		std::uint32_t lastArrival = 0;  // frame
 		bool told = false;              // the log line of kApartFrames
 

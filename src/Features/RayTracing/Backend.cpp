@@ -5281,7 +5281,12 @@ namespace RayTracingRT
 			}
 		}
 		blas.geometry = std::move(a_geometry);
-		buildQueue_.push_back(handle);
+		// In turn, but whatever waits (ChunkGeometry::waits) stays behind all the rest.
+		auto at = buildQueue_.end();
+		if (!blas.geometry->waits)
+			while (at != buildQueue_.begin() && blas_[*std::prev(at)].geometry && blas_[*std::prev(at)].geometry->waits)
+				--at;
+		buildQueue_.insert(at, handle);
 		++stats_.blasQueued;
 		return handle;
 	}

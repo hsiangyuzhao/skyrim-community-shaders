@@ -21,7 +21,6 @@ namespace RayTracingScene
 		using RayTracingSceneCore::kChunkTriangles;  // (S1.1a) SceneCore.h
 		constexpr std::size_t kValidatePerFrame = 384;
 		constexpr std::uint32_t kSettleFrames = 30;     // a new cell waits this long before its capture starts
-		constexpr std::uint32_t kRecaptureFrames = RayTracingStaticMerge::kSettledFrames;  // a changed cell is captured again at most this often
 
 		std::int64_t Qpc()
 		{
@@ -2029,7 +2028,6 @@ RE::BSGeometry* a_geometry)
 
 	void Scene::Relieve(const RayTracingRT::Backend& a_backend)
 	{
-		constexpr std::uint32_t kPatience = 600;  // after its capture: then what is not ready will hardly ever be
 		std::erase_if(next_, [&](std::unique_ptr<Cell>& a_next) {
 			const auto live = std::find_if(cells_.begin(), cells_.end(), [&](const auto& a_cell) { return a_cell->cell == a_next->cell; });
 			for (auto& shape : a_next->ownShapes)
@@ -2037,10 +2035,14 @@ RE::BSGeometry* a_geometry)
 			if (!hold_ && Built(a_backend, *a_next))
 				SettleCell(a_backend, **live);  // what it stands for in this frame, not in the last one
 			if (!Relievable(a_backend, **live, *a_next)) {
-				if (hold_ || !Built(a_backend, *a_next) || currentFrame_ - a_next->completedFrame < kPatience)
+				if (hold_ || a_next->gathering || currentFrame_ - a_next->completedFrame < RayTracingStaticMerge::kReadyFrames)
 					return false;
-				++stats_.reliefsForced;
-				logger::warn("[RayTracing] Cell {:08X}: its new capture takes over although something the old one stands for is not ready", a_next->formID);
+				GiveUp(std::move(a_next), "something the old one stands for is not ready in it");
+				return true;
+			}
+			if (const auto it = merge_.find(a_next->cell); it != merge_.end() && std::exchange(it->second.merging, false)) {
+				++it->second.merges;
+				++stats_.staticMerges;
 			}
 			LeaveStage(**live);
 			// The land does not change with the statics: its BLAS goes on.
@@ -2055,6 +2057,21 @@ RE::BSGeometry* a_geometry)
 			*live = std::move(a_next);
 			return true;
 		});
+	}
+
+	void Scene::GiveUp(std::unique_ptr<Cell> a_next, const char* a_why)
+	{
+		const auto live = std::find_if(cells_.begin(), cells_.end(), [&](const auto& a_cell) { return a_cell->cell == a_next->cell; });
+		if (live != cells_.end()) {
+			(*live)->replacing = false;  // (what made it dirty is found again: a baked reference's change by the sample of references, late statics by Due)
+			++(*live)->givenUp;
+			(*live)->lastTry = currentFrame_;
+		}
+		if (const auto it = merge_.find(a_next->cell); it != merge_.end())
+			it->second.merging = false;
+		if (++stats_.anewGivenUp <= 16)
+			logger::info("[RayTracing] Cell {:08X}: its capture anew is given up ({}); the one there is stays, tried again later", a_next->formID, a_why);
+		retiring_.push_back(std::move(a_next));  // (it was never on the stage: only released)
 	}
 
 	void Scene::CountStatics()
@@ -2099,8 +2116,9 @@ RE::BSGeometry* a_geometry)
 		}
 	}
 
-	void Scene::TakeArrivals(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes)
+	bool Scene::TakeArrivals(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes)
 	{
+		bool any = false;
 		// 1. Every captured object, every frame: still enabled, same 3D, still in a captured cell?
 		//    Otherwise it retires (traced this frame, released in EndFrame); a changed one is
 		//    captured again below (its new 3D is a load event).
@@ -2125,8 +2143,10 @@ RE::BSGeometry* a_geometry)
 				const bool shows = Unhidden(object->hidden);
 				if (shows && object->isStatic)
 					own->second.late = false;  // it comes and goes: instances of its own for good
-				if (shows || (object->starved && a_allowNewMeshes && Qpc() < a_deadline))
+				if (shows || (object->starved && a_allowNewMeshes && Qpc() < a_deadline)) {
 					CaptureShapes(a_backend, *object, a_allowNewMeshes);
+					any = true;
+				}
 				keep.push_back(std::move(object));
 			}
 			objects_ = std::move(keep);
@@ -2138,18 +2158,25 @@ RE::BSGeometry* a_geometry)
 		for (std::uint32_t taken = 0; !loaded_.empty() && (taken == 0 || Qpc() < a_deadline); ++taken) {
 			const auto ref = std::move(loaded_.front());
 			loaded_.pop_front();
-			CaptureRef(a_backend, ref, a_allowNewMeshes);
+			any = CaptureRef(a_backend, ref, a_allowNewMeshes) || any;
 		}
+		return any;
 	}
 
-	void Scene::TakeCellRefs(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes)
+	bool Scene::TakeCellRefs(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes)
 	{
+		const bool any = !cellRefs_.empty();
 		// The references of cells that completed (the cell's own list, read when it completed: whatever was loaded before or while it was captured).
 		while (!cellRefs_.empty() && Qpc() < a_deadline) {
 			const auto ref = std::move(cellRefs_.front());
 			cellRefs_.pop_front();
 			CaptureRef(a_backend, ref, a_allowNewMeshes);
 		}
+		return any;
+	}
+
+	void Scene::CheckRefs(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes)
+	{
 		// The check: a slice of the captured cells' references per frame; one it finds missing is taken and counted (expected 0).
 		if (cellRefs_.empty() && !cells_.empty()) {
 			constexpr std::size_t kCheckPerFrame = 128;
@@ -2168,7 +2195,78 @@ RE::BSGeometry* a_geometry)
 				}
 			}
 		}
+	}
 
+	Scene::Cell* Scene::NearestToCapture() const
+	{
+		RE::NiPoint3 eye{};
+		auto* eyePlayer = transition_ ? RE::PlayerCharacter::GetSingleton() : nullptr;
+		if (eyePlayer)
+			eye = eyePlayer->GetPosition();  // (46k) behind the loading screen the camera is still at the place left
+		else if (const auto worldCamera = UpscalingCamera::GetWorldCamera(); worldCamera.rootCamera)  // (54o) the world camera (off: the root node, as before)
+			eye = worldCamera.rootPosition;
+		Cell* nearest = nullptr;
+		float best = FLT_MAX;
+		for (const auto& cell : cells_) {
+			// (46g) While a transition holds the hand-off the destination is loaded already: a short settle.
+			if (!cell->gathering || currentFrame_ - cell->seenFrame < (hold_ ? 3u : kSettleFrames))
+				continue;
+			const float dx = (static_cast<float>(cell->x) + 0.5f) * kCellUnits - eye.x;
+			const float dy = (static_cast<float>(cell->y) + 0.5f) * kCellUnits - eye.y;
+			const float d = dx * dx + dy * dy;
+			if (d < best) {
+				best = d;
+				nearest = cell.get();
+			}
+		}
+		return nearest;
+	}
+
+	void Scene::Capture(RayTracingRT::Backend& a_backend, float a_budgetMs, std::int64_t a_deadline)
+	{
+		// The order, and what each has: one budget (a_deadline) for all of them, in turn.
+		//   1. arrivals: what became of the captured objects, parts that show, references whose 3D the game set (one a frame at least)
+		//   2. cells captured for the first time, nearest first
+		//   3. the objects of the cells that completed, then the check
+		//   4. cells captured anew: only while nothing of 1 to 3 waits, here or in the backend's queue of builds; what is left of the budget. They wait else.
+		const bool allowNew = a_budgetMs > 0.0f;
+		std::int64_t at = Qpc();
+		const auto lap = [&]() {
+			const std::int64_t now = Qpc();
+			return static_cast<float>(static_cast<double>(now - std::exchange(at, now)) * QpcMs());
+		};
+		// (S1.4a C3, fix SF2) The sub-lap sessions span rt_gather (2 and 4): read + proc + commit = rt_gather.
+		RayTracingRT::Laps::State gatherLaps;
+
+		bool busy = TakeArrivals(a_backend, a_deadline, allowNew);
+		times_.objects += lap();
+		{
+			RayTracingRT::Laps::Session session(gatherLaps);
+			while (Qpc() < a_deadline) {
+				auto* cell = NearestToCapture();
+				if (!cell)
+					break;
+				busy = true;
+				if (!Gather(a_backend, *cell, a_deadline))
+					break;
+			}
+		}
+		times_.gather += lap();
+		busy = TakeCellRefs(a_backend, a_deadline, allowNew) || busy;
+		CheckRefs(a_backend, a_deadline, allowNew);
+		times_.objects += lap();
+		if (!next_.empty() && loaded_.empty() && cellRefs_.empty() && !NearestToCapture() && a_backend.QueuedBuilds() == 0) {
+			// (nothing of 1 to 3 at all in this frame: a quarter of the budget at least, whatever the walk over the scene took of it)
+			const std::int64_t deadline = busy ? a_deadline : std::max(a_deadline, Qpc() + static_cast<std::int64_t>(static_cast<double>(a_budgetMs) * 0.25 / QpcMs()));
+			RayTracingRT::Laps::Session session(gatherLaps);
+			for (auto& cell : next_)
+				if (cell->gathering && (Qpc() >= deadline || !Gather(a_backend, *cell, deadline)))
+					break;
+		}
+		times_.gather += lap();
+		times_.gatherRead = RayTracingRT::Laps::Ms(gatherLaps, RayTracingRT::Laps::Read);
+		times_.gatherProcess = RayTracingRT::Laps::Ms(gatherLaps, RayTracingRT::Laps::Process);
+		times_.gatherCommit = RayTracingRT::Laps::Ms(gatherLaps, RayTracingRT::Laps::Commit);
 	}
 
 	void Scene::SettleObjects(const RayTracingRT::Backend& a_backend)
@@ -2348,7 +2446,7 @@ RE::BSGeometry* a_geometry)
 		return true;
 	}
 
-	void Scene::Update(RayTracingRT::Backend& a_backend, float a_budgetMs, std::uint32_t a_frame)
+	void Scene::Update(RayTracingRT::Backend& a_backend, float a_budgetMs, std::uint32_t a_frame, float a_memoryUsed)
 	{
 		const std::int64_t frameStart = Qpc();
 		recordClock_.Frame();  // (S1.1 review SF1)
@@ -2429,6 +2527,9 @@ RE::BSGeometry* a_geometry)
 			retiring_.push_back(std::move(a_next));  // its cell is gone (it was never on the stage: only released)
 			return true;
 		});
+		if (a_memoryUsed > RayTracingStaticMerge::kRoomToGoOn)  // what is left is the arrivals'
+			for (auto& entry : std::exchange(next_, {}))
+				GiveUp(std::move(entry), "memory");
 
 		// 2. Changes inside captured cells (landscape rebuilt, a captured reference got new 3D or
 		// was enabled / disabled) mark the cell dirty; a sample of references is checked per frame.
@@ -2465,26 +2566,28 @@ RE::BSGeometry* a_geometry)
 				}
 				validationCursor_ += window;
 			}
+			const auto mayBegin = [&](const Cell& a_cell) {
+				return a_budgetMs > 0.0f && RayTracingStaticMerge::MayBegin(a_frame, a_cell.completedFrame, a_cell.lastTry, a_cell.givenUp, a_memoryUsed);
+			};
 			// Statics that came after their cell's capture: one capture for all of them once no more come (StaticMerge.h).
 			for (const auto& cell : cells_) {
 				const auto it = merge_.find(cell->cell);
-				if (it == merge_.end() || cell->gathering || cell->dirty || cell->replacing || hold_ || transition_ || a_budgetMs <= 0.0f ||
-					!it->second.Due(a_frame, cell->completedFrame))
+				if (it == merge_.end() || cell->gathering || cell->dirty || cell->replacing || hold_ || transition_ ||
+					!it->second.Due(a_frame, cell->completedFrame) || !mayBegin(*cell))
 					continue;  // (behind a loading screen nothing is seen of it: afterwards)
 				cell->dirty = true;
-				++it->second.merges;
-				++stats_.staticMerges;
+				it->second.merging = true;
 				logger::info("[RayTracing] Cell {:08X}: {} statics came after its capture ({} in its chunks): captured anew with them ({} of at most {})", cell->formID,
-					it->second.late, cell->bakedRefs, it->second.merges, RayTracingStaticMerge::kMaxMerges);
+					it->second.late, cell->bakedRefs, it->second.merges + 1, RayTracingStaticMerge::kMaxMerges);
 			}
-			// Recaptured no more often than every kRecaptureFrames per cell: a cell whose 3D is still
+			// Recaptured no more often than MayBegin says, per cell: a cell whose 3D is still
 			// streaming in settles first instead of being rebuilt for every object that appears.
 			// (45e) The old capture stays live (traced, its casters left out of the shadow map) until
 			// the new one relieves it (Relieve). Releasing it at once
 			// left a hole -- no ray-traced shadow and, where the filter had already dropped the
 			// casters, no shadow at all -- for the settle + capture + build time of the cell.
 			for (auto& cell : cells_) {
-				if (!cell->dirty || cell->replacing || a_frame - cell->completedFrame < kRecaptureFrames)
+				if (!cell->dirty || cell->replacing || !mayBegin(*cell))
 					continue;
 				++stats_.recaptures;
 				++times_.recaptures;
@@ -2496,6 +2599,7 @@ RE::BSGeometry* a_geometry)
 				entry->x = cell->x;
 				entry->y = cell->y;
 				entry->interior = cell->interior;  // (46c)
+				entry->waits = true;
 				next_.push_back(std::move(entry));  // (its 3D has settled: captured right away)
 			}
 		}
@@ -2564,56 +2668,12 @@ RE::BSGeometry* a_geometry)
 		stats_.cellsUntracked = untracked;
 		stats_.cellsNotAttached = notAttached;
 
-		// 4. Objects: what became of the captured ones, and what arrived. Before the cells: a cell being captured takes all the time it gets.
+		// 4. - 5. Objects and cells: what is captured in this frame.
+		times_.gridDiff = static_cast<float>(static_cast<double>(Qpc() - frameStart) * QpcMs());
 		const std::int64_t deadline = frameStart + static_cast<std::int64_t>(static_cast<double>(a_budgetMs) / QpcMs());
-		const std::int64_t arrivalsStart = Qpc();
-		TakeArrivals(a_backend, deadline, a_budgetMs > 0.0f);
-
-		const std::int64_t gatherStart = Qpc();
-		times_.objects = static_cast<float>(static_cast<double>(gatherStart - arrivalsStart) * QpcMs());
-		// (S1.4a C3, fix SF2) The sub-lap session spans exactly rt_gather (gatherStart .. registrationStart): read + proc + commit = rt_gather.
-		RayTracingRT::Laps::State gatherLaps;
-		RayTracingRT::Laps::Session gatherSession(gatherLaps);
-		times_.gridDiff = static_cast<float>(static_cast<double>(arrivalsStart - frameStart) * QpcMs());
-		// 5. Capture, nearest cells first, within the budget.
-		RE::NiPoint3 eye{};
-		auto* eyePlayer = transition_ ? RE::PlayerCharacter::GetSingleton() : nullptr;
-		if (eyePlayer)
-			eye = eyePlayer->GetPosition();  // (46k) behind the loading screen the camera is still at the place left
-		else if (const auto worldCamera = UpscalingCamera::GetWorldCamera(); worldCamera.rootCamera)  // (54o) the world camera (off: the root node, as before)
-			eye = worldCamera.rootPosition;
-		for (;;) {
-			Cell* nearest = nullptr;
-			float best = FLT_MAX;
-			for (auto& cell : cells_) {
-				// (46g) While a transition holds the hand-off the destination is loaded already: a short settle.
-				if (!cell->gathering || a_frame - cell->seenFrame < (hold_ ? 3u : kSettleFrames))
-					continue;
-				const float dx = (static_cast<float>(cell->x) + 0.5f) * kCellUnits - eye.x;
-				const float dy = (static_cast<float>(cell->y) + 0.5f) * kCellUnits - eye.y;
-				const float d = dx * dx + dy * dy;
-				if (d < best) {
-					best = d;
-					nearest = cell.get();
-				}
-			}
-			if (!nearest || Qpc() >= deadline)
-				break;
-			if (!Gather(a_backend, *nearest, deadline))
-				break;
-		}
-		//    Cells being captured anew get what is left, a quarter at least: nothing waits for them.
-		const std::int64_t anewDeadline = std::max(deadline, Qpc() + static_cast<std::int64_t>(static_cast<double>(a_budgetMs) * 0.25 / QpcMs()));
-		for (auto& cell : next_)
-			if (cell->gathering && (Qpc() >= anewDeadline || !Gather(a_backend, *cell, anewDeadline)))
-				break;
-		gatherSession.End();
-		times_.gatherRead = RayTracingRT::Laps::Ms(gatherLaps, RayTracingRT::Laps::Read);
-		times_.gatherProcess = RayTracingRT::Laps::Ms(gatherLaps, RayTracingRT::Laps::Process);
-		times_.gatherCommit = RayTracingRT::Laps::Ms(gatherLaps, RayTracingRT::Laps::Commit);
+		Capture(a_backend, a_budgetMs, deadline);
 
 		const std::int64_t registrationStart = Qpc();
-		times_.gather = static_cast<float>(static_cast<double>(registrationStart - gatherStart) * QpcMs());
 		// 6. Caster filter: a cell's shapes leave the cascades once all its BLASes are built.
 		// Registration happens here, before this frame's trace: a registered cell is built, so it is
 		// in this frame's TLAS and in every later one until EndFrame releases it.
@@ -2659,8 +2719,7 @@ RE::BSGeometry* a_geometry)
 
 		const std::int64_t objectsStart = Qpc();
 		times_.registration = static_cast<float>(static_cast<double>(objectsStart - registrationStart) * QpcMs());
-		// 7. (45e) Objects with their own instances (doors, items, trees): those of the completed cells, the check, filter.
-		TakeCellRefs(a_backend, deadline, a_budgetMs > 0.0f);
+		// 7. (45e) Objects with their own instances (doors, items, trees): which of them are traced.
 		SettleObjects(a_backend);
 		CountStatics();
 		// 7b. (48a) Terrain for RT reflections only (its own BLAS per cell; nothing else changes).
@@ -3229,7 +3288,7 @@ RE::BSGeometry* a_geometry)
 		return true;
 	}
 
-	void Scene::VisitWind(RayTracingRT::Backend& a_backend, ObjectShape& a_shape, std::int64_t a_deadline, bool a_allowNew, const double a_camera[3], float a_radius)
+	void Scene::VisitWind(RayTracingRT::Backend& a_backend, ObjectShape& a_shape, std::int64_t a_deadline, bool a_allowNew, const double a_camera[3], float a_radius, bool a_sways)
 	{
 		if (!a_shape.windCandidate || !a_shape.geometry)
 			return;
@@ -3243,16 +3302,17 @@ RE::BSGeometry* a_geometry)
 		const auto& bound = a_shape.geometry->worldBound;
 		const double dx = bound.center.x - a_camera[0], dy = bound.center.y - a_camera[1], dz = bound.center.z - a_camera[2];
 		const double distance = std::sqrt(dx * dx + dy * dy + dz * dz) - static_cast<double>(std::isfinite(bound.radius) ? std::max(bound.radius, 0.0f) : 0.0f);
-		if (a_shape.windBlas != RayTracingRT::kInvalidBlas) {
-			if (distance > static_cast<double>(a_radius) * kWindReleaseScale + kWindRadiusMargin) {
+		// One radius for whatever stands for the plant: it begins to sway inside a_radius and, swaying (a_sways: by this copy or the one it will take over
+		// from), goes on to a little beyond.
+		if (distance > (a_sways ? static_cast<double>(a_radius) * kWindReleaseScale + kWindRadiusMargin : static_cast<double>(a_radius))) {
+			if (a_shape.windBlas != RayTracingRT::kInvalidBlas) {
 				// Left the radius: back to the frozen BLAS (it does not move out there).
 				ReleaseWind(a_backend, a_shape);
 				++windStats_.released;
-				return;
 			}
-		} else {
-			if (distance > a_radius)
-				return;
+			return;
+		}
+		if (a_shape.windBlas == RayTracingRT::kInvalidBlas) {
 			const bool transition = transition_ || hold_;
 			const std::uint32_t sourceCap = transition ? kWindNewSourcesTransition : kWindNewSourcesPerFrame;
 			const std::uint32_t instanceCap = transition ? kWindNewInstancesTransition : kWindNewInstancesPerFrame;
@@ -3315,13 +3375,21 @@ RE::BSGeometry* a_geometry)
 			camera[1] = worldCamera.rootPosition.y;
 			camera[2] = worldCamera.rootPosition.z;
 		}
-		for (const auto* list : { &cells_, &next_ })  // (one being captured anew: at this frame's sway when it takes over)
-			for (const auto& cell : *list)
-				for (auto& shape : cell->ownShapes)
-					VisitWind(a_backend, shape, a_deadline, a_allowNew, camera, radius);
+		ankerl::unordered_dense::set<const RE::BSGeometry*> swaying;  // the plants of the captures anew that sway now, by what stands for them
+		const auto visit = [&](ObjectShape& a_shape, bool a_next) {
+			VisitWind(a_backend, a_shape, a_deadline, a_allowNew, camera, radius, a_shape.windBlas != RayTracingRT::kInvalidBlas || (a_next && swaying.contains(a_shape.geometry.get())));
+			if (!a_next && !next_.empty() && a_shape.windBlas != RayTracingRT::kInvalidBlas)
+				swaying.insert(a_shape.geometry.get());
+		};
+		for (const auto& cell : cells_)
+			for (auto& shape : cell->ownShapes)
+				visit(shape, false);
 		for (const auto& object : objects_)
 			for (auto& shape : object->shapes)
-				VisitWind(a_backend, shape, a_deadline, a_allowNew, camera, radius);
+				visit(shape, false);
+		for (const auto& cell : next_)  // last (Capture's order); at this frame's sway when it takes over
+			for (auto& shape : cell->ownShapes)
+				visit(shape, true);
 		windStats_.sources = static_cast<std::uint32_t>(windSources_.size());
 		windStats_.instances = static_cast<std::uint32_t>(windInstances_.size());
 	}

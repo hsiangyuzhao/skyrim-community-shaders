@@ -378,6 +378,7 @@ namespace RayTracingSceneCore
 		// (45f) Per BLAS: the shapes (indices into the cell's geometry list) it was made from (for the self-check).
 		std::vector<std::vector<std::uint32_t>> chunkGeometries;
 		std::vector<std::uint8_t> chunkTwoSided;  // (46g) per BLAS: two-sided shapes (keeps triangle-cull-disable); (46n) never mixed
+		bool waits = false;  // a cell captured anew: its chunks are built after everything else (ChunkGeometry::waits)
 	};
 	void CloseChunk(RayTracingRT::Backend& a_backend, ChunkCell& a_cell, int a_side);
 	/// Scene::AppendShape after ReadMesh / PlaceVertices / the material: the placed shape into the cell's chunk. a_backend null: a

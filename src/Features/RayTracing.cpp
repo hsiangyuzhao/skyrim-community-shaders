@@ -583,6 +583,14 @@ void RayTracing::CellEventStepThunk(void* a_self)
 	}
 }
 
+void RayTracing::UpdateScene(float a_captureMs)
+{
+	const auto& stats = backend.GetStats();
+	const float used = static_cast<float>(static_cast<double>(stats.blasBytes + stats.scratchBytes) / static_cast<double>(kAccelerationBudgetBytes));
+	overVramBudget = used > 1.0f;
+	scene.Update(backend, overVramBudget ? 0.0f : a_captureMs, globals::state->frameCount, used);
+}
+
 void RayTracing::CellEventStep(float a_budgetMs)
 {
 	// As the loading pump, minus everything that touches D3D11 (the loading screen owns the immediate context now) and the
@@ -604,11 +612,7 @@ void RayTracing::CellEventStep(float a_budgetMs)
 	const std::uint32_t capturedBefore = gate.captured;
 	const std::uint32_t shapesBefore = scene.GetStats().shapes;
 	const std::uint64_t buildsBefore = backend.GetStats().buildsTotal;
-	{
-		const auto& stats = backend.GetStats();
-		overVramBudget = stats.blasBytes + stats.scratchBytes > kAccelerationBudgetBytes;
-	}
-	scene.Update(backend, overVramBudget ? 0.0f : a_budgetMs * 0.6f, globals::state->frameCount);
+	UpdateScene(a_budgetMs * 0.6f);
 	const auto elapsed = [&]() { return static_cast<float>(static_cast<double>(Qpc() - start) * QpcMs()); };
 	if (const float left = a_budgetMs - elapsed(); left > 1.0f)
 		backend.Prewarm(std::min(2.0f, left * 0.25f), false);
@@ -827,11 +831,7 @@ void RayTracing::ArrivalLoop()
 		DrainTransitionEvents();
 		backend.SetTransition(true);
 		scene.SetInteriorEnabled(InteriorWanted());
-		{
-			const auto& stats = backend.GetStats();
-			overVramBudget = stats.blasBytes + stats.scratchBytes > kAccelerationBudgetBytes;
-		}
-		scene.Update(backend, overVramBudget ? 0.0f : kArrivalCaptureMs, globals::state->frameCount);
+		UpdateScene(kArrivalCaptureMs);
 		// Characters whose 3D is attached now (the teleport is over; the main thread, which attaches 3D, is ours). The rest come later.
 		if (float world[4]; scene.GetLoadedRect(world, true)) {
 			RE::NiPoint3 eye{};
@@ -1354,11 +1354,7 @@ void RayTracing::TransitionFrame()
 		if (EnsurePointWide(d.Width, d.Height))
 			logger::info("[RayTracing] Reserve Up Front: slot 4 - 5 textures made in the dark part of the transition ({}x{})", d.Width, d.Height);
 	}
-	{
-		const auto& stats = backend.GetStats();
-		overVramBudget = stats.blasBytes + stats.scratchBytes > kAccelerationBudgetBytes;
-	}
-	scene.Update(backend, overVramBudget ? 0.0f : capture, globals::state->frameCount);
+	UpdateScene(capture);
 	const std::int64_t charactersStart = Qpc();
 	if (float world[4]; scene.GetLoadedRect(world, true)) {
 		// (46k) Behind the loading screen the camera is still at the place left: actors are chosen around the player.
@@ -3919,7 +3915,7 @@ void RayTracing::RunFrame()
 		status = Status::Inactive;
 		statusReason = Util::IsInterior() ? "interior" : "no sky";
 		NotePointStop(kPLDropNoScene);  // (50l)
-		scene.Update(backend, kCaptureBudgetMs, globals::state->frameCount);  // drops exterior cells in interiors
+		UpdateScene(kCaptureBudgetMs);  // drops exterior cells in interiors
 		if (!characters.Empty())
 			characters.ReleaseAll(backend);  // (45i) nothing is left out of the shadow maps here
 		backend.Tick();
@@ -3949,12 +3945,7 @@ void RayTracing::RunFrame()
 		return;
 	}
 
-	// VRAM guard: past the budget no new cells are captured (they keep their shadow-map shadows).
-	{
-		const auto& stats = backend.GetStats();
-		overVramBudget = stats.blasBytes + stats.scratchBytes > kAccelerationBudgetBytes;
-	}
-	scene.Update(backend, overVramBudget ? 0.0f : (blackScreen ? kBlackCaptureBudgetMs : kCaptureBudgetMs), globals::state->frameCount);
+	UpdateScene(blackScreen ? kBlackCaptureBudgetMs : kCaptureBudgetMs);
 
 	const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection (reconstruction and its pairs)
 	const float4 camera = fb.GetCameraPosAdjust(0);
@@ -11923,11 +11914,7 @@ void RayTracing::RunInteriorFrame()
 	if (phase == Phase::WarmUp && warmUpStart > interiorEntryQpc)
 		interiorEntryQpc = warmUpStart;
 
-	{
-		const auto& stats = backend.GetStats();
-		overVramBudget = stats.blasBytes + stats.scratchBytes > kAccelerationBudgetBytes;
-	}
-	scene.Update(backend, overVramBudget ? 0.0f : (blackScreen ? kBlackCaptureBudgetMs : kCaptureBudgetMs), globals::state->frameCount);
+	UpdateScene(blackScreen ? kBlackCaptureBudgetMs : kCaptureBudgetMs);
 
 	const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection (reconstruction and its pairs)
 	const float4 camera = fb.GetCameraPosAdjust(0);

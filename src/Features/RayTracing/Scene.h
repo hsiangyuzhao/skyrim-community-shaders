@@ -36,8 +36,8 @@
  *
  * One stage. What the game draws has exactly one representative in every frame's TLAS: a live cell's chunk, a live cell's instance or an instance of the
  * object's own. A cell being captured anew is no part of the scene until it relieves the live one (next_, Relieve): nothing else sees what it has
- * collected, and whatever arrives, shows or changes meanwhile is served as if there were no such capture, before it (TakeArrivals). It takes over in one
- * frame, once everything the live one stands for is ready in it or as an instance of its own. A static's own instance steps back in the frame a live cell
+ * collected, and whatever arrives, shows or changes meanwhile is served as if there were no such capture, before it (Capture has the order). It takes over
+ * in one frame, once everything the live one stands for is ready in it or as an instance of its own; one that cannot is given up (GiveUp). A static's own instance steps back in the frame a live cell
  * has the same shape traced (Settle, ObjectShape::yields), and is released over the next frames.
  *
  * (45e) Nothing leaves the ray-traced scene in the middle of a frame. Cells leaving the grid and objects the game took away are "retiring": they are
@@ -247,11 +247,11 @@ namespace RayTracingScene
 		float interiorGatherMs = 0.0f;             // CPU of its capture in total
 		float interiorBounds[6]{};                 // world min xyz, max xyz of what was captured
 		// Statics (StaticMerge.h): in the cells' chunks (references), with instances of their own, of those waiting to go into the chunks; captures for
-		// their sake (since the scene was made); cells that stay mostly apart, and cells whose chunks are empty although they have statics.
+		// their sake and captures anew given up (both since the player came to this place: ReleaseAll); cells that stay mostly apart, and cells whose chunks are empty although they have statics.
 		std::uint32_t staticsBaked = 0, staticsApart = 0, staticsWaiting = 0;
 		std::uint32_t staticsStaying = 0;  // ... of those apart, late ones past the last merge of their cell
 		std::uint32_t staticsForGood = 0;  // ... and those that come and go or whose parts move
-		std::uint32_t reliefsForced = 0;   // cells that took over although something the old one stood for was not ready (0 expected)
+		std::uint32_t anewGivenUp = 0;     // for want of memory, or because they could not take over in time; tried again later
 		std::uint32_t staticMerges = 0;
 		std::uint32_t cellsApart = 0, cellsEmpty = 0;
 		// (46k) Cells of the grid (or the interior) not in the scene yet (held back by the loading-screen gate, the place being
@@ -302,7 +302,8 @@ namespace RayTracingScene
 		void RequestFlush() { flushRequested_.store(true); }
 
 		/// Per frame: grid diff, re-validation, a_budgetMs of capture, BLAS creation, filter registration.
-		void Update(RayTracingRT::Backend& a_backend, float a_budgetMs, std::uint32_t a_frame);
+		/// a_memoryUsed: the share of the acceleration structures' memory budget in use (past 1 the caller gives no a_budgetMs: nothing new is captured).
+		void Update(RayTracingRT::Backend& a_backend, float a_budgetMs, std::uint32_t a_frame, float a_memoryUsed);
 
 		/// TLAS instances of every chunk (the backend skips the ones not built yet). a_expected
 		/// (45f): also fill each instance's box of the engine's live bounds for the self-check.
@@ -600,6 +601,7 @@ namespace RayTracingScene
 			bool shown = false;  // (46g) handed off: its chunks are traced (all built), its shapes leave the cascades
 			bool filterRegistered = false;
 			bool replacing = false;  // (45e) live, and being captured anew (next_)
+			std::uint32_t givenUp = 0, lastTry = 0;  // its captures anew that were given up, and the frame of the last (GiveUp)
 			// (48a) Terrain for RT reflections only (Scene::SetTerrain): its own BLAS, never in `blas` (so never registered in the caster
 			// filter, never in a chunk of the statics), its land when captured (LandSignature) and its size.
 			RayTracingRT::BlasHandle terrainBlas = RayTracingRT::kInvalidBlas;
@@ -699,7 +701,7 @@ namespace RayTracingScene
 		/// a_allowNew is false), those beyond it give theirs back; windReady. With sway off (or Foliage not ray traced) every wind BLAS
 		/// and source is released.
 		void UpdateWind(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNew);
-		void VisitWind(RayTracingRT::Backend& a_backend, ObjectShape& a_shape, std::int64_t a_deadline, bool a_allowNew, const double a_camera[3], float a_radius);
+		void VisitWind(RayTracingRT::Backend& a_backend, ObjectShape& a_shape, std::int64_t a_deadline, bool a_allowNew, const double a_camera[3], float a_radius, bool a_sways);
 		/// The shape's own wind BLAS (its mesh's wind source made when new); false = not possible now (windNone set when never).
 		bool AcquireWind(RayTracingRT::Backend& a_backend, ObjectShape& a_shape, bool a_allowNewSource);
 		void ReleaseWind(RayTracingRT::Backend& a_backend, ObjectShape& a_shape);
@@ -807,16 +809,23 @@ namespace RayTracingScene
 		[[nodiscard]] static bool ShapeReady(const RayTracingRT::Backend& a_backend, const ObjectShape& a_shape);
 		/// Its references into trackedRefs_ (what the live captures have).
 		void Track(Cell& a_cell);
-		/// Every object's state in the game, then the references whose 3D the game set: before any capture of a cell, so that none delays them.
-		void TakeArrivals(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes);
-		/// The references of the cells that completed, and the check.
-		void TakeCellRefs(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes);
+		/// Everything that is captured in a frame, and the order of it. The one place that says so.
+		void Capture(RayTracingRT::Backend& a_backend, float a_budgetMs, std::int64_t a_deadline);
+		/// Every object's state in the game, then the references whose 3D the game set. True: there were some.
+		bool TakeArrivals(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes);
+		/// The nearest live cell that is to be captured for the first time and has settled.
+		[[nodiscard]] Cell* NearestToCapture() const;
+		/// The references of the cells that completed. True: there were some.
+		bool TakeCellRefs(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes);
+		void CheckRefs(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes);
+		/// a_next goes, the live capture goes on standing; tried again later (RayTracingStaticMerge::MayBegin).
+		void GiveUp(std::unique_ptr<Cell> a_next, const char* a_why);
 		/// Everything a_live stands for now is ready in a_next or as an instance of its own.
 		[[nodiscard]] bool Relievable(const RayTracingRT::Backend& a_backend, const Cell& a_live, const Cell& a_next) const;
 		/// The game hid or showed a part of a static that is in a cell's chunks: it comes and goes, so it gets instances of its own at once and for good. With
 		/// other 3D than a_root by now it is a load event, and nothing is done here.
 		void ComesAndGoes(const RE::TESObjectREFR* a_ref, const RE::NiAVObject* a_root);
-		/// The captures that can take over do: the live one leaves the stage, both in this frame.
+		/// The captures that can take over do: the live one leaves the stage, both in this frame. One that cannot for long is given up.
 		void Relieve(const RayTracingRT::Backend& a_backend);
 		/// This frame's state of a live cell: handed off once built, its chunks and its instances traced where the game draws them.
 		void SettleCell(const RayTracingRT::Backend& a_backend, Cell& a_cell);
