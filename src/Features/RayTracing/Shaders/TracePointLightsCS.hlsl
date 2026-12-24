@@ -163,14 +163,14 @@ static const uint kFlagCharCull = 4u;     // the character ray only where the se
 static const uint kFlagRtSurface = 64u;      // (46y) probe whether the visible surface is a traced caster (PLIdx.w bit 7)
 static const uint kFlagWater = 128u;         // (47i) trace the pixel's sources from last frame's water surface too (PLWaterVis)
 static const uint kFlagSunProbe = 256u;      // (47q) with kFlagRtSurface: the sun pass's probe (SunVisibility.w) where it made one ((47r) both variants)
-// (47x) Trace Lights on Curved Surfaces Reliably: the ranking (and the coverage count) take a normal fitted over the 1- and 2-pixel
+// (47x) Trace Lights on Curved Surfaces Reliably: the ranking takes a normal fitted over the 1- and 2-pixel
 // neighbours and a wrapped facing term (N.L > -kRankWrap, weight (N.L + w) / (1 + w)): faceted skin and hair, whose depth normal turns
 // away from a light the smooth shading normal is still lit by, rank that light (47w: the 1-pixel depth normal, N.L > 0).
 static const uint kFlagCurvedRanking = 1024u;
 static const float kRankWrap = 0.4;
 // (47z) Window Beams: Respect Their Range: a window beam ranks 0 past its radius (PosRadius.w; the per-group sphere test already used it, so
 // whole 8x8 tiles gained / lost a full-strength beam: stair steps in the candidate / traced-light regions) and stays out of the share
-// cut's total (its full strength pushed the pixel's other lights under the minimum share). The coverage count takes the same Contribution.
+// cut's total (its full strength pushed the pixel's other lights under the minimum share).
 static const uint kFlagBeamRange = 4096u;
 // (48a) Lights per pixel 5 - 6: slots 4 and 5 go to PLWide (u4).
 static const uint kFlagWide = 16384u;
@@ -230,7 +230,7 @@ static const bool kR6 = false;
 // (49m) Encoding with kFlagSoftCut (PointDenoiseCS kPLFlagFractional): 255 = lit; 128..254 = partly lit, (b - 128) / 126 the
 // lit fraction (no blocker distance); 0..127 = blocked, b / 127 = sqrt(blocker distance / light distance). Without them: as before.
 // Body pixels (with kFlagSoftCut): the receiving surface is an opaque character's (BodyRecvOpaque, in main). Their rays' start and hits follow the one
-// rule of every receiver; their choice of lights is their own. The ranking, the remainder and the coverage count take bodyN (the mean of the 1- / 2- /
+// rule of every receiver; their choice of lights is their own. The ranking and the remainder take bodyN (the mean of the 1- / 2- /
 // 4- / 8-pixel depth fits) with a facing wrap of 1 (kBodyRankWrap: every light Lighting lights skin with, the transmission reaching N.L = -1), and
 // except in the PL_R6 variant the engine shadow-map lights and spots (no remainder fallback) rank first in a pixel-independent
 // order (their intensity) and skip the cuts, so a body's slots for them are the same on every pixel (no RT / shadow-map seam); the rest is ranked as
@@ -476,7 +476,7 @@ float SpotFactor(PLSource s, float3 P)
 }
 
 // The ranking's contribution of a source at P (normal N): attenuation x N.L x intensity x the spot's cone; 0 = it does not light P
-// (outside its rooms' box, facing away, out of range or outside the cone). (47w) Shared by the ranking and the coverage count.
+// (outside its rooms' box, facing away, out of range or outside the cone). Shared by the ranking and the remainder.
 // (47x) a_wrap > 0 (Curved Surfaces): facing away only below N.L = -a_wrap, the N.L term wrapped; a_wrap = 0: exactly 47w.
 float Contribution(PLSource src, float3 P, float3 N, float a_wrap)
 {
