@@ -517,7 +517,7 @@ namespace
 	// What follows was read again line by line from SkyrimSE.exe 1.5.97 for this unit; the addresses stand at what they say.
 
 	/// 1412C7220 (1412C7335 - 1412C779C) for a light's map: kinds of pass 0xD (spot, 14132D3A1) and 0xF (hemisphere, omni: 14132D988, 14132DB29).
-	/// An effect's texture counts for kind 0xC only (1412C745D). The setting at 141E0E2E8, by which shapes without the flag 9 may not cast, is 0.
+	/// An effect's texture counts for kind 0xC only (1412C745D). A shape without the flag 9 casts unless the setting at 141E0E2E8 is 1; it is 2.
 	bool Casts(const void* a_shape)
 	{
 		const void* property = Get<const void*>(a_shape, 0x128);
