@@ -199,31 +199,43 @@ namespace RayTracingVertexNormals
 		CornerNormals out;
 		out.of.resize(corners);
 		out.normal.reserve(a_vertices);
-		std::vector<std::uint64_t> joined;  // per member: which of the point's faces it joins (points of up to 64), so equal sums are made once
+		std::vector<R::float3> f;            // the faces at the point
+		std::vector<float> len;
+		std::vector<std::uint64_t> joined;  // which of them each one joins, 64 to a word; equal rows are summed once
 		for (std::uint32_t p = 0; p < points; ++p) {
 			const std::uint32_t begin = members.first[p], count = members.first[static_cast<std::size_t>(p) + 1] - begin;
-			joined.assign(count, 0u);
+			const std::size_t row = (static_cast<std::size_t>(count) + 63) / 64;
+			f.resize(count);
+			len.resize(count);
+			joined.assign(count * row, 0u);
 			for (std::uint32_t i = 0; i < count; ++i) {
-				const std::uint32_t corner = members.list[begin + i];
-				const R::float3 own = face[corner / 3];
+				f[i] = face[members.list[begin + i] / 3];
+				len[i] = R::length(f[i]);
+			}
+			for (std::uint32_t i = 0; i < count; ++i) {
+				joined[i * row + i / 64] |= 1ull << (i % 64);
+				for (std::uint32_t j = i + 1; j < count; ++j)
+					if (R::VN_SameSideL(f[j], len[j], f[i], len[i])) {
+						joined[i * row + j / 64] |= 1ull << (j % 64);
+						joined[j * row + i / 64] |= 1ull << (i % 64);
+					}
+			}
+			for (std::uint32_t i = 0; i < count; ++i) {
+				const std::uint64_t* mine = &joined[i * row];
+				std::uint32_t& of = out.of[members.list[begin + i]];
+				std::uint32_t same = 0;
+				while (!std::equal(mine, mine + row, &joined[same * row]))
+					++same;
+				if (same < i) {
+					of = out.of[members.list[begin + same]];
+					continue;
+				}
 				R::float3 sum(0.0f, 0.0f, 0.0f);
-				for (std::uint32_t j = 0; j < count; ++j) {
-					const R::float3& other = face[members.list[begin + j] / 3];
-					if (!R::VN_SameSide(other, own))
-						continue;
-					sum = R::float3(sum.x + other.x, sum.y + other.y, sum.z + other.z);
-					joined[i] |= j < 64 ? 1ull << j : 0u;
-				}
-				std::uint32_t same = i;
-				if (count <= 64)
-					for (same = 0; joined[same] != joined[i];)
-						++same;
-				if (same < i)
-					out.of[corner] = out.of[members.list[begin + same]];
-				else {
-					out.of[corner] = static_cast<std::uint32_t>(out.normal.size());
-					out.normal.push_back(R::VN_Normalized(sum));
-				}
+				for (std::uint32_t j = 0; j < count; ++j)
+					if (mine[j / 64] >> (j % 64) & 1u)
+						sum = R::float3(sum.x + f[j].x, sum.y + f[j].y, sum.z + f[j].z);
+				of = static_cast<std::uint32_t>(out.normal.size());
+				out.normal.push_back(R::VN_Normalized(sum));
 			}
 		}
 		return out;

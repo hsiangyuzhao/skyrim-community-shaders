@@ -38,13 +38,17 @@ namespace RayTracingVertexNormalRule
 #	define VN_CONST static const float
 #endif
 
-	VN_CONST kVnCreaseCos = 0.5f;  // 60 degrees
+	// 60 degrees. An edge of exactly 60 (a six-sided post) falls to either side by the rounding of its positions. A tolerance here, even 1e-6, changes
+	// normals of the game's characters, which have such edges.
+	VN_CONST kVnCreaseCos = 0.5f;
 
 	VN_FUNC float3 VN_FaceWeighted(float3 a_p0, float3 a_p1, float3 a_p2) { return cross(a_p1 - a_p0, a_p2 - a_p0); }
 
 	VN_FUNC bool VN_CanSeed(float3 a_fan) { return length(a_fan) > 0.0f; }
 
-	VN_FUNC bool VN_SameSide(float3 a_fan, float3 a_seed) { return dot(a_fan, a_seed) >= kVnCreaseCos * length(a_fan) * length(a_seed); }
+	// With the two lengths at hand.
+	VN_FUNC bool VN_SameSideL(float3 a_fan, float a_fanLength, float3 a_seed, float a_seedLength) { return dot(a_fan, a_seed) >= kVnCreaseCos * a_fanLength * a_seedLength; }
+	VN_FUNC bool VN_SameSide(float3 a_fan, float3 a_seed) { return VN_SameSideL(a_fan, length(a_fan), a_seed, length(a_seed)); }
 
 	// The cluster sum as a unit vector; 0 when its length is at most 1e-20 (degenerate: no normal of its own).
 	VN_FUNC float3 VN_Normalized(float3 a_sum)

@@ -10,6 +10,33 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <thread>
+#if __has_include("WorldSurfaceJobs.h")
+#	define WITH_JOBS
+#	include <condition_variable>
+#	include "WorldSurfaceJobs.h"
+// The pool, for the test: a thread per lane, held back while g_hold is set.
+std::atomic<bool> g_hold{ false }, g_noPool{ false };
+std::atomic<int> g_live{ 0 };
+namespace RayTracingRT::Jobs
+{
+	std::uint32_t WorkerCount() { return 3; }
+	std::uint64_t Submit(std::uint64_t, std::function<void()> a_work)
+	{
+		if (g_noPool)
+			return 0;
+		++g_live;
+		std::thread([w = std::move(a_work)] {
+			while (g_hold)
+				std::this_thread::yield();
+			w();
+			--g_live;
+		}).detach();
+		return 1;
+	}
+	Status Poll(std::uint64_t) { return Status::Finished; }
+}
+#endif
 
 namespace
 {
@@ -137,6 +164,70 @@ namespace
 		return true;
 	}
 
+	/// Two quads along x meeting at an edge, turned a_deg from each other, the second a_wide wide (the first 10). Six corners of its own each.
+	Mesh Bend(double a_deg, float a_wide = 10.0f, float a_gap = 0.0f)
+	{
+		const double a = a_deg * 0.017453292519943295;
+		const float c = static_cast<float>(std::cos(a)) * a_wide, s = static_cast<float>(std::sin(a)) * a_wide;
+		Mesh m;
+		m.p = { 0, -10, 0, 30, -10, 0, 30, 0, 0, 0, 0, 0, a_gap, 0, 0, 30 + a_gap, 0, 0, 30 + a_gap, c, -s, a_gap, c, -s };
+		m.i = { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 };
+		m.authored.assign(8, Oct(0, 0, 1));
+		return m;
+	}
+	void Turn(Mesh& io_m, std::uint32_t a_seed)
+	{
+		double q[4];
+		for (int k = 0; k < 4; ++k)
+			q[k] = static_cast<double>((a_seed = a_seed * 1664525u + 1013904223u) >> 8) / 8388608.0 - 1.0;
+		const double l = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+		for (double& v : q)
+			v /= l;
+		const double x = q[0], y = q[1], z = q[2], w = q[3];
+		const double r[3][3] = { { 1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w) }, { 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w) },
+			{ 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y) } };
+		for (std::size_t v = 0; v < io_m.p.size(); v += 3) {
+			const double p[3] = { io_m.p[v], io_m.p[v + 1], io_m.p[v + 2] };
+			for (int k = 0; k < 3; ++k)
+				io_m.p[v + k] = static_cast<float>(r[k][0] * p[0] + r[k][1] * p[1] + r[k][2] * p[2] + 37.0 * (k + 1));
+		}
+	}
+	float FromHalf(std::uint32_t a_h)
+	{
+		const int e = static_cast<int>((a_h >> 10) & 31u);
+		const float m = static_cast<float>(a_h & 1023u);
+		const float v = e == 0 ? 0.0f : std::ldexp(1.0f + m / 1024.0f, e - 15);
+		return (a_h & 0x8000u) ? -v : v;
+	}
+	/// Every record found as the shader finds it (mask, prefix), its heights those of its own corners over its own normals; o_sum: the records seen.
+	bool HeightsRight(const Mesh& a_m, const std::vector<std::uint32_t>& a_block, std::uint32_t& o_seen)
+	{
+		o_seen = 0;
+		for (std::uint32_t t = 0; t < a_m.i.size() / 3 && !a_block.empty(); ++t) {
+			const std::uint32_t bits = a_block[4 + static_cast<std::size_t>(t >> 5) * 2], before = a_block[5 + static_cast<std::size_t>(t >> 5) * 2];
+			if (!(bits >> (t & 31u) & 1u))
+				continue;
+			std::uint32_t at = before;
+			for (std::uint32_t k = 0; k < (t & 31u); ++k)
+				at += bits >> k & 1u;
+			if (at != o_seen++)
+				return false;
+			const std::uint32_t* rec = a_block.data() + static_cast<std::size_t>(a_block[2]) * 4 + static_cast<std::size_t>(at) * 8;
+			const int pairs[6][2] = { { 0, 1 }, { 0, 2 }, { 1, 0 }, { 1, 2 }, { 2, 0 }, { 2, 1 } };
+			for (int h = 0; h < 6; ++h) {
+				const float* p = &a_m.p[static_cast<std::size_t>(a_m.i[static_cast<std::size_t>(t) * 3 + pairs[h][0]]) * 3];
+				const float* q = &a_m.p[static_cast<std::size_t>(a_m.i[static_cast<std::size_t>(t) * 3 + pairs[h][1]]) * 3];
+				float n[3];
+				UnOct(rec[pairs[h][0]], n);
+				const float want = (q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1] + (q[2] - p[2]) * n[2];
+				const float have = FromHalf(rec[4 + h / 2] >> (h % 2 * 16) & 0xFFFFu);
+				if (std::abs(have - want) > 0.002f * std::max(1.0f, std::abs(want)))
+					return false;
+			}
+		}
+		return !a_block.empty() && o_seen == a_block[3];
+	}
+
 	struct Reader
 	{
 		const std::uint8_t* p;
@@ -176,7 +267,7 @@ namespace
 		std::ifstream in(a_path, std::ios::binary);
 		in.seekg(12);
 		std::vector<std::uint8_t> b;
-		std::uint64_t hash = 14695981039346656037ull, shapes = 0, blas = 0, triangles = 0, records = 0, words = 0;
+		std::uint64_t hash = 14695981039346656037ull, blocks = hash, shapes = 0, blas = 0, triangles = 0, records = 0, words = 0;
 		double ms = 0.0, worst = 0.0;
 		std::uint16_t op;
 		std::uint64_t size;
@@ -227,10 +318,11 @@ namespace
 			triangles += i.size() / 3;
 			records += st.records;
 			words += block.size();
+			blocks = Fnv(block.data(), block.size() * 4, blocks);
 		}
-		std::printf("%s: %llu character shapes, normals %016llx | %llu opaque meshes, %llu triangles, %llu records (%.1f MB), %.0f ms in all, the slowest %.1f ms\n", a_path.c_str(),
+		std::printf("%s: %llu character shapes, normals %016llx | %llu opaque meshes, %llu triangles, %llu records (%.1f MB, %016llx), %.0f ms in all, the slowest %.1f ms\n", a_path.c_str(),
 			static_cast<unsigned long long>(shapes), static_cast<unsigned long long>(hash), static_cast<unsigned long long>(blas), static_cast<unsigned long long>(triangles),
-			static_cast<unsigned long long>(records), static_cast<double>(words) * 4.0 / 1048576.0, ms, worst);
+			static_cast<unsigned long long>(records), static_cast<double>(words) * 4.0 / 1048576.0, static_cast<unsigned long long>(blocks), ms, worst);
 		std::fflush(stdout);
 	}
 }
@@ -288,6 +380,117 @@ int main(int a_argc, char** a_argv)
 	const auto well = Pot(16, true);
 	block = Block(well.p, well.i, well.authored, st);
 	Check(SidesRight(well, block), "a round room's records face inwards (no outward test)");
+	{
+		// The threshold, its exact hit, the weights and the weld.
+		const auto records = [&](const Mesh& a_m) {
+			st = {};
+			block = Block(a_m.p, a_m.i, a_m.authored, st);
+			return st.records;
+		};
+		Check(records(Bend(58.0)) == 4 && records(Bend(62.0)) == 0, "an edge of 58 degrees is round, one of 62 hard");
+		const auto uneven = Bend(40.0, 30.0f);  // the second side three times as wide: the edge's normal leans to it
+		(void)records(uneven);
+		float n[3] = {}, f[3] = {};
+		if (!block.empty()) {
+			const std::uint32_t* rec = block.data() + static_cast<std::size_t>(block[2]) * 4;
+			UnOct(rec[2], n);  // the first triangle's third corner: on the edge
+			UnOct(rec[3], f);
+		}
+		const float lean = n[0] * f[0] + n[1] * f[1] + n[2] * f[2];
+		Check(lean > 0.0f && lean < std::cos(0.0174533f * 22.0f), "the larger face weighs more in an edge's normal");
+		Check(records(Bend(40.0, 10.0f, 0.002f)) == 4 && records(Bend(40.0, 10.0f, 0.03f)) == 0, "points 0.002 apart are one, 0.03 apart are two");
+		Check(records(Bend(-40.0)) == 0 && st.noLift == 4, "a hollow edge lifts nothing: no records");
+		auto broken = Bend(40.0);
+		broken.i[5] = 8;
+		Check(records(broken) == 0 && block.empty(), "an index past the vertices: no block");
+		Mesh cone;  // 100 faces at one point
+		for (int k = 0; k < 100; ++k) {
+			const double a = k * 0.06283185307179587;
+			cone.p.insert(cone.p.end(), { static_cast<float>(20 * std::cos(a)), static_cast<float>(20 * std::sin(a)), 0.0f });
+		}
+		cone.p.insert(cone.p.end(), { 0.0f, 0.0f, 8.0f });
+		for (std::uint32_t k = 0; k < 100; ++k)
+			cone.i.insert(cone.i.end(), { k, (k + 1) % 100, 100u });
+		cone.authored.assign(101, Oct(0, 0, 1));
+		(void)records(cone);
+		if (!block.empty())
+			UnOct(block[static_cast<std::size_t>(block[2]) * 4 + 2], n);
+		Check(st.records == 100 && n[2] > 0.9999f, "a point of 100 faces has one normal, theirs together");
+		std::uint32_t seen = 0;
+		Check(HeightsRight(cone, block, seen) && seen == 100, "its heights are its corners' over its normals, and each record is where the shader looks for it");
+		auto pot = Pot(32, false);
+		Turn(pot, 7);
+		(void)records(pot);
+		Check(HeightsRight(pot, block, seen) && seen == 64, "likewise a pot's, whose caps have none");
+	}
+#if defined(WITH_JOBS)
+	{
+		// The blocks made beside the render thread.
+		auto pot = Pot(32, false);
+		const auto want = WorldSurfaceLayout::BuildBlock(pot.p, pot.i);
+		struct Geometry
+		{
+			std::vector<float> positions;
+			std::vector<std::uint32_t> indices;
+		};
+		const auto geometry = [&] { return std::make_shared<const Geometry>(Geometry{ pot.p, pot.i }); };
+		const auto wait = [](const auto& a_job) {
+			while (!a_job->done.load(std::memory_order_acquire))
+				std::this_thread::yield();
+		};
+		using Queue = WorldSurfaceLayout::SurfaceQueue<Geometry>;
+		std::vector<std::shared_ptr<Queue::Job>> jobs;
+		bool same = true;
+		{
+			Queue q;
+			q.SetInPlace(false);
+			for (int k = 0; k < 500; ++k) {
+				jobs.push_back(q.Add(geometry(), 1 + k % 3));
+				q.Tidy();
+			}
+			for (const auto& j : jobs) {
+				wait(j);
+				same = same && j->words == want && j->stats.records == want[3] && !j->geometry;
+			}
+		}
+		Check(same, "every block made beside it is the block made in place, and lets its geometry go");
+		const auto idle = [] {
+			while (g_live > 0)
+				std::this_thread::yield();
+		};
+		idle();
+		g_hold = true;
+		std::weak_ptr<const Geometry> alive;
+		{
+			Queue q;
+			q.SetInPlace(false);
+			auto shared = geometry();
+			alive = shared;
+			auto job = q.Add(std::move(shared), 1);
+			auto released = q.Add(geometry(), 1);
+			Check(!job->done, "a block not made yet says so");
+			Queue::Drop(released);
+			g_hold = false;
+			wait(job);
+			wait(released);
+			Check(job->words == want && released->words.empty(), "a released shape's block is not made");
+			idle();
+			g_hold = true;
+			auto late = geometry();
+			alive = late;
+			(void)q.Add(std::move(late), 1);
+		}  // the queue goes while its lane has not begun
+		g_hold = false;
+		idle();
+		Check(alive.expired(), "a queue that goes takes what has not begun with it");
+		g_noPool = true;
+		Queue bare, placed;
+		bare.SetInPlace(false);
+		placed.SetInPlace(true);
+		const auto a = bare.Add(geometry(), 1), b = placed.Add(geometry(), 1);
+		Check(a->done && a->words == want && b->done && b->words == want, "without workers, or in place, Add makes it");
+	}
+#endif
 	std::printf("%s (%d failed)\n", g_failed ? "FAILED" : "all passed", g_failed);
 	return g_failed ? 1 : 0;
 }

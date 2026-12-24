@@ -4,7 +4,6 @@
 #include "Utils/Dred.h"  // (53af) E.
 #include "SceneTable.h"  // the instance masks
 #include "SheetPairing.h"  // (fix54m F2) PairWorldSheets
-#include "WorldSurfaceLayout.h"  // (fix54m F4) BuildBlock
 
 #include <algorithm>
 #include <bit>
@@ -4181,6 +4180,7 @@ namespace RayTracingRT
 		blas_.clear();
 		freeHandles_.clear();
 		buildQueue_.clear();
+		surfaceQueue_.Clear();
 		retired_.clear();
 		for (auto& context : contexts_) {
 			if (context.instanceBuffer && context.instanceMapped)
@@ -5226,30 +5226,13 @@ namespace RayTracingRT
 		}
 		// (fix54m F4) An opaque BLAS that asks for it: its world surface block (WorldSurfaceLayout.h; curved triangles only), a range of worldSurf_
 		// for its life (none: flat everywhere, or the buffer is full: its triangles then start flat).
-		std::vector<std::uint32_t> surfWords;
-		std::uint32_t surfOffset = UINT32_MAX, surfRecords = 0;
-		if (a_geometry->smoothStart && a_geometry->Opaque()) {
-			WorldSurfaceLayout::BlockStats surfStats;
-			surfWords = WorldSurfaceLayout::BuildBlock(a_geometry->positions, a_geometry->indices, &surfStats);
-			if (!surfWords.empty() && AllocateWorldSurf(static_cast<std::uint32_t>(surfWords.size() / 4), surfOffset)) {
-				surfRecords = surfStats.records;
-				++worldSurfBlocks_;
-				worldSurfRecords_ += surfStats.records;
-				worldSurfTriangles_ += surfStats.triangles;
-			} else {
-				surfWords = {};
-				surfOffset = UINT32_MAX;
-			}
-		}
+		// Made beside this thread; the build waits for it (WorldSurfaceJobs.h, TakeSurfaces).
+		const bool withSurface = a_geometry->smoothStart && a_geometry->Opaque();
 		const BlasHandle handle = AllocateHandle();
 		auto& blas = blas_[handle];
 		blas = {};
 		blas.state = BlasState::Queued;
 		blas.triangles = a_geometry->Triangles();
-		blas.surfOffset = surfOffset;
-		blas.surfCount = static_cast<std::uint32_t>(surfWords.size() / 4);
-		blas.surfRecords = surfRecords;
-		blas.surfWords = std::move(surfWords);
 		blas.uvOffset = uvOffset;
 		blas.uvCount = uvCount;
 		worldCutouts_ += uvCount / 2;
@@ -5276,6 +5259,8 @@ namespace RayTracingRT
 			}
 		}
 		blas.geometry = std::move(a_geometry);
+		if (withSurface)
+			blas.surfJob = surfaceQueue_.Add(blas.geometry, transition_ ? Jobs::WorkerCount() : 1u);
 		buildQueue_.push_back(handle);
 		++stats_.blasQueued;
 		return handle;
@@ -5294,6 +5279,7 @@ namespace RayTracingRT
 			freeHandles_.push_back(a_handle);
 			return;
 		}
+		surfaceQueue_.Drop(blas.surfJob);
 		if (blas.state == BlasState::Queued) {
 			std::erase(buildQueue_, a_handle);
 			stats_.blasQueued -= std::min<std::uint32_t>(stats_.blasQueued, 1);
@@ -5546,10 +5532,33 @@ namespace RayTracingRT
 		worldSurfLiveBytes_ = worldSurfBytes_;
 	}
 
+	void Backend::TakeSurfaces()
+	{
+		surfaceQueue_.Tidy();
+		for (const BlasHandle handle : buildQueue_) {
+			auto& blas = blas_[handle];
+			if (!blas.surfJob || !blas.Buildable())
+				continue;
+			const auto job = std::move(blas.surfJob);
+			blas.surfJob = nullptr;
+			if (job->words.empty() || !AllocateWorldSurf(static_cast<std::uint32_t>(job->words.size() / 4), blas.surfOffset)) {
+				blas.surfOffset = UINT32_MAX;
+				continue;
+			}
+			blas.surfWords = std::move(job->words);
+			blas.surfCount = static_cast<std::uint32_t>(blas.surfWords.size() / 4);
+			blas.surfRecords = job->stats.records;
+			++worldSurfBlocks_;
+			worldSurfRecords_ += job->stats.records;
+			worldSurfTriangles_ += job->stats.triangles;
+		}
+	}
+
 	std::uint32_t Backend::BuildQueued(ID3D12GraphicsCommandList4* a_list, std::uint32_t a_budget, std::size_t a_maxBuilds, std::int64_t a_deadline)
 	{
 		std::uint32_t built = 0;
 		std::vector<std::uint32_t> slots;
+		TakeSurfaces();  // before the growth: a block taken now may be what makes the buffer grow
 		RecordAttributeGrowth(a_list);  // (48g) before any attribute upload of this batch (they may use the grown range)
 		RecordWorldSurfGrowth(a_list);  // (fix54m F4) likewise for the world surface records
 		if (!buildQueue_.empty() && (asPool_.failed || uploadPool_.failed)) {
@@ -5578,11 +5587,16 @@ namespace RayTracingRT
 		std::uint32_t batchTriangles = 0;
 		std::uint64_t scratchNeed = 0;
 		std::uint64_t scratchSum = 0;  // (46p) every build its own slice
-		while (!buildQueue_.empty() && batch.size() < a_maxBuilds && (batch.empty() || (batchTriangles < a_budget && QpcNow() < a_deadline))) {
-			const BlasHandle handle = buildQueue_.front();
+		auto next = buildQueue_.begin();
+		while (batch.size() < a_maxBuilds && (batch.empty() || (batchTriangles < a_budget && QpcNow() < a_deadline))) {
+			while (next != buildQueue_.end() && !blas_[*next].Buildable())  // its surface block is still being made: the next one
+				++next;
+			if (next == buildQueue_.end())
+				break;
+			const BlasHandle handle = *next;
 			auto& blas = blas_[handle];
 			if (blas.state != BlasState::Queued || !blas.geometry) {
-				buildQueue_.pop_front();
+				next = buildQueue_.erase(next);
 				continue;
 			}
 			const ChunkGeometry& geometry = *blas.geometry;
@@ -5604,7 +5618,7 @@ namespace RayTracingRT
 			device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
 			if (info.ResultDataMaxSizeInBytes == 0) {
 				// Degenerate input: drop it rather than retry forever.
-				buildQueue_.pop_front();
+				next = buildQueue_.erase(next);
 				blas.geometry.reset();
 				blas.state = BlasState::Ready;
 				stats_.blasQueued -= std::min<std::uint32_t>(stats_.blasQueued, 1);
@@ -5649,7 +5663,7 @@ namespace RayTracingRT
 			scratchNeed = std::max(scratchNeed, info.ScratchDataSizeInBytes);
 			scratchSum += Align(info.ScratchDataSizeInBytes, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);  // (46p)
 			batchTriangles += geometry.Triangles();
-			buildQueue_.pop_front();
+			next = buildQueue_.erase(next);
 			batch.push_back(entry);
 		}
 		if (batch.empty())
@@ -7165,7 +7179,8 @@ namespace RayTracingRT
 		// (46g) Character shapes created behind a loading / black screen are uploaded here too (no draws needed).
 		const bool uploadsDue = !skinUploadQueue_.empty() && SkinAvailable();
 		const bool windDue = WindWorkDue();  // (47l) wind meshes made behind a loading screen: uploaded and first built (mean pose) here
-		if (buildQueue_.empty() && !compactionDue && !uploadsDue && !windDue)
+		const bool buildsDue = std::ranges::any_of(buildQueue_, [&](BlasHandle a_handle) { return blas_[a_handle].Buildable(); });
+		if (!buildsDue && !compactionDue && !uploadsDue && !windDue)
 			return false;
 		std::size_t index = kContexts;
 		for (std::size_t offset = 0; offset < kContexts; ++offset) {
