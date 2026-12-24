@@ -96,6 +96,22 @@ namespace
 			TurnInside(m);
 		return m;
 	}
+	/// Three faces meeting at one point, turned 0, 50 and 100 degrees about z, the middle one first: a chipped corner. The outer two are 100 degrees apart.
+	Mesh Chip()
+	{
+		Mesh m;
+		for (const double deg : { 50.0, 0.0, 100.0 }) {
+			const double a = deg * 0.017453292519943295, n[2] = { std::cos(a), std::sin(a) };
+			const double away = deg == 0.0 ? -1.0 : 1.0;  // along the face, off the middle one (the middle: either way)
+			const float s[2] = { static_cast<float>(-n[1] * away * 10.0), static_cast<float>(n[0] * away * 10.0) };
+			m.p.insert(m.p.end(), { 0.0f, 0.0f, 0.0f, s[0], s[1], 0.0f, s[0], s[1], 10.0f });
+			const auto first = static_cast<std::uint32_t>(m.authored.size());
+			m.i.insert(m.i.end(), { first, first + (away > 0 ? 1u : 2u), first + (away > 0 ? 2u : 1u) });
+			for (int k = 0; k < 3; ++k)
+				m.authored.push_back(Oct(std::cos(0.8726646), std::sin(0.8726646), 0.0));
+		}
+		return m;
+	}
 	bool HasRecord(const std::vector<std::uint32_t>& a_block, std::uint32_t a_t) { return !a_block.empty() && ((a_block[4 + (a_t >> 5) * 2] >> (a_t & 31)) & 1u) != 0u; }
 	/// Every record's face normal and corner normals are on the side the triangle is wound to.
 	bool SidesRight(const Mesh& a_m, const std::vector<std::uint32_t>& a_block)
@@ -229,6 +245,23 @@ int main(int a_argc, char** a_argv)
 	const auto beam = Beam(40.0f, 4.0f, 4.0f, false);
 	auto block = Block(beam.p, beam.i, beam.authored, st);
 	Check(block.empty() && st.records == 0, "a beam's 90 degree edges stay hard though its faces share their vertices and the model smooths them");
+	{
+		const auto chip = Chip();
+		block = Block(chip.p, chip.i, chip.authored, st);
+		float worst = 1.0f;
+		const std::uint32_t* rec = block.empty() ? nullptr : block.data() + static_cast<std::size_t>(block[2]) * 4;
+		for (std::uint32_t t = 0; t < 3; ++t) {
+			if (!HasRecord(block, t))
+				continue;
+			float face[3], n[3];
+			UnOct(rec[3], face);
+			UnOct(rec[0], n);
+			if (t > 0)  // the middle one is flat: no record
+				worst = std::min(worst, n[0] * face[0] + n[1] * face[1] + n[2] * face[2]);
+			rec += WorldSurfaceLayout::kRecordBytes / 4;
+		}
+		Check(st.records == 2 && worst > 0.88f, "two faces 100 degrees apart stay apart though a third between them joins each (within 28 degrees of their own)");
+	}
 	const auto room = Beam(200.0f, 200.0f, 100.0f, true);
 	block = Block(room.p, room.i, room.authored, st);
 	Check(block.empty(), "a room's walls: no records");

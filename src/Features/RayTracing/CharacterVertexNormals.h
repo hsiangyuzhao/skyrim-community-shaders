@@ -14,8 +14,10 @@
 //     none). Face parts (Characters: Face Normals Follow Expressions on): the vanilla mouth corner, five coincident vertices of the outer lips
 //     and the inner mouth folding back (their own normals up to 170 degrees apart), keeps its fold.
 //   Rule::Weld: no crease (the 54n rule; the parts' authored vertex normals, when the mesh has them, are taken as they are).
-//   Corners (WorldSurfaceLayout::BuildBlock, opaque world meshes): Crease with every triangle corner as a vertex of its own, so an edge whose
-//     two sides share a vertex splits too; the normals keep the winding's side (a room's walls face inwards: no outward test).
+//   Corners (BuildCorners; WorldSurfaceLayout::BuildBlock, opaque world meshes): the same weld, the same 60 degree test and the same sum, asked anew for
+//     every triangle corner: the faces at its point within 60 degrees of its own triangle. No seeds, so a bevel between two faces 90 degrees apart does
+//     not make one round surface of them, and an edge whose two sides share a vertex splits too. The normals keep the winding's side (a room's walls face
+//     inwards: no outward test).
 // The clusters are made once from the capture positions (Topology) and kept; the normals are made from any later positions with them.
 
 #include <algorithm>
@@ -112,48 +114,22 @@ namespace RayTracingVertexNormals
 		return static_cast<std::uint32_t>(cells.size());
 	}
 
-	/// Splits each welded point (io_topo.cluster on entry: the vertices' points) into its crease clusters. a_fan(v): the vertex's own fan.
-	template <class Fan>
-	void SplitCreases(std::uint32_t a_points, Topology& io_topo, const Fan& a_fan)
+	/// The members of each point, in order: list[first[p]] .. list[first[p + 1] - 1].
+	struct PointMembers
 	{
-		const std::uint32_t vertices = static_cast<std::uint32_t>(io_topo.cluster.size());
-		std::vector<std::uint32_t> first(static_cast<std::size_t>(a_points) + 1, 0u), members(vertices);  // the points' vertices, in vertex order
-		for (const std::uint32_t p : io_topo.cluster)
-			++first[static_cast<std::size_t>(p) + 1];
-		for (std::uint32_t p = 0; p < a_points; ++p)
-			first[static_cast<std::size_t>(p) + 1] += first[p];
+		std::vector<std::uint32_t> first, list;
+		PointMembers(std::uint32_t a_points, const std::vector<std::uint32_t>& a_pointOf) :
+			first(static_cast<std::size_t>(a_points) + 1, 0u), list(a_pointOf.size())
 		{
+			for (const std::uint32_t p : a_pointOf)
+				++first[static_cast<std::size_t>(p) + 1];
+			for (std::uint32_t p = 0; p < a_points; ++p)
+				first[static_cast<std::size_t>(p) + 1] += first[p];
 			auto next = first;
-			for (std::uint32_t v = 0; v < vertices; ++v)
-				members[next[io_topo.cluster[v]]++] = v;
+			for (std::uint32_t m = 0; m < static_cast<std::uint32_t>(a_pointOf.size()); ++m)
+				list[next[a_pointOf[m]]++] = m;
 		}
-		std::uint32_t clusters = 0;
-		std::vector<std::uint32_t> degenerate;
-		std::vector<R::float3> seeds;
-		for (std::uint32_t p = 0; p < a_points; ++p) {
-			seeds.clear();
-			degenerate.clear();
-			for (std::uint32_t m = first[p]; m < first[static_cast<std::size_t>(p) + 1]; ++m) {
-				const std::uint32_t v = members[m];
-				const R::float3 n = a_fan(v);
-				if (!R::VN_CanSeed(n)) {
-					degenerate.push_back(v);  // never a seed
-					continue;
-				}
-				std::uint32_t found = 0;
-				while (found < seeds.size() && !R::VN_SameSide(n, seeds[found]))
-					++found;
-				if (found == seeds.size())
-					seeds.push_back(n);
-				io_topo.cluster[v] = clusters + found;
-			}
-			for (const std::uint32_t v : degenerate)
-				io_topo.cluster[v] = clusters;  // the point's first cluster (its own when no vertex of the point has a fan)
-			clusters += std::max<std::uint32_t>(static_cast<std::uint32_t>(seeds.size()), degenerate.empty() ? 0u : 1u);
-			io_topo.splits += seeds.size() > 1 ? 1u : 0u;
-		}
-		io_topo.clusters = clusters;
-	}
+	};
 
 	/// The clusters from the capture positions.
 	inline Topology MakeTopology(const Positions& a_p, std::uint32_t a_vertices, const std::vector<std::uint32_t>& a_indices, Rule a_rule)
@@ -166,42 +142,90 @@ namespace RayTracingVertexNormals
 		}
 		std::vector<float> fan;
 		Fans(a_p, a_vertices, a_indices, fan);
-		SplitCreases(points, topo, [&](std::uint32_t a_v) { return At(Positions{ fan.data(), 3 }, a_v); });
+		const PointMembers members(points, topo.cluster);
+		std::uint32_t clusters = 0;
+		std::vector<std::uint32_t> seeds, degenerate;
+		for (std::uint32_t point = 0; point < points; ++point) {
+			seeds.clear();
+			degenerate.clear();
+			const std::uint32_t first = clusters;
+			for (std::uint32_t m = members.first[point]; m < members.first[static_cast<std::size_t>(point) + 1]; ++m) {
+				const std::uint32_t v = members.list[m];
+				const R::float3 n = At(Positions{ fan.data(), 3 }, v);
+				if (!R::VN_CanSeed(n)) {
+					degenerate.push_back(v);  // never a seed
+					continue;
+				}
+				std::uint32_t found = UINT32_MAX;
+				for (std::uint32_t s = 0; s < seeds.size() && found == UINT32_MAX; ++s) {
+					if (R::VN_SameSide(n, At(Positions{ fan.data(), 3 }, seeds[s])))
+						found = s;
+				}
+				if (found == UINT32_MAX) {
+					found = static_cast<std::uint32_t>(seeds.size());
+					seeds.push_back(v);
+				}
+				topo.cluster[v] = first + found;
+			}
+			const std::uint32_t made = std::max<std::uint32_t>(static_cast<std::uint32_t>(seeds.size()), degenerate.empty() ? 0u : 1u);
+			for (const std::uint32_t v : degenerate)
+				topo.cluster[v] = first;  // the point's first cluster (its own when no vertex of the point has a fan)
+			clusters += made;
+			topo.splits += seeds.size() > 1 ? 1u : 0u;
+		}
+		topo.clusters = clusters;
 		return topo;
 	}
 
-	/// The normals of a world mesh by triangle corner, in index order: normal[cluster[corner]] (length 1, the winding's side; 0 where only degenerate
-	/// triangles meet).
+	/// The normals of a world mesh by triangle corner, in index order: normal[of[corner]] (length 1, the winding's side; 0 where only degenerate triangles
+	/// meet).
 	struct CornerNormals
 	{
-		std::vector<std::uint32_t> cluster;
+		std::vector<std::uint32_t> of;
 		std::vector<R::float3> normal;
 	};
-	/// Rule::Crease with every corner a vertex of its own, its fan its triangle's.
 	inline CornerNormals BuildCorners(const Positions& a_p, std::uint32_t a_vertices, const std::vector<std::uint32_t>& a_indices)
 	{
 		const std::uint32_t corners = static_cast<std::uint32_t>(a_indices.size() / 3 * 3);
 		std::vector<R::float3> face(corners / 3);
-		std::vector<std::uint32_t> point;
+		std::vector<std::uint32_t> point, pointOf(corners);
 		const std::uint32_t points = WeldPoints(a_p, a_vertices, point);
-		Topology topo;
-		topo.cluster.resize(corners);
 		for (std::uint32_t c = 0; c < corners; c += 3) {
 			for (std::uint32_t k = 0; k < 3; ++k)
-				topo.cluster[c + k] = point[a_indices[c + k]];
+				pointOf[c + k] = point[a_indices[c + k]];
 			face[c / 3] = R::VN_FaceWeighted(At(a_p, a_indices[c]), At(a_p, a_indices[c + 1]), At(a_p, a_indices[c + 2]));
 		}
-		SplitCreases(points, topo, [&](std::uint32_t a_c) { return face[a_c / 3]; });
+		const PointMembers members(points, pointOf);
 		CornerNormals out;
-		out.normal.assign(topo.clusters, R::float3(0.0f, 0.0f, 0.0f));
-		for (std::uint32_t c = 0; c < corners; ++c) {
-			R::float3& s = out.normal[topo.cluster[c]];
-			const R::float3& f = face[c / 3];
-			s = R::float3(s.x + f.x, s.y + f.y, s.z + f.z);
+		out.of.resize(corners);
+		out.normal.reserve(a_vertices);
+		std::vector<std::uint64_t> joined;  // per member: which of the point's faces it joins (points of up to 64), so equal sums are made once
+		for (std::uint32_t p = 0; p < points; ++p) {
+			const std::uint32_t begin = members.first[p], count = members.first[static_cast<std::size_t>(p) + 1] - begin;
+			joined.assign(count, 0u);
+			for (std::uint32_t i = 0; i < count; ++i) {
+				const std::uint32_t corner = members.list[begin + i];
+				const R::float3 own = face[corner / 3];
+				R::float3 sum(0.0f, 0.0f, 0.0f);
+				for (std::uint32_t j = 0; j < count; ++j) {
+					const R::float3& other = face[members.list[begin + j] / 3];
+					if (!R::VN_SameSide(other, own))
+						continue;
+					sum = R::float3(sum.x + other.x, sum.y + other.y, sum.z + other.z);
+					joined[i] |= j < 64 ? 1ull << j : 0u;
+				}
+				std::uint32_t same = i;
+				if (count <= 64)
+					for (same = 0; joined[same] != joined[i];)
+						++same;
+				if (same < i)
+					out.of[corner] = out.of[members.list[begin + same]];
+				else {
+					out.of[corner] = static_cast<std::uint32_t>(out.normal.size());
+					out.normal.push_back(R::VN_Normalized(sum));
+				}
+			}
 		}
-		for (auto& s : out.normal)
-			s = R::VN_Normalized(s);
-		out.cluster = std::move(topo.cluster);
 		return out;
 	}
 

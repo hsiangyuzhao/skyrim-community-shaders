@@ -5,7 +5,7 @@
 // describe, the shadow ray started there with the own triangle excluded (Cycles' ray self primitive).
 //
 // One block per opaque BLAS that asks for it (ChunkGeometry::smoothStart) with at least one curved triangle by the one vertex normal rule
-// (RayTracingVertexNormals::BuildCorners: faces within 60 degrees at a point share a normal, a harder edge stays hard, whatever the model's own normals say), written once at
+// (RayTracingVertexNormals::BuildCorners: a corner's normal is that of the faces at its point within 60 degrees of its own, a harder edge stays hard, whatever the model's own normals say), written once at
 // CreateBlas into the world surface buffer (Backend::worldSurf_, 16-byte units, a range per BLAS for its life):
 //   words 0 - 3   header: triangles, mask entries (ceil(triangles / 32)), first record (16-byte units from the block start), records
 //   then          per 32 triangles uint2 (bits: the triangle has a record, prefix: records before this entry)
@@ -92,7 +92,7 @@ namespace WorldSurfaceLayout
 			std::uint32_t packed[3];
 			for (int k = 0; k < 3; ++k) {
 				const std::size_t corner = static_cast<std::size_t>(t) * 3 + k;
-				const Stored& s = stored[normals.cluster[corner]];
+				const Stored& s = stored[normals.of[corner]];
 				packed[k] = s.word;
 				for (int a = 0; a < 3; ++a) {
 					p[k][a] = a_positions[static_cast<std::size_t>(a_indices[corner]) * 3 + a];
