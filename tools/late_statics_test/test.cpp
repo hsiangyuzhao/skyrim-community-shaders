@@ -48,6 +48,7 @@
 #endif
 
 // ---- the engine, as much as the scene's functions read ----
+std::int64_t g_walk = 0, g_walked = 0;  // what the walk over the scene takes: us each time a reference is asked; in all
 namespace RE
 {
 	template <class T>
@@ -105,7 +106,11 @@ namespace RE
 		NiAVObject* root = nullptr;
 		bool disabled = false;
 		std::uint32_t id = 0;
-		bool IsDisabled() const { return disabled; }
+		bool IsDisabled() const
+		{
+			g_walked += g_walk;
+			return disabled;
+		}
 		bool IsDeleted() const { return false; }
 		NiAVObject* Get3D() const { return root; }
 		TESObjectCELL* GetParentCell() const { return cell; }
@@ -360,7 +365,7 @@ namespace RayTracingScene
 	inline constexpr float kCellUnits = 4096.0f;
 	inline constexpr bool kCaptureLandscape = false;
 	std::int64_t g_clock = 0;  // the scene's time: 1 tick = 1 us, moved by the work done
-	std::int64_t Qpc() { return g_clock; }
+	std::int64_t Qpc() { return g_clock + g_walked; }
 	double QpcMs() { return 0.001; }
 	constexpr std::int64_t kShapeCost = 100, kReleaseCost = 4;
 	using RayTracingSceneTable::Follow;
@@ -708,13 +713,15 @@ namespace
 		std::uint32_t seed = 0;          // random acts
 		std::uint32_t meshes = 0;        // odd: a mesh for each shape (the random plays: by their seed)
 		std::uint32_t moreOwn = 4;       // statics that may keep instances of their own
+		std::uint32_t walkCost = 0;      // us each time a reference is asked: 1 uses up the budget of a frame before anything is captured
 		std::uint32_t walk = 0;          // the world of cells, one step every so many frames until frame kEnd - 900
 		std::uint32_t room = 0;          // the memory budget
 		std::uint32_t mesh = RayTracingRT::kMeshFrames;  // frames more than in the play without a capture anew that are nobody's fault
 	};
 	struct Shape : RE::BSTriShape
 	{
-		std::uint32_t gap = 0, longest = 0, since = 0;  // frames without a representative: now, at most; the frame it began to be drawn
+		std::uint32_t gap = 0, since = 0;     // frames without a representative; the frame it began to be drawn
+		std::vector<std::uint32_t> longest;  // the longest gap of each time it was drawn
 		bool drawn = false, sampled = false, had = false;
 		std::uint32_t standing = 0, standingFrame = 0;  // its representatives in a frame
 		void Stand(std::uint32_t a_frame)
@@ -726,7 +733,7 @@ namespace
 	struct Result
 	{
 		std::vector<Act> acts;                 // with the frames they were done in
-		std::vector<std::uint32_t> longest;    // per shape, in the order they were made
+		std::vector<std::vector<std::uint32_t>> longest;  // per shape, in the order they were made: Shape::longest
 		std::vector<float> memory;             // the share of the memory budget in use, per frame
 		std::string bad;
 		std::uint32_t inChunks = 0, recaptures = 0;
@@ -743,10 +750,11 @@ namespace
 
 	/// a_anew false: no cell is ever captured anew. a_memory: the share in use as it was in another run (memory is then as short, in the same frames, for
 	/// both; that it is never a capture anew that makes it short is judged by itself).
-	Result Run(const Case& a_case, const std::vector<Act>& a_acts, bool a_anew, const std::vector<std::uint32_t>* a_reference, const std::vector<float>* a_memory = nullptr)
+	Result Run(const Case& a_case, const std::vector<Act>& a_acts, bool a_anew, const std::vector<std::vector<std::uint32_t>>* a_reference, const std::vector<float>* a_memory = nullptr)
 	{
 		Result result;
 		g_clock = 0;
+		g_walk = a_case.walkCost;
 		RayTracingRT::Backend backend;
 		backend.chunkDelay = a_case.chunkDelay;
 		auto owner = std::make_unique<Scene>();
@@ -976,7 +984,7 @@ namespace
 		std::mt19937 random(a_case.seed);
 		std::uint32_t torn = 0, still = 0, noEarly = 0, twice = 0, twiceMost = 0, rest = 0, deadUses = 0, stood = 0, late = 0, lateMost = 0;
 		std::int64_t releaseMost = 0, workMost = 0;
-		std::uint32_t lost = 0, overFrames = 0, overAnew = 0, stuckMost = 0;
+		std::uint32_t lost = 0, overFrames = 0, overAnew = 0, stuckMost = 0, first = 0, crowded = 0;
 		std::map<const void*, std::uint32_t> anewSince;
 		float lastTimer = 0.0f;
 		std::vector<RayTracingRT::Instance> instances;
@@ -1041,12 +1049,29 @@ namespace
 			if (!a_anew)
 				for (auto& c : scene.cells_)
 					c->completedFrame = frame;
+#if LEVEL > 1
+			std::map<const void*, std::size_t> done;
+			for (const auto& c : scene.next_)
+				done[c.get()] = c->cursor * 100 + c->shapeSkip;
+			const bool queued = backend.QueuedBuilds() > 0;
+			std::set<const RE::TESObjectREFR*> came(scene.noted.begin(), scene.noted.end());  // (what a hidden or shown part adds later in the update is the next frame's)
+			for (const auto& ref : scene.loaded_)
+				came.insert(ref.get());
+			const std::uint32_t begun = scene.stats_.recaptures;
+#endif
 			const auto workFrom = g_clock;
 			const float used = a_memory ? (*a_memory)[frame - 1] : room ? static_cast<float>(backend.used) / static_cast<float>(room) : 0.0f;
 			result.memory.push_back(used);
 			const bool over = used > 1.0f;
 			scene.Update(backend, over ? 0.0f : 1.0f, frame, used);
 			overFrames += over ? 1u : 0u;
+#if LEVEL > 1
+			const bool waits = queued || std::any_of(scene.loaded_.begin(), scene.loaded_.end(), [&](const auto& a_ref) { return came.contains(a_ref.get()); }) || !scene.cellRefs_.empty() || std::any_of(scene.cells_.begin(), scene.cells_.end(), [&](const auto& a_cell) {
+				return a_cell->gathering && frame - a_cell->seenFrame >= (scene.hold_ ? 3u : kSettleFrames);
+			});
+			first += waits && std::any_of(scene.next_.begin(), scene.next_.end(), [&](const auto& a_cell) { return a_cell->cursor * 100 + a_cell->shapeSkip > done[a_cell.get()]; }) ? 1u : 0u;
+			crowded += used > 0.9f && scene.stats_.recaptures > begun ? 1u : 0u;
+#endif
 			overAnew += over && scene.Anew() > 0.0f ? 1u : 0u;
 			if (!result.relieved && scene.stats_.recaptures && anew > 0.0f && scene.Anew() == 0.0f)
 				result.relieved = frame;
@@ -1105,8 +1130,10 @@ namespace
 						shape.gap = 0;
 						continue;
 					}
-					if (!shape.drawn)
+					if (!shape.drawn) {
 						shape.since = frame;
+						shape.longest.push_back(0);
+					}
 					shape.drawn = true;
 					const std::uint32_t n = shape.standingFrame == frame ? shape.standing : 0u;
 					doubled += n > 1 ? 1u : 0u;
@@ -1115,7 +1142,7 @@ namespace
 					// (With no memory left nothing new is made, in either run: such frames are nobody's delay. That no capture anew is under way then, and that
 					// what has a representative keeps it, is judged by itself.)
 					shape.gap = n ? 0u : shape.gap + (over ? 0u : 1u);
-					shape.longest = std::max(shape.longest, shape.gap);
+					shape.longest.back() = std::max(shape.longest.back(), shape.gap);
 					// An own instance is there within the frames it takes to build (six statics at once: three frames of capturing, then the builds), whoever is being captured anew.
 					if (n == 0 && calm && ref->cell->stood && shape.since > ref->cell->stood + 60 && shape.gap > 8) {
 						late += shape.gap == 9 ? 1u : 0u;
@@ -1176,16 +1203,23 @@ namespace
 			bad += std::format(" {} us of capturing in one frame;", workMost);
 		if (late)
 			bad += std::format(" S1: {} shapes without one after they were to be there (up to {} frames);", late, lateMost);
-		if (a_reference) {
+		// (Not where the walk costs: without a capture anew a changed cell stays marked, its references are asked no more, and every frame has more time left.
+		// The order itself is judged in every play: `first`.)
+		if (a_reference && !a_case.walkCost) {
 			std::uint32_t worse = 0, most = 0;
 			for (std::size_t i = 0; i < std::min(result.longest.size(), a_reference->size()); ++i)
-				if (result.longest[i] > (*a_reference)[i] + a_case.mesh) {
-					++worse;
-					most = std::max(most, result.longest[i] - (*a_reference)[i]);
-				}
+				for (std::size_t k = 0; k < std::min(result.longest[i].size(), (*a_reference)[i].size()); ++k)
+					if (const auto with = result.longest[i][k], without = (*a_reference)[i][k]; with > without + a_case.mesh) {
+						++worse;
+						most = std::max(most, with - without);
+					}
 			if (worse)
 				bad += std::format(" S1: {} shapes without one for longer than if no cell were captured anew (up to {} frames more);", worse, most);
 		}
+		if (first)
+			bad += std::format(" S3: a capture anew went on in {} frames although something else waited;", first);
+		if (LEVEL > 2 && crowded)
+			bad += std::format(" {} captures anew begun without room;", crowded);
 		if (deadUses)
 			bad += std::format(" released memory traced {} times;", deadUses);
 		if (!a_case.noContextFrom && !a_case.heldUntil && noEarly)
@@ -1355,6 +1389,8 @@ int main(int a_argc, char** a_argv)
 	}
 	for (const std::uint32_t x : { 3000u, 3700u, 4300u })
 		Play({ .name = std::format("plants in the ring where only what sways goes on (camera at {}) when the cell is captured anew", x), .acts = { { 600, kArriveStatics, 8 }, { 610, kCamera, x } }, .captures = 3 });
+	Play({ .name = "the walk over the scene takes the whole budget", .acts = { { 700, kArriveStatics, 40 }, { anew, kArriveMovables, 40, 0.3f } }, .captures = 3, .walkCost = 1 });
+	Play({ .name = "a walk, one cell every 160 frames, the walk over the scene takes the whole budget", .interior = false, .moreOwn = 30, .walkCost = 1, .walk = 160 });
 	Play({ .name = "memory for one capture, not for two: doors with new meshes arrive", .acts = { { 700, kArriveStatics, 20 }, { 1000, kArriveMovables, 40 } }, .captures = 6, .moreOwn = 0, .room = 1500 });
 	Play({ .name = "memory runs short during a capture anew, and is there again", .acts = { { anew, kRoom, 900, 0.5f }, { anew, kArriveStatics, 30, 0.6f }, { 1500, kRoom, 0 } }, .captures = 6 });
 	for (const std::uint32_t delay : { 2u, 25u, 60u }) {
@@ -1370,7 +1406,7 @@ int main(int a_argc, char** a_argv)
 	for (int seed = 1; seed <= g_seeds; ++seed)
 		Play({ .name = std::format("random play {}", seed), .interior = seed % 4 != 0, .longFrames = true, .chunkDelay = seed % 3 == 0 ? 60u : 2u, .captures = 24, .seed = static_cast<std::uint32_t>(seed), .moreOwn = 60 });
 	for (int seed = 1; seed <= g_seeds; ++seed)
-		Play({ .name = std::format("random walk {}", seed), .interior = false, .chunkDelay = std::array{ 2u, 25u, 60u }[static_cast<std::size_t>(seed) % 3], .seed = 100000u + static_cast<std::uint32_t>(seed), .moreOwn = 90,
+		Play({ .name = std::format("random walk {}", seed), .interior = false, .chunkDelay = std::array{ 2u, 25u, 60u }[static_cast<std::size_t>(seed) % 3], .seed = 100000u + static_cast<std::uint32_t>(seed), .moreOwn = 90, .walkCost = seed % 5 == 0 ? 1u : 0u,
 			.walk = std::array{ 90u, 130u, 200u, 320u }[static_cast<std::size_t>(seed) % 4],
 			// (shared meshes, seed even: one that is still in memory without a capture anew is built again, after the chunk of a cell just captured for the first time)
 			.mesh = RayTracingRT::kMeshFrames + (seed % 2 ? 0u : 1u) });
