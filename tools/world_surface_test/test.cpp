@@ -1,0 +1,260 @@
+// The world surface records (WorldSurfaceLayout::BuildBlock): only faces within 60 degrees of each other make a curved surface, whatever the model's own
+// normals say, and the character normals the same rule makes. cl /std:c++20 /EHsc /O2 /W4 /WX /I src\Features\RayTracing tools\world_surface_test\test.cpp
+//   test.exe                      the checks
+//   test.exe <backend\stream.bin...>  a hash of every character shape's normals (two trees must print the same), and the blocks' records and time
+#include "CharacterVertexNormals.h"
+#include "WorldSurfaceLayout.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <string>
+
+namespace
+{
+	int g_failed = 0;
+	void Check(bool a_ok, const char* a_what)
+	{
+		std::printf("%s %s\n", a_ok ? "ok  " : "FAIL", a_what);
+		g_failed += a_ok ? 0 : 1;
+	}
+
+	struct Mesh
+	{
+		std::vector<float> p;
+		std::vector<std::uint32_t> i, authored;  // authored: the model's own (smoothed) normals, which must not matter
+	};
+	/// The block; the tree before this contract took the model's own normals.
+	template <class P, class I, class N>
+	std::vector<std::uint32_t> Block(const P& a_p, const I& a_i, const N& a_n, WorldSurfaceLayout::BlockStats& o_stats)
+	{
+		if constexpr (requires { WorldSurfaceLayout::BuildBlock(a_p, a_i, a_n, &o_stats); })
+			return WorldSurfaceLayout::BuildBlock(a_p, a_i, a_n, &o_stats);
+		else
+			return WorldSurfaceLayout::BuildBlock(a_p, a_i, &o_stats);
+	}
+	std::uint32_t Oct(double a_x, double a_y, double a_z)
+	{
+#if __has_include("OctNormalCpu.h")
+		return OctNormalCpu::OctEncode(static_cast<float>(a_x), static_cast<float>(a_y), static_cast<float>(a_z));
+#else
+		return WorldSurfaceLayout::OctEncode(static_cast<float>(a_x), static_cast<float>(a_y), static_cast<float>(a_z));
+#endif
+	}
+	void UnOct(std::uint32_t a_w, float o_n[3])
+	{
+#if __has_include("OctNormalCpu.h")
+		OctNormalCpu::OctDecode(a_w, o_n);
+#else
+		WorldSurfaceLayout::OctDecode(a_w, o_n);
+#endif
+	}
+
+	void TurnInside(Mesh& io_m)
+	{
+		for (std::size_t t = 0; t < io_m.i.size(); t += 3)
+			std::swap(io_m.i[t + 1], io_m.i[t + 2]);
+	}
+	/// A beam: a box whose faces share its 8 vertices, with normals averaged over the corner. a_in: seen from inside (a room).
+	Mesh Beam(float a_x, float a_y, float a_z, bool a_in)
+	{
+		Mesh m;
+		for (int k = 0; k < 8; ++k) {
+			const float s[3] = { k & 1 ? 1.0f : -1.0f, k & 2 ? 1.0f : -1.0f, k & 4 ? 1.0f : -1.0f };
+			m.p.insert(m.p.end(), { s[0] * a_x, s[1] * a_y, s[2] * a_z });
+			const double o = a_in ? -1.0 : 1.0;
+			m.authored.push_back(Oct(o * s[0], o * s[1], o * s[2]));
+		}
+		static const std::uint32_t quads[6][4] = { { 0, 4, 6, 2 }, { 1, 3, 7, 5 }, { 0, 1, 5, 4 }, { 2, 6, 7, 3 }, { 0, 2, 3, 1 }, { 4, 5, 7, 6 } };
+		for (const auto& q : quads)
+			for (const std::uint32_t t : { 0u, 1u, 2u, 0u, 2u, 3u })
+				m.i.push_back(q[t]);
+		if (a_in)
+			TurnInside(m);
+		return m;
+	}
+	/// A cylinder of a_n sides, its caps sharing the rim's vertices.
+	Mesh Pot(int a_n, bool a_in)
+	{
+		Mesh m;
+		const double o = a_in ? -1.0 : 1.0;
+		for (int ring = 0; ring < 2; ++ring)
+			for (int k = 0; k < a_n; ++k) {
+				const double a = 6.283185307179586 * k / a_n;
+				m.p.insert(m.p.end(), { static_cast<float>(20.0 * std::cos(a)), static_cast<float>(20.0 * std::sin(a)), ring ? 30.0f : 0.0f });
+				m.authored.push_back(Oct(o * std::cos(a), o * std::sin(a), o * (ring ? 0.7 : -0.7)));
+			}
+		const auto n = static_cast<std::uint32_t>(a_n);
+		for (std::uint32_t k = 0; k < n; ++k) {
+			const std::uint32_t l = (k + 1) % n;
+			m.i.insert(m.i.end(), { k, l, n + l, k, n + l, n + k });
+		}
+		for (std::uint32_t k = 1; k + 1 < n; ++k)
+			m.i.insert(m.i.end(), { 0, k + 1, k, n, n + k, n + k + 1 });
+		if (a_in)
+			TurnInside(m);
+		return m;
+	}
+	bool HasRecord(const std::vector<std::uint32_t>& a_block, std::uint32_t a_t) { return !a_block.empty() && ((a_block[4 + (a_t >> 5) * 2] >> (a_t & 31)) & 1u) != 0u; }
+	/// Every record's face normal and corner normals are on the side the triangle is wound to.
+	bool SidesRight(const Mesh& a_m, const std::vector<std::uint32_t>& a_block)
+	{
+		if (a_block.empty())
+			return true;
+		const std::uint32_t* rec = a_block.data() + static_cast<std::size_t>(a_block[2]) * 4;
+		for (std::uint32_t t = 0; t < a_m.i.size() / 3; ++t) {
+			if (!HasRecord(a_block, t))
+				continue;
+			const auto at = [&](std::uint32_t a_k) { return &a_m.p[static_cast<std::size_t>(a_m.i[static_cast<std::size_t>(t) * 3 + a_k]) * 3]; };
+			const float *a = at(0), *b = at(1), *c = at(2);
+			const float u[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, v[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+			const float g[3] = { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0] };
+			for (int k = 0; k < 4; ++k) {
+				float n[3];
+				UnOct(rec[k], n);
+				if (!(g[0] * n[0] + g[1] * n[1] + g[2] * n[2] > 0.0f))
+					return false;
+			}
+			rec += WorldSurfaceLayout::kRecordBytes / 4;
+		}
+		return true;
+	}
+
+	struct Reader
+	{
+		const std::uint8_t* p;
+		template <class T>
+		T Pod()
+		{
+			T v;
+			std::memcpy(&v, p, sizeof(T));
+			p += sizeof(T);
+			return v;
+		}
+		template <class T>
+		std::vector<T> Vec()
+		{
+			std::vector<T> v(static_cast<std::size_t>(Pod<std::uint64_t>()));
+			if (!v.empty())
+				std::memcpy(v.data(), p, v.size() * sizeof(T));
+			p += v.size() * sizeof(T);
+			return v;
+		}
+	};
+	std::uint64_t Fnv(const void* a_data, std::size_t a_size, std::uint64_t a_h)
+	{
+		const auto* b = static_cast<const std::uint8_t*>(a_data);
+		for (std::size_t k = 0; k < a_size; ++k)
+			a_h = (a_h ^ b[k]) * 1099511628211ull;
+		return a_h;
+	}
+	struct SkinVertexBytes  // RayTracingRT::SkinVertex: the position first
+	{
+		float w[8];
+	};
+
+	void Stream(const std::string& a_path)
+	{
+		namespace V = RayTracingVertexNormals;
+		std::ifstream in(a_path, std::ios::binary);
+		in.seekg(12);
+		std::vector<std::uint8_t> b;
+		std::uint64_t hash = 14695981039346656037ull, shapes = 0, blas = 0, triangles = 0, records = 0, words = 0;
+		double ms = 0.0, worst = 0.0;
+		std::uint16_t op;
+		std::uint64_t size;
+		while (in.read(reinterpret_cast<char*>(&op), 2) && in.read(reinterpret_cast<char*>(&size), 8)) {
+			constexpr std::uint16_t kCreateBlas = 25, kCreateSkinShape = 37;  // BackendRecord.h RecOp
+			if (op != kCreateBlas && op != kCreateSkinShape) {
+				in.seekg(static_cast<std::streamoff>(size), std::ios::cur);
+				continue;
+			}
+			b.resize(static_cast<std::size_t>(size));
+			in.read(reinterpret_cast<char*>(b.data()), static_cast<std::streamsize>(size));
+			Reader r{ b.data() };
+			const auto tag = r.Pod<std::uint8_t>();
+			if (tag == 0)
+				continue;
+			if (op == kCreateSkinShape) {
+				const auto v = r.Vec<SkinVertexBytes>();
+				const auto i = r.Vec<std::uint32_t>();
+				if (v.empty() || i.empty())
+					continue;
+				const auto count = static_cast<std::uint32_t>(v.size());
+				const V::Positions p{ v[0].w, std::size(v[0].w) };
+				for (const auto rule : { V::Rule::Weld, V::Rule::Crease }) {
+					const auto topo = V::MakeTopology(p, count, i, rule);
+					const auto n = V::Build(topo, rule, p, count, i);
+					hash = Fnv(topo.cluster.data(), topo.cluster.size() * 4, hash);
+					hash = Fnv(&topo.clusters, 4, Fnv(&topo.splits, 4, hash));
+					hash = Fnv(n.data(), n.size() * 4, hash);
+				}
+				++shapes;
+				continue;
+			}
+			const auto p = r.Vec<float>();
+			const auto i = r.Vec<std::uint32_t>();
+			const bool opaque = r.Vec<std::uint32_t>().empty();
+			(void)r.Vec<std::uint32_t>();
+			r.p += 40;  // the vertex colours
+			if (!opaque || tag < 2)
+				continue;
+			const auto n = tag == 2 ? r.Vec<std::uint32_t>() : std::vector<std::uint32_t>{};
+			WorldSurfaceLayout::BlockStats st;
+			const auto t0 = std::chrono::steady_clock::now();
+			const auto block = Block(p, i, n, st);
+			const double one = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+			ms += one;
+			worst = std::max(worst, one);
+			++blas;
+			triangles += i.size() / 3;
+			records += st.records;
+			words += block.size();
+		}
+		std::printf("%s: %llu character shapes, normals %016llx | %llu opaque meshes, %llu triangles, %llu records (%.1f MB), %.0f ms in all, the slowest %.1f ms\n", a_path.c_str(),
+			static_cast<unsigned long long>(shapes), static_cast<unsigned long long>(hash), static_cast<unsigned long long>(blas), static_cast<unsigned long long>(triangles),
+			static_cast<unsigned long long>(records), static_cast<double>(words) * 4.0 / 1048576.0, ms, worst);
+		std::fflush(stdout);
+	}
+}
+
+int main(int a_argc, char** a_argv)
+{
+	for (int f = 1; f < a_argc; ++f)
+		Stream(a_argv[f]);
+	if (a_argc > 1)
+		return 0;
+	WorldSurfaceLayout::BlockStats st;
+	const auto beam = Beam(40.0f, 4.0f, 4.0f, false);
+	auto block = Block(beam.p, beam.i, beam.authored, st);
+	Check(block.empty() && st.records == 0, "a beam's 90 degree edges stay hard though its faces share their vertices and the model smooths them");
+	const auto room = Beam(200.0f, 200.0f, 100.0f, true);
+	block = Block(room.p, room.i, room.authored, st);
+	Check(block.empty(), "a room's walls: no records");
+	for (const int sides : { 8, 16, 32 }) {
+		const auto pot = Pot(sides, false);
+		block = Block(pot.p, pot.i, pot.authored, st);
+		const auto sideTriangles = static_cast<std::uint32_t>(sides) * 2;
+		bool side = true, caps = true;
+		for (std::uint32_t t = 0; t < pot.i.size() / 3; ++t) {
+			if (t < sideTriangles)
+				side = side && HasRecord(block, t);
+			else
+				caps = caps && !HasRecord(block, t);
+		}
+		std::printf("a pot of %d sides:\n", sides);
+		Check(side, "its side stays round");
+		Check(caps, "its flat caps have no record though they share the rim's vertices");
+		Check(SidesRight(pot, block), "the records face outwards");
+		float n[3] = { 0.0f, 0.0f, 1.0f };
+		if (HasRecord(block, 0))
+			UnOct(block[static_cast<std::size_t>(block[2]) * 4], n);
+		Check(std::abs(n[2]) < 0.01f, "the rim's normal is the side's own, not bent towards the cap");
+	}
+	const auto well = Pot(16, true);
+	block = Block(well.p, well.i, well.authored, st);
+	Check(SidesRight(well, block), "a round room's records face inwards (no outward test)");
+	std::printf("%s (%d failed)\n", g_failed ? "FAILED" : "all passed", g_failed);
+	return g_failed ? 1 : 0;
+}

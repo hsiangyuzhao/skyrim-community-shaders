@@ -5224,28 +5224,23 @@ namespace RayTracingRT
 				a_geometry->attributes = {};
 			}
 		}
-		// (fix54m F4) An opaque BLAS with captured vertex normals: its world surface block (WorldSurfaceLayout.h; curved triangles only), a range of
-		// worldSurf_ for its life (none: flat everywhere, no normals, or the buffer is full: its triangles then start flat). The normals are not kept.
+		// (fix54m F4) An opaque BLAS that asks for it: its world surface block (WorldSurfaceLayout.h; curved triangles only), a range of worldSurf_
+		// for its life (none: flat everywhere, or the buffer is full: its triangles then start flat).
 		std::vector<std::uint32_t> surfWords;
 		std::uint32_t surfOffset = UINT32_MAX, surfRecords = 0;
-		if (a_geometry->Opaque()) {
-			if (a_geometry->normals.size() == static_cast<std::size_t>(a_geometry->Vertices())) {
-				WorldSurfaceLayout::BlockStats surfStats;
-				surfWords = WorldSurfaceLayout::BuildBlock(a_geometry->positions, a_geometry->indices, a_geometry->normals, &surfStats);
-				if (!surfWords.empty() && AllocateWorldSurf(static_cast<std::uint32_t>(surfWords.size() / 4), surfOffset)) {
-					surfRecords = surfStats.records;
-					++worldSurfBlocks_;
-					worldSurfRecords_ += surfStats.records;
-					worldSurfTriangles_ += surfStats.triangles;
-				} else {
-					surfWords = {};
-					surfOffset = UINT32_MAX;
-				}
-			} else if (!a_geometry->normals.empty()) {
-				++worldSurfNoNormals_;  // normals out of step with the vertices (none captured: the switch off, nothing counted)
+		if (a_geometry->smoothStart && a_geometry->Opaque()) {
+			WorldSurfaceLayout::BlockStats surfStats;
+			surfWords = WorldSurfaceLayout::BuildBlock(a_geometry->positions, a_geometry->indices, &surfStats);
+			if (!surfWords.empty() && AllocateWorldSurf(static_cast<std::uint32_t>(surfWords.size() / 4), surfOffset)) {
+				surfRecords = surfStats.records;
+				++worldSurfBlocks_;
+				worldSurfRecords_ += surfStats.records;
+				worldSurfTriangles_ += surfStats.triangles;
+			} else {
+				surfWords = {};
+				surfOffset = UINT32_MAX;
 			}
 		}
-		a_geometry->normals = {};
 		const BlasHandle handle = AllocateHandle();
 		auto& blas = blas_[handle];
 		blas = {};

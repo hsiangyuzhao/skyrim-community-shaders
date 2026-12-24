@@ -80,10 +80,9 @@ namespace RayTracingRT
 		/// (every BLAS before 48f, and every BLAS while RT Reflections is Off or Capture Materials is off). Kept in their own buffer for the
 		/// BLAS's life (Backend::CreateBlas); a wrong size is ignored (no attributes).
 		std::vector<std::uint32_t> attributes;
-		/// (fix54m F4) The captured vertex normals, one octahedral snorm16 x 2 word per vertex (WorldSurfaceLayout::OctEncode) in the positions'
-		/// space; 0 = the vertex has none. Empty = none captured (terrain, the wind copies, recordings before fix54m). Read by CreateBlas only
-		/// (opaque BLASes: WorldSurfaceLayout::BuildBlock), never kept past it.
-		std::vector<std::uint32_t> normals;
+		/// (fix54m F4) "Smooth Start on World Surfaces": CreateBlas makes its world surface block (opaque BLASes: WorldSurfaceLayout::BuildBlock).
+		/// Off: the switch is off, terrain, the wind copies.
+		bool smoothStart = false;
 		/// (53o) Shading Matches Screen: Vertex Colour. The vertex colours of the shapes in it (sum over vertices of shapes the Lighting shader
 		/// colours: kVertexColors), and the vertices of shapes it does not colour (white). Nothing added = unknown (white).
 		double colorSum[3] = { 0.0, 0.0, 0.0 };
@@ -2460,7 +2459,6 @@ namespace RayTracingRT
 		std::uint64_t worldSurfPeak_ = 0;
 		std::uint64_t worldSurfRefused_ = 0;
 		std::uint64_t worldSurfBlocks_ = 0, worldSurfRecords_ = 0, worldSurfTriangles_ = 0;  // live: blocks, curved triangles, their BLASes' triangles
-		std::uint64_t worldSurfNoNormals_ = 0;  // opaque BLASes created without captured normals (old recordings, terrain, failed reads)
 		std::vector<DeferredFree> retiredWorldSurf_;
 		bool AllocateWorldSurf(std::uint32_t a_count, std::uint32_t& o_offset);
 		void FreeWorldSurf(std::uint32_t a_offset, std::uint32_t a_count);

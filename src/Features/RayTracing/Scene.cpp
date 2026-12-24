@@ -944,17 +944,9 @@ namespace RayTracingScene
 			colors = ReadColorFacts(a_shape);
 		}
 		const auto geometryIndex = static_cast<std::uint32_t>(a_cell.geometries.size());
-		// (fix54m F4) Its vertex normals turned as its vertices were placed (the world smooth start: Backend CreateBlas).
-		static thread_local std::vector<std::uint32_t> placedNormals;
-		placedNormals.clear();
-		if (config_.vertexNormals) {
-			Laps::Scope readLap(Laps::Read);
-			const auto xform = RayTracingSceneCore::ToXform(a_shape->world);
-			RayTracingSceneCore::AppendVertexNormals(mesh, &xform, placedNormals);
-		}
 		lap.emplace(Laps::Process);  // a full chunk is closed inside (its CreateBlas: Commit)
 		RayTracingSceneCore::AppendPlaced(gatherBackend_, a_cell, geometryIndex, mesh, placed, side, attributes, material,
-			countColors ? &colors : nullptr, config_.treeVertexColors, config_.vertexNormals ? &placedNormals : nullptr);
+			countColors ? &colors : nullptr, config_.treeVertexColors, config_.smoothStart);
 		lap.reset();
 		lap.emplace(Laps::Commit);
 		a_cell.geometries.emplace_back(a_shape);
@@ -1712,7 +1704,7 @@ RE::BSGeometry* a_geometry)
 		reader.place = [&](const RawMesh& a_mesh, std::vector<float>& o_local) {
 			return PlaceVertices(a_shape, a_mesh.vertexBytes.data(), a_mesh.vertexCount, a_mesh.stride, a_mesh.positionOffset, a_mesh.fullPrecision, 0.0, 0.0, o_local, true);
 		};
-		const RayTracingSceneCore::CaptureConfig captureConfig{ config_.materials, config_.vertexColors, config_.treeVertexColors, config_.leafCopy, config_.vertexNormals };
+		const RayTracingSceneCore::CaptureConfig captureConfig{ config_.materials, config_.vertexColors, config_.treeVertexColors, config_.leafCopy, config_.smoothStart };
 		const RayTracingSceneCore::ColorFacts colors = config_.vertexColors ? ReadColorFacts(a_shape) : RayTracingSceneCore::ColorFacts{};
 		RayTracingSceneCore::MeshShareMap::iterator it;
 		captureWhy_ = a_allowNewMeshes || meshes_.contains(key) ? Why::BadData : Why::Budget;

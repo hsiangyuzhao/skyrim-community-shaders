@@ -556,7 +556,7 @@ void RayTracing::DrawObjectRows()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("On: a rounded but low-poly world surface (stones, pillars, barrels) gets a soft edge between its lit and shadowed side: where a flat");
 		ImGui::Text("  facet faces away from the sun or light but the rounded surface the lighting shades faces it, the shadow ray starts on that rounded");
-		ImGui::Text("  surface and passes the facet itself. Off (default): the facet decides (hard, faceted edge).");
+		ImGui::Text("  surface and passes the facet itself. Edges sharper than 60 degrees stay hard. Off (default): the facet decides (hard, faceted edge).");
 		ImGui::Text("  Cost: video memory, about 10 MB indoors and 100 - 160 MB outdoors. Switching it re-captures the scene.");
 	}
 	if (settings.NewRuleSmoothWorld)
