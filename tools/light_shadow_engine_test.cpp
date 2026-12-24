@@ -1240,8 +1240,8 @@ namespace
 				// As LightShadowCache::Collect: with what the engine wrote down for the light, whatever that is.
 				flow.Collect(IdOf(light), &entry, { .standing = StandingOf(true, light.id != refused, 0, false, true, true), .list = world.written, .sceneRoot = world.root, .number = light.number, .mayKeep = mayKeep }, engine);
 				walked.push_back(since());
-				// A list may give a shape twice to the game's own walk; and so do a root below another root and a walk that is not the one asked for.
-				Check(!g_images || !recorded || entry.starts.nested || g_intruder || std::set<const void*>(shapes.begin(), shapes.end()).size() == shapes.size(), "a shape is handed over once");
+				// A list may give a shape twice to the game's own walk; and so do a root below another root, one that another thread shows meanwhile and a walk that is not the one asked for.
+				Check(!g_images || !recorded || entry.starts.nested || g_intruder || beforeWalk || std::set<const void*>(shapes.begin(), shapes.end()).size() == shapes.size(), "a shape is handed over once");
 				Mark(shapes, 1u << light.number);
 			}
 			std::vector<std::vector<char>> casts(lights.size());

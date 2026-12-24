@@ -1066,7 +1066,7 @@ namespace
 		roots.again = 5;
 		const auto is = [&](std::span<const Thing* const> a_list, const Thing* a_root, std::vector<const Thing*> a_each, const Thing* a_passedBy, std::uint32_t a_again) {
 			RootsOf<const Thing*>(a_list, a_root, [](const Thing* a_thing) { return a_thing->hidden; }, roots);
-			return roots.each == a_each && roots.passedBy == a_passedBy && roots.again == a_again;
+			return roots.each == a_each && (roots.asleep ? roots.asked : nullptr) == a_passedBy && roots.again == a_again;
 		};
 		Check(is({}, &a, { &a }, nullptr, 0), "L without a list: the scene's root");
 		Check(is({}, nullptr, {}, nullptr, 0), "L nothing at all");
@@ -1093,6 +1093,7 @@ namespace
 			if (how == 2)
 				cell.seen.assign(cell.seen.size(), 0);
 			Rig rig;
+			rig.probesOn = true;  // what is not handed over because of it is explained
 			const Light light = AnyLight(2);
 			double now = 1.0;
 			std::uint32_t frame = 1;
@@ -1108,7 +1109,7 @@ namespace
 			Check(rig.cache.ThisFrame().kept, "L a kept map before");
 			const auto restarts = rig.cache.restarts;
 			auto* const first = how == 2 ? cell.outside : world.rooms[0];
-			for (int round = 0; round < 6; ++round) {
+			for (int round = 0; round < 40; ++round) {
 				if (how != 1) {  // hidden, or shown, while the light is walked
 					cell.Write();
 					if (how == 2)
@@ -1122,7 +1123,7 @@ namespace
 				} else {
 					cell.seen[0] ^= 1;  // the first entry goes and comes
 				}
-				run(30, "L the first entry");
+				run(28 + round % 5, "L the first entry");
 				Check(rig.cache.ThisFrame().kept, "L the first entry does not take the kept map away");
 			}
 			Check(rig.cache.restarts == restarts, "L nor the record");

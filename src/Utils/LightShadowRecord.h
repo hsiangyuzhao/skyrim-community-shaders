@@ -216,21 +216,21 @@ namespace LightShadow
 	struct Roots
 	{
 		std::vector<Object> each;
-		Object passedBy{};        ///< the first entry, if it is hidden: the walk does not go to it, but where it comes again
+		Object asked{};           ///< the first entry
+		bool asleep = false;      ///< it is hidden: the walk does not go to it, but where it comes again
 		std::uint32_t again = 0;  ///< entries that had come before: a node shared by two rooms is listed for each, a new light's list is written twice
 	};
 	template <class Object, class Hidden>
 	void RootsOf(std::span<const Object> a_list, Object a_sceneRoot, const Hidden& a_hidden, Roots<Object>& o_roots)
 	{
 		o_roots.each.clear();
-		o_roots.passedBy = {};
 		o_roots.again = 0;
 		const std::span<const Object> list = a_list.empty() ? std::span<const Object>(&a_sceneRoot, 1) : a_list;
-		if (list[0] && a_hidden(list[0]))
-			o_roots.passedBy = list[0];
+		o_roots.asked = list[0];
+		o_roots.asleep = list[0] && a_hidden(list[0]);
 		static thread_local std::vector<std::pair<Object, std::uint32_t>> sorted;
 		sorted.clear();
-		for (std::uint32_t i = o_roots.passedBy ? 1 : 0; i < list.size(); ++i)
+		for (std::uint32_t i = o_roots.asleep; i < list.size(); ++i)
 			if (list[i])
 				sorted.push_back({ list[i], i });
 		const auto before = [](const auto& a_left, const auto& a_right) {
@@ -383,7 +383,7 @@ namespace LightShadow
 			auto& roots = nodes_.emplace_back();
 			roots.kind = Kind::kOpen;
 			roots.open = true;
-			passedBy_ = a_roots.passedBy;
+			asked_ = a_roots.asked, asleep_ = a_roots.asleep;
 			ChangeKids(0, a_roots.each);
 			FindNested(a_roots.each, true);
 		}
@@ -404,7 +404,7 @@ namespace LightShadow
 				return false;
 			// Parents come before their children, and a node's list of children is compared before any of them is looked at: whatever is read
 			// here is held by its parent now (a root by the engine's list, or by the scene).
-			passedBy_ = a_roots.passedBy;
+			asked_ = a_roots.asked, asleep_ = a_roots.asleep;
 			CheckRoots(a_roots.each);
 			for (std::uint32_t i = 1; i < nodes_.size(); ++i) {
 				if (i + kAhead < nodes_.size())
@@ -518,7 +518,7 @@ namespace LightShadow
 			if (at_ != 0)
 				return;
 			// It came to none of the roots; unless there is one, and another thread has hidden it since.
-			disagrees_ |= nodes_[0].enteredFrame != frame_ && !(nodes_[0].kidCount == 1 && Scene::Hidden(kidObjects_[nodes_[0].kids]));
+			disagrees_ |= nodes_[0].enteredFrame != frame_ && !(nodes_[0].kidCount == 1 && FellAsleep(kidObjects_[nodes_[0].kids]));
 			Close(0);
 			at_ = kNone;
 		}
@@ -553,7 +553,7 @@ namespace LightShadow
 			step.cursor = cursor_;  // the next child is looked for from there on
 			if (slot == kNone) {
 				if (at_ == 0) {
-					if (a_object != passedBy_)  // else another thread has shown it since: drawn in this frame, a root in the next
+					if (!asleep_ || a_object != asked_)  // else another thread has shown it since: drawn in this frame, a root in the next
 						nodes_[0].foreign = disagrees_ = true;  // it is not the walk that was asked for: nothing can be kept
 				} else {
 					// Unless another thread has just attached it: then the next comparison finds it in the list.
@@ -661,7 +661,7 @@ namespace LightShadow
 			for (const std::uint32_t index : forwarded_) {
 				auto& shape = shapes_[index];
 				if (Handed(shape) != (shape.probeFrame != frame_ || shape.expected))
-					shape.strayed |= !scene.Same(shape.object, shape.state) || !PathSame(shape.parent);
+					shape.strayed |= !scene.Same(shape.object, shape.state) || !PathSame(shape.parent) || (shape.parent == 0 && FellAsleep(shape.object));
 				else
 					shape.strayed |= shape.attempt && !AboveSame(shape.parent);  // handed over by a walk that went another way than it does
 			}
@@ -878,11 +878,13 @@ namespace LightShadow
 			for (std::uint32_t node = shape.parent; node != kNone && nodes_[node].forwardFrame != frame_; node = nodes_[node].parent)
 				nodes_[node].forwardFrame = frame_;
 		}
+		/// Another thread has hidden the entry that is asked whether it is hidden, since the roots were made out.
+		[[nodiscard]] bool FellAsleep(Object a_root) const { return !asleep_ && a_root == asked_ && Scene::Hidden(a_root); }
 		/// No node from a_node upwards changed since it was compared.
 		bool AboveSame(std::uint32_t a_node) const
 		{
 			for (; a_node != 0; a_node = nodes_[a_node].parent)
-				if (nodes_[a_node].kind != Kind::kOpen || !scene.Same(nodes_[a_node].object, nodes_[a_node].state))
+				if (nodes_[a_node].kind != Kind::kOpen || !scene.Same(nodes_[a_node].object, nodes_[a_node].state) || (nodes_[a_node].parent == 0 && FellAsleep(nodes_[a_node].object)))
 					return false;
 			return true;
 		}
@@ -892,7 +894,7 @@ namespace LightShadow
 		{
 			for (; a_node != 0; a_node = nodes_[a_node].parent) {
 				const auto& node = nodes_[a_node];
-				if (node.kind != Kind::kOpen || node.revisitFrame == frame_ || node.turnedFrame == frame_ || !scene.Same(node.object, node.state))
+				if (node.kind != Kind::kOpen || node.revisitFrame == frame_ || node.turnedFrame == frame_ || !scene.Same(node.object, node.state) || (node.parent == 0 && FellAsleep(node.object)))
 					return false;
 			}
 			return nodes_[0].revisitFrame != frame_;
@@ -1338,7 +1340,8 @@ namespace LightShadow
 		std::vector<Object> sortedRoots_;
 		std::vector<std::uint8_t> rootNested_, rootSeen_;  // by place in the list of roots; the second: in this walk
 		std::uint32_t nestedRoots_ = 0;
-		Object passedBy_{};
+		Object asked_{};  // Roots
+		bool asleep_ = false;
 		std::vector<Sphere> dirty_, pending_, lost_;  // pending_: for the next frame; lost_: found by the walk of this one
 		std::vector<std::uint32_t> forwarded_;        // shapes the walk goes to for a map of ours in this frame
 		std::vector<std::uint32_t> table_;            // those handed over, by object, open addressing
