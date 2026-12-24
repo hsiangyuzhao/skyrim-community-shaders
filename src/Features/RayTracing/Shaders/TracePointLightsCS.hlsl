@@ -1738,7 +1738,8 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 #endif
 			if (bestIdx[k] == 0u || (!firstK && bestC[k] < threshold))
 				continue;
-			// (48c) Extra Lights Where Crowded: a rank past K only with kExtraShare of the pixel's point light; its slot is its rank, slots 4 - 5 only with PLWide. (Without kFlagExtra bestIdx is 0 past K: never reached.)
+			// (48c) Extra Lights Where Crowded: a rank past K only with kExtraShare of the pixel's point light; its slot is its rank, slots 4 - 5 only
+			// with PLWide. (Without kFlagExtra bestIdx is 0 past K: never reached.)
 			[branch] if (k >= K)
 			{
 				if (!firstK && (!kR6 || r6Crowd) && bestC[k] < total * kExtraShare)  // (R6) crowding test unless kFamExtraNoCrowd
