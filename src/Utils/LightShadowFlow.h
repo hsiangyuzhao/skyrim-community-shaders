@@ -147,9 +147,9 @@ namespace LightShadow
 				}
 				++it;
 			}
-			const auto gone = [this](LightId a_id) {
+			const auto gone = [this](LightId a_id) {  // or not looked at any more: Prepare does not come to it
 				const auto* light = Find(a_id);
-				return !light || light->walk + 2 < frame;
+				return !light || light->walk + 2 < frame || IsRefusal(light->why);
 			};
 			if (check.phase != Phase::kIdle && check.phase != Phase::kReading && (gone(check.light) || Find(check.light)->cache.Now() != Cache::State::kKept))
 				VoidRound(Void::kLightGone);

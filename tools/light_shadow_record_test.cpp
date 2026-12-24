@@ -108,6 +108,7 @@ namespace
 		static bool Measured(const ShapeState& s) { return *s.measured; }
 		static bool Measure(Object a, const ShapeState& s) { Kind(a, true); return *s.measured = ++measures % 3 == 0; }
 		static inline int measures = 0;
+		static bool ByPlace(const NodeState& s) { return s.active >= 0; }
 		static void ReadClass(Object a, NodeState& o) { o = {}; o.kindFlags = Alive(a)->ownWalk * 2 + a->known; }
 		static bool SameClass(Object a, const NodeState& s) { return !Alive(a)->shape && s.kindFlags == a->ownWalk * 2 + a->known; }
 		static void ReadClass(Object a, ShapeState& o) { Kind(a, true); o = {}; }
@@ -835,6 +836,8 @@ namespace
 	{
 		Totals sum;
 		for (std::uint32_t seed = 0; seed < 36; ++seed) {
+			static constexpr double steps[] = { 0.02, 0.004, 0.0167, 0.033, 0.06 };  // seconds in a frame
+			const double step = steps[seed % 5];
 			World world(seed + 100);
 			world.Build(seed % 4 == 0 ? 200 : 70);
 			for (int i = seed % 4 == 1 ? 0 : 1 + world.I(8); i > 0; --i)
@@ -844,7 +847,7 @@ namespace
 			Light light = AnyLight(static_cast<int>(seed % 3));
 			const int busy = seed % 5 == 0 ? 2 : 25;
 			double now = 1.0;
-			for (std::uint32_t frame = 1; frame < 2500; ++frame, now += 0.02) {
+			for (std::uint32_t frame = 1; frame < 2500; ++frame, now += step) {
 				if (!world.habits.empty()) {
 					world.Habits(frame);
 					World::Bounds(world.root);
@@ -1112,6 +1115,69 @@ namespace
 		}
 	}
 
+	/// What the random sequences found once, by itself: each of these was wrong at some time.
+	void FoundBefore()
+	{
+		for (int kind = 0; kind < 3; ++kind)
+			for (const double step : { 0.02, 0.06 })
+				for (int what = 0; what < 7; ++what) {
+					World world(static_cast<std::uint32_t>(kind + 10 * what));
+					world.Build(12);
+					auto* room = world.rooms[0];
+					auto* node = world.New(false);
+					World::Attach(room, node);
+					Thing* shapes[3];
+					for (int i = 0; i < 3; ++i) {
+						shapes[i] = world.NewShape(static_cast<float>(i * 12 - 12), 0.0f, 30.0f);
+						shapes[i]->skinned = false, shapes[i]->casts = true, shapes[i]->hidden = what == 1 && i;
+						World::Attach(node, shapes[i]);
+					}
+					shapes[0]->skinned = what == 1 || what == 2;
+					node->active = what == 0 ? 1 : what == 5 ? 0 : -1;
+					World::Bounds(world.root);
+					Rig rig;
+					rig.probesOn = true;
+					const Light light = AnyLight(kind);
+					double now = 1.0;
+					for (std::uint32_t frame = 1; frame < 400; ++frame, now += step) {
+						if (what == 0 && frame % 60 == 0)
+							std::rotate(node->kids.begin(), node->kids.begin() + 1, node->kids.end());  // a switch node's place now holds another child
+						if (what == 1 && frame % 40 == 0)
+							shapes[0]->hidden = !shapes[0]->hidden;  // the only child, and never still
+						if (what == 2 && frame == 200)
+							shapes[0]->skinned = false;  // it may be still from now on
+						if (what == 3 && frame % 40 == 0)
+							room->fade = room->fade > 0.0f ? 0.0f : 1.0f;  // the walk comes back to nodes it has not been at for a while
+						if (what == 4) {
+							room->swell = static_cast<float>(frame % 7);  // the room's bound never rests, and one below it leaves the light and returns
+							if (frame % 50 == 0)
+								World::Move(node, frame % 100 ? 900.0f : -900.0f, 0.0f, 0.0f);
+						}
+						World::Bounds(world.root);
+						if (what == 5 && frame > 100 && frame % 5 == 0) {  // a switch node's place, changed for the length of a walk
+							rig.beforeWalk = [&] { node->active = 1; };
+							rig.beforeDraws = [&] { node->active = 0; };
+							rig.Frame(world.root, light, frame, now);
+							rig.beforeWalk = rig.beforeDraws = nullptr;
+							rig.odd = 0;
+							g_quiet[&rig].Touch();
+							continue;
+						}
+						if (what == 6 && frame > 60 && frame % 4 == 0) {  // the walk comes to something that has changed, and is not at the draws
+							node->kindFlags ^= 1;
+							rig.beforeWalk = [&] { shapes[0]->material = 0.5f; };
+							rig.beforeDraws = [&] { shapes[0]->material = 1.0f; };
+							rig.Frame(world.root, light, frame, now);
+							rig.beforeWalk = rig.beforeDraws = nullptr;
+							Check(rig.odd == 0, "F a change the walk has seen explains what was not drawn");
+							g_quiet[&rig].Touch();
+							continue;
+						}
+						CheckFrame(world, rig, light, frame, now, ("F what was wrong before, " + std::to_string(what)).c_str());
+					}
+				}
+	}
+
 	void OwnWalks()
 	{
 		for (const bool known : { true, false })
@@ -1309,6 +1375,7 @@ int main()
 	AtRest();
 	Races();
 	LateGuests();
+	FoundBefore();
 	OwnWalks();
 	Reasons();
 	Views();

@@ -62,7 +62,6 @@ namespace LightShadowCache
 			std::uint32_t maps;
 			std::uint32_t strict;
 			std::uint64_t rooms;  ///< what a portal-strict light sees through the doors
-			const void* texture;
 		};
 		/// A light's steady position and radius in this frame.
 		struct Steady
@@ -323,7 +322,6 @@ namespace LightShadowCache
 				o_key.rooms = RoomsOf(a_steady.spot ? process : a_light->cullingProcess);
 			if (a_steady.spot && process && process->doCustomCullPlanes)
 				std::memcpy(o_key.planes, &process->customCullPlanes, sizeof(o_key.planes));
-			o_key.texture = maps->texture;
 			return true;
 		}
 

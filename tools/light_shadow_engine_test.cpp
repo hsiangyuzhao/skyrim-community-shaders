@@ -129,6 +129,7 @@ namespace
 	const void* g_unseen = nullptr;                              // a shape the engine leaves out for a reason nobody has read
 	bool g_turned = false;                                       // which side of a BSP node the camera is on
 	bool g_preprocess = false;                                   // the light's walk asks for the pre-processed answer
+	bool g_grows = true;                                         // what is written over a mesh is larger than it, and the engine's copy is the old one
 
 	struct Heap
 	{
@@ -298,6 +299,8 @@ namespace
 				Put(property, 0x68, heap.New(0x40));  // an effect without a texture: it casts
 			if (I(3) == 0)
 				Put(shape, 0xF4, std::uint32_t{ 0x0A | 1u << 12 | 1u << 20 });
+			if (I(3) == 0)
+				Put(shape, 0xF4, Get<std::uint32_t>(shape, 0xF4) | 1u << 27);  // drawn by its fade node's level of detail
 			if (I(2)) {
 				auto* alpha = heap.New(0x38);
 				Put(alpha, 0x30, std::uint32_t{ 0x80 << 16 | 0x200 });
@@ -683,7 +686,7 @@ namespace
 		}
 		const auto turn = Get<std::array<float, 9>>(a_shape, 0x7C);
 		const auto position = Get<std::array<float, 3>>(a_shape, 0xA0);
-		const float size = Get<float>(a_shape, 0xAC) * (1.0f + 0.5f * static_cast<float>(Get<Buffer*>(mesh, 0)->version % 4));  // what is written over it may be larger
+		const float size = Get<float>(a_shape, 0xAC) * (g_grows ? 1.0f + 0.5f * static_cast<float>(Get<Buffer*>(mesh, 0)->version % 4) : 1.0f);
 		for (std::size_t i = 0; i < kVertices; ++i) {
 			if ((seed = seed * 6364136223846793005ull + 1442695040888963407ull) >> 62 == 0)
 				continue;  // the rest of the look: which of the points are there
@@ -887,7 +890,7 @@ namespace
 		World& world;
 		Lights flow;
 		std::vector<Light> lights;
-		double now = 1.0;
+		double now = 1.0, step = 0.02;
 		int place = 0;
 		std::uint64_t rooms = 0;
 		std::function<void()> beforeWalk, beforeDraws;
@@ -976,7 +979,7 @@ namespace
 			live.assign(lights.size(), {});
 			const std::uint32_t unexplained = flow.total.unexplained;
 			bool left = false;
-			flow.BeginFrame(now += 0.02, &place + place, RewrittenResources::NextFrame());
+			flow.BeginFrame(now += step, &place + place, RewrittenResources::NextFrame());
 			for (const auto& light : lights)
 				flow.See(IdOf(light));
 			for (auto* shape : world.shapes)
@@ -1249,6 +1252,7 @@ namespace
 		const auto changes = Changes();
 		int kept = 0, frames = 0, races = 0;
 		std::uint32_t rounds = 0, parts = 0, whole = 0;
+		g_grows = false;  // a mesh may be written over before any light has seen it: nobody knows then
 		for (unsigned seed = 0; seed < 14; ++seed) {
 			World world(seed + 900);
 			world.Build(60);
@@ -1256,6 +1260,8 @@ namespace
 			Game game(world);
 			game.lights = { MakeLight(0, 0), MakeLight(1, 2), MakeLight(2, 0) };
 			game.now = 100.0;
+			static constexpr double steps[] = { 0.02, 0.004, 0.0167, 0.033, 0.06 };  // seconds in a frame
+			game.step = steps[seed % 5];
 			for (int n = seed % 4 == 1 ? 0 : 2 + world.I(6); n > 0; --n)
 				world.AddHabit(world.I(World::kHabits));
 			const int races100 = seed % 2 ? 20 : 0;
@@ -1274,8 +1280,9 @@ namespace
 					const auto race = [&] {
 						auto* s = world.AnyShape();
 						auto* f = Get<Memory*>(Get<const void*>(s, 0x128), 0x60);
-						switch (world.I(3)) {
+						switch (world.I(4)) {
 						case 0: Put(f, 0x130, Get<float>(f, 0x130) < 1.0f ? 1.0f : 0.4f); break;
+						case 3: { auto* hides = world.I(2) ? s : f; Put(hides, 0xF4, Get<std::uint32_t>(hides, 0xF4) ^ 1u); } break;
 						case 1: Put(f, 0x152, static_cast<std::uint8_t>(1 + world.I(3))); break;
 						default: Put(f, 0x100, Get<float>(f, 0x100) == 0.0f ? 1.0f : 0.0f); break;
 						}
@@ -1295,6 +1302,7 @@ namespace
 			RewrittenResources::Forget();
 		}
 		g_turned = false;
+		g_grows = true;
 		Check(kept > frames * 3 / 4 && rounds > 10, "2 the lights had their kept maps");
 		Check(g_quietChecked > 1000000, "2 invariant 1 had something to say");
 		std::printf("2 invariant 1 held for %lld shapes in all frames so far\n", g_quietChecked);
@@ -1592,6 +1600,32 @@ namespace
 			a_scene.game.FromScratch(a_light, seen);
 			if (std::find(seen.begin(), seen.end(), shape) == seen.end())
 				return shape;
+		}
+	}
+
+	/// Written over while it is hidden; it moves after it has been shown again and has settled: nothing of the larger image stays.
+	void WrittenWhileHidden()
+	{
+		for (unsigned seed = 0; seed < 20; ++seed) {
+			Scene s(seed + 350, { MakeLight(0, 0) });
+			s.Run(100);
+			auto* const shape = s.Still(0);
+			auto* const buffer = Get<Buffer*>(Get<void*>(shape, 0x138), 0);
+			const auto flip = [shape] { Put(shape, 0xF4, Get<std::uint32_t>(shape, 0xF4) ^ 1u); };
+			flip();
+			s.Run(5);
+			buffer->version = 3;
+			RewrittenResources::Note(buffer);
+			s.Run(5);
+			flip();
+			for (int i = 0; i < 150; ++i) {
+				if (i % 50 == 40) {
+					Put(shape, 0xA0, Get<float>(shape, 0xA0) + 9.0f);
+					Put(shape, 0xE4, Get<float>(shape, 0xE4) + 9.0f);
+					s.world.Bounds(s.world.root);
+				}
+				s.game.CheckFrame("1 written over while it was hidden");
+			}
 		}
 	}
 
@@ -2130,6 +2164,7 @@ int main(int a_count, char**)
 	SelfCheck();
 	EveryField();
 	LateWrites();
+	WrittenWhileHidden();
 	MixedThing();
 	Sequences();
 	Faults();

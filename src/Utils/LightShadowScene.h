@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -67,6 +68,9 @@ namespace LightShadow
 				return;
 			const std::scoped_lock hold(lock);
 			now.insert(now.end(), noted.begin(), noted.end());
+			if (ever.size() > 4096)
+				ever.clear();
+			ever.insert(noted.begin(), noted.end());
 			noted.clear();
 			anyNoted.store(false, std::memory_order_relaxed);
 		}
@@ -90,6 +94,8 @@ namespace LightShadow
 			now.clear();
 			before.clear();
 		}
+		/// Rewritten at some time while it was watched: the engine's own copy of it may be the old one. (An address may be another's by now.)
+		[[nodiscard]] static bool Ever(const void* a_resource) { return ever.contains(a_resource); }
 		[[nodiscard]] static bool Any() { return !now.empty() || !before.empty(); }
 		[[nodiscard]] static bool Has(const void* a_resource)
 		{
@@ -104,6 +110,7 @@ namespace LightShadow
 		static inline std::mutex lock;
 		static inline std::vector<const void*> noted;        // guarded by lock
 		static inline std::vector<const void*> now, before;  // render thread
+		static inline std::unordered_set<const void*> ever;  // render thread
 	};
 
 	/// Addresses in the game.
@@ -347,6 +354,8 @@ namespace LightShadow
 			ReadNode(a_object, now);
 			return now == a_state;
 		}
+		/// Which children the walk goes to depends on their place in the list.
+		static bool ByPlace(const NodeState& a_state) { return a_state.isSwitch; }
 		/// What Unkept's answer about a node depends on.
 		static void ReadClass(Object a_object, NodeState& o_state)
 		{
@@ -377,8 +386,8 @@ namespace LightShadow
 				o_state.extent = std::make_shared<Extent>();
 				extents[{ o_state.look.vertices, vertices }] = o_state.extent;
 			}
-			if (RewrittenResources::Any() && RewrittenResources::Has(o_state.look.vertices) && !o_state.extent->never) {
-				o_state.extent->known = false;  // the engine's copy may be the old one
+			if (!o_state.extent->never && RewrittenResources::Ever(o_state.look.vertices)) {
+				o_state.extent->known = false;
 				o_state.extent->never = true;
 				++o_state.extent->version;
 			}
