@@ -629,7 +629,7 @@ namespace RayTracingCharacterCore
 		o_out.handle = a_backend.CreateSkinShape(std::move(geometry));
 		if (o_out.handle == RayTracingRT::kInvalidSkin) {
 			++a_stats.skipBackend;
-			o_out.why = Why::Budget;
+			o_out.why = a_backend.SkinWaits() ? Why::Building : Why::BadData;  // (who has room is decided before: RayTracingSceneTable::Admit)
 			if (o_out.material != RayTracingRT::kNoMaterial)
 				a_backend.ReleaseMaterial(o_out.material);  // (48g)
 			o_out.material = RayTracingRT::kNoMaterial;

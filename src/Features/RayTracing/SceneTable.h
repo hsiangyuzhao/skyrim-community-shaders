@@ -496,11 +496,24 @@ namespace RayTracingSceneTable
 	/// The traced area ({ min x, min y, max x, max y }) holds this place. A loaded character is a candidate by this alone, at any distance.
 	[[nodiscard]] constexpr bool InArea(const float (&a_rect)[4], float a_x, float a_y) { return a_x >= a_rect[0] && a_y >= a_rect[1] && a_x <= a_rect[2] && a_y <= a_rect[3]; }
 
-	/// What a character takes of what is shared out by rank: skinning memory (its surface records included) and surface records (Backend.h).
+	/// What a part takes of what is shared out by rank: skinning memory (its surface records and its share of the merged BLAS included), surface records,
+	/// cut-out triangles (Backend.h SkinShapeRoom).
 	struct Room
 	{
-		std::uint64_t bytes = 0, records = 0;
+		std::uint64_t bytes = 0, records = 0, cutouts = 0;
+		constexpr Room& operator+=(const Room& a_other)
+		{
+			bytes += a_other.bytes;
+			records += a_other.records;
+			cutouts += a_other.cutouts;
+			return *this;
+		}
+		[[nodiscard]] friend constexpr Room operator+(Room a_one, const Room& a_other) { return a_one += a_other; }
+		[[nodiscard]] constexpr bool In(const Room& a_limit) const { return bytes <= a_limit.bytes && records <= a_limit.records && cutouts <= a_limit.cutouts; }
 	};
+	/// Kept free of the whole: what one frame may take in while those who leave are still there (they go at its end). As much as the largest person measured
+	/// has in all (29.0 MB, 203,687 triangles in 27 captures), so a whole new 3D fits beside the old one.
+	inline constexpr Room kReserve{ 32ull << 20, 262144, 262144 };
 	/// A character (or a world object with bones) as this frame ranks it.
 	struct Place
 	{
@@ -519,53 +532,46 @@ namespace RayTracingSceneTable
 		return a.player != b.player ? a.player : a.reachable != b.reachable ? a.reachable : at < bt;
 	}
 	/**
-	 * @brief Who is in this frame: the first in order whose needs fit a_limit together, at most a_most of them; the player always. One that does not fit
-	 * keeps everyone behind it out, so whoever is in is before whoever is not. a_order: the places in order (their rank); a_in: per place.
+	 * @brief THE decision who is in this frame: the first in order whose needs fit a_whole less kReserve together; the player always. One that does not fit
+	 * keeps everyone behind it out, so whoever is in is before whoever is not. Whoever is in is captured: nothing asks for room again.
+	 * a_order: the places in order (their rank); a_in: per place.
 	 */
 	template <class Places>
-	void Admit(const Places& a_places, const Room& a_limit, std::size_t a_most, std::vector<std::uint32_t>& o_order, std::vector<std::uint8_t>& o_in)
+	void Admit(const Places& a_places, const Room& a_whole, std::vector<std::uint32_t>& o_order, std::vector<std::uint8_t>& o_in)
 	{
 		o_order.resize(a_places.size());
 		std::iota(o_order.begin(), o_order.end(), 0u);
 		std::stable_sort(o_order.begin(), o_order.end(), [&](std::uint32_t a, std::uint32_t b) { return Before(a_places[a], a_places[b]); });
 		o_in.assign(a_places.size(), 0);
-		Room used;
-		std::size_t count = 0;
+		Room used = kReserve;
 		bool full = false;
 		for (const std::uint32_t at : o_order) {
 			const Place& place = a_places[at];
 			// One that comes in needs a little more than it takes: it does not leave again at the next small change.
-			const std::uint64_t spare = place.in ? 0 : place.need.bytes / 16;
-			full = full || used.bytes + place.need.bytes + spare > a_limit.bytes || used.records + place.need.records > a_limit.records || count >= a_most;
+			const Room spare = place.in ? Room{} : Room{ place.need.bytes / 16, place.need.records / 16, place.need.cutouts / 16 };
+			full = full || !(used + place.need + spare).In(a_whole);
 			if (full && !place.player)
 				continue;
 			o_in[at] = 1;
-			used.bytes += place.need.bytes;
-			used.records += place.need.records;
-			++count;
+			used += place.need;
 		}
 	}
-	/**
-	 * @brief How many may be in at most: every one, until a part of one that is in was refused for want of room the needs do not tell of (another pool is
-	 * full, an estimate was low). Then one fewer than are in (the last in order goes) as long as the refused one is not that last one itself; one more
-	 * again every kTryAgain frames without a refusal.
-	 */
-	struct Most
+	/// What the captures since the end of the last frame took in: at most kReserve (the first one always goes); the rest waits for the next frame.
+	class Intake
 	{
-		static constexpr std::uint32_t kTryAgain = 600;
-		std::size_t most = SIZE_MAX;
-		std::uint32_t quiet = 0;
-		void Frame(bool a_refused, bool a_lastItself, std::size_t a_in)
-		{
-			if (a_refused && !a_lastItself && a_in > 1) {
-				most = std::min(most, a_in) - 1;
-				quiet = 0;
-			} else if (most != SIZE_MAX && ++quiet >= kTryAgain) {
-				quiet = 0;
-				most = a_in < most ? SIZE_MAX : most + 1;
-			}
-		}
+	public:
+		[[nodiscard]] constexpr bool Takes(const Room& a_part) const { return taken_.bytes == 0 || (taken_ + a_part).In(kReserve); }
+		constexpr void Took(const Room& a_part) { taken_ += a_part; }
+		constexpr void FrameEnds() { taken_ = {}; }
+
+	private:
+		Room taken_;
 	};
+	/// What a part not measured yet takes, by its vertices. a_bytesPerVertex: of the measured ones.
+	[[nodiscard]] constexpr Room Estimate(std::uint32_t a_vertices, double a_bytesPerVertex)
+	{
+		return { static_cast<std::uint64_t>(a_vertices * a_bytesPerVertex), a_vertices * 3ull / 2u, 0 };
+	}
 
 	/// Other Characters: All Parts Within: a farther one keeps its body alone, its hair, physics parts and cut-outs are Why::FarParts.
 	inline constexpr float kFarPartsHysteresis = 105.0f;

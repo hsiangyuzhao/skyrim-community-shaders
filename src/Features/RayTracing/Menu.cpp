@@ -1452,8 +1452,8 @@ void RayTracing::DrawDiagnostics()
 				}
 				ImGui::Text("  Left to the shadow map: physics off %u, alpha off %u, alpha failed %u, shader %u, type %u, no CPU data %u, bad data %u,",
 					ch.skipPhysicsOff, ch.skipAlphaOff, ch.skipAlphaFailed, ch.skipShader, ch.skipGeometryType, ch.skipNoCpuData, ch.skipBadData);
-				ImGui::Text("    placement %u, budget/size %u (VRAM %llu); bone indices: partition list %u, skin-wide %u; faces (morphs at capture) %u",
-					ch.skipPlacement, ch.skipBackend, static_cast<unsigned long long>(sk.overBudget), ch.paletteMode, ch.globalMode,
+				ImGui::Text("    placement %u, refused by the ray tracer %u; bone indices: partition list %u, skin-wide %u; faces (morphs at capture) %u",
+					ch.skipPlacement, ch.skipBackend, ch.paletteMode, ch.globalMode,
 					ch.dynamicShapes);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
 					ImGui::Text("Each distinct shape is counted once. Placement: its skinned vertices did not fit the game's own bounds (details in the log).");

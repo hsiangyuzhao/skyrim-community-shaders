@@ -339,7 +339,7 @@ namespace Util::FrameTrace
 		// builds still queued, merged-character builds put off, merged BLASes kept without a draw.
 		int budOn = -1;
 		float budMsPerMtri = -1.0f;
-		uint32_t budTris = 0, budStaticQueued = 0, budGroupsDeferred = 0, budGroupsKept = 0;
+		uint32_t budTris = 0, budStaticQueued = 0, budGroupsDeferred = 0;
 		// Dynamic Snow footprint shapes: main-thread ms spent on them this frame, state (0 not loaded, 1 loading in the
 		// background, 2 ready, 3 none found / failed).
 		float snowShapesMs = 0.0f;

@@ -4407,7 +4407,7 @@ namespace RayTracingRT
 		skinScratch_.Reset();
 		skinNoVertices_.Reset();
 		skinNoVerticesBytes_ = 0;
-		skinRecords_ = 0;
+		worldCutouts_ = 0;
 		skinScratchBytes_ = 0;
 		skinLive_ = 0;
 		skinFault_.clear();
@@ -5257,6 +5257,7 @@ namespace RayTracingRT
 		blas.surfWords = std::move(surfWords);
 		blas.uvOffset = uvOffset;
 		blas.uvCount = uvCount;
+		worldCutouts_ += uvCount / 2;
 		blas.attrOffset = attrOffset;
 		blas.attrCount = attrCount;
 		blas.vertexColor = a_geometry->AverageColor();  // (53o)
@@ -5311,6 +5312,7 @@ namespace RayTracingRT
 			postbuildOwner_[blas.postbuildSlot] = 0;
 		if (blas.uvOffset != UINT32_MAX) {
 			FreeAlphaUv(blas.uvOffset, blas.uvCount);
+			worldCutouts_ -= std::min<std::uint64_t>(worldCutouts_, blas.uvCount / 2);
 			auto& live = worldSheetLive_[blas.twoSheet ? 1 : 0];
 			live -= std::min<std::uint32_t>(live, 1);  // (fix54m F2)
 		}
@@ -6065,8 +6067,7 @@ namespace RayTracingRT
 				const std::uint64_t uploadsBefore = skinUploadsTotal_;
 				RecordSkinning(list, context, a_input, skinReady_);
 				NoteSkinWork(uploadsBefore);  // (46p)
-			} else if (!skinGroups_.empty())
-				ReleaseUnseenSkinGroups();  // (46m) no character drawn; (46q) with the budget on, after a grace period
+			}
 			RecordWind(list, &a_input, kWindBuildsPerFrame, kWindUploadCpuMs);  // (47l) foliage sway: uploads, first builds, this frame's refits
 			TsEnd(list, index, Schedule::TsLayout::Pair::kSkin);  // (S3.3 C3) no barrier before it: approximate
 			const std::int64_t skinEnd = QpcNow();
@@ -6972,8 +6973,7 @@ namespace RayTracingRT
 			const std::uint64_t uploadsBefore = skinUploadsTotal_;
 			RecordSkinning(list, context, a_input, skinReady_);
 			NoteSkinWork(uploadsBefore);  // (46p)
-		} else if (!skinGroups_.empty())
-			ReleaseUnseenSkinGroups();  // (46m) no character drawn; (46q) with the budget on, after a grace period
+		}
 		RecordWind(list, &a_input, kWindBuildsPerFrame, kWindUploadCpuMs);  // (47l) foliage sway: uploads, first builds, this frame's refits
 		const std::int64_t skinEnd = QpcNow();
 		split.skin = static_cast<float>(QpcToMs(skinEnd - buildEnd));
@@ -7529,17 +7529,16 @@ namespace RayTracingRT
 		budget_.prepBaseMs = static_cast<float>(prepBaseEma_);
 	}
 
-	void Backend::ReleaseUnseenSkinGroups()
+	void Backend::ReleaseDeadSkinGroups()
 	{
-		skinGroupFrame_.clear();
-		const std::int64_t now = QpcNow();
-		const std::int64_t grace = MsToQpc(kGroupGraceMs);
-		std::uint32_t kept = 0;
 		for (std::size_t g = 0; g < skinGroups_.size();) {
 			auto& group = skinGroups_[g];
-			group.seen = false;
-			if (group.lastSeenQpc != 0 && now - group.lastSeenQpc < grace) {
-				++kept;
+			bool lives = !group.built && group.seen;  // waiting for its first build
+			for (std::size_t p = 0; p < group.parts.size() && !lives; ++p) {
+				const auto handle = group.parts[p].shape;
+				lives = handle < skins_.size() && skins_[handle].live && skins_[handle].serial == group.serials[p] && skins_[handle].group == group.key;
+			}
+			if (lives) {
 				++g;
 				continue;
 			}
@@ -7547,7 +7546,6 @@ namespace RayTracingRT
 			skinGroups_[g] = std::move(skinGroups_.back());
 			skinGroups_.pop_back();
 		}
-		budget_.groupsKept = kept;
 	}
 }
 

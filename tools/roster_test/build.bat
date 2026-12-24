@@ -1,5 +1,5 @@
 @echo off
-rem build.bat <source tree> <output directory> [/DROSTER_59D]
+rem build.bat <source tree> <output directory> [/DROSTER_21E]
 call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat" >nul
 set V=%~dp0..\..\build\ALL\vcpkg_installed\x64-windows-static-md\include
 cd /d "%~2"

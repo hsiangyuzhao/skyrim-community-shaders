@@ -69,8 +69,6 @@ namespace RayTracingCharacters
 	// player every frame), and for kEquipScanFrames frames after it equipped / unequipped something.
 	inline constexpr std::uint32_t kRescanFrames = 8;
 	inline constexpr std::uint32_t kEquipScanFrames = 30;
-	// A part refused for want of room is tried again after this many Updates (somebody may have left by then).
-	inline constexpr std::uint32_t kRoomWaitFrames = 8;
 	// (49m) Refresh Changed Character Shapes: a shape whose vertex sample changed is re-captured at most every kRefreshMinFrames frames, one
 	// shape per frame; kContentSamples vertices are sampled per shape on each full scan.
 	inline constexpr std::uint32_t kRefreshMinFrames = 64;
@@ -134,7 +132,7 @@ namespace RayTracingCharacters
 		std::uint32_t skipNoCpuData = 0;   // no CPU copy of the vertices / indices
 		std::uint32_t skipBadData = 0;     // index or bone out of range, unknown vertex layout, limits
 		std::uint32_t skipPlacement = 0;   // skinned vertices outside the engine's bounds
-		std::uint32_t skipBackend = 0;     // refused by the backend (VRAM budget, size)
+		std::uint32_t skipBackend = 0;     // refused by the backend (size, bad data)
 		std::uint32_t skipTinyFace = 0;    // (47p) eyes, brows, mouth left out (they cast nothing visible)
 		std::uint32_t skipOverlay = 0;     // (53ac) skin overlay / decal layers coincident with an opaque shape of the same actor (not traced)
 		// (47q) Other Characters: All Parts Within, this frame: the farther characters, traced with their merged body only.
@@ -461,8 +459,6 @@ namespace RayTracingCharacters
 			bool asleep = false;         // this Update: outside it for kCullAfterFrames, nothing read of it, the pose it holds moved with its root
 			std::uint32_t rank = 0;     // its place in this Update's order (RayTracingSceneTable::Admit)
 			bool in = false;            // there is room for it
-			std::uint64_t roomWait = 0;
-			std::uint64_t mergedBytes = 0;  // what its merged BLASes took last (they come back with it)
 			std::string missing;          // what of it the budget leaves out, as last logged
 			bool culled = false;
 			bool skinBoundValid = false;
@@ -496,16 +492,15 @@ namespace RayTracingCharacters
 		}
 		/// Whether a ray of the frame may meet it: its bounds now and those of the pose it holds against the early region (true without one).
 		[[nodiscard]] bool Reachable(const Actor& a_actor) const;
-		/// What all its parts take (RayTracingSceneTable::Room): the ones it has, the measured size of the others, an estimate from its vertices for one
-		/// not measured yet; and its merged BLASes.
+		/// What a part the game draws takes: measured, or an estimate by its vertices.
+		[[nodiscard]] RayTracingSceneTable::Room SizeOf(const Actor& a_actor, std::uint64_t a_signature, std::uint32_t a_vertices) const;
+		/// What all its parts take (RayTracingSceneTable::Room): the ones it has and keeps, and the ones still to be captured.
 		[[nodiscard]] RayTracingSceneTable::Room NeedOf(const RayTracingRT::Backend& a_backend, const Actor& a_actor) const;
 		/// Who is in this frame (RayTracingSceneTable::Admit): order_, Actor::rank / in; the parts of one that is not in any more retire.
 		void AdmitActors(const RayTracingRT::Backend& a_backend);
 		std::vector<RayTracingSceneTable::Place> places_;
 		std::vector<std::uint8_t> admitted_;
-		RayTracingSceneTable::Most most_;
-		bool roomRefused_ = false;   // this Update a part of a character that is in was refused for want of room, though nobody is leaving
-		std::uint32_t roomRefusedRank_ = 0;
+		RayTracingSceneTable::Intake intake_;  // this frame's captures
 		double bytesPerVertex_ = 270.0;  // of the measured shapes (NeedOf's estimate)
 		[[nodiscard]] static std::string MissingOf(const Actor& a_actor);
 		/// (47u) The world boxes an NPC's BLASes can occupy: its root's bound now and the posed bound moved to its origin (+ kMargin).

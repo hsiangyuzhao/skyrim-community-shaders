@@ -3866,7 +3866,6 @@ void RayTracing::PublishCpuSplit()
 			q.budTris = bud.triBudget;
 			q.budStaticQueued = bud.staticDeferred;
 			q.budGroupsDeferred = bud.groupsDeferred;
-			q.budGroupsKept = bud.groupsKept;
 		}
 		Util::FrameTrace::On46qRt(q);
 	}
@@ -4476,7 +4475,7 @@ void RayTracing::RunFrame()
 			const auto& sk = backend.GetSkinStats();
 			logger::info("[RayTracing] Characters: {} actors ({} loaded here), {} of {} shapes traced ({} skinned, {} rigid, {} physics, {} alpha-tested), "
 						 "{} in the TLAS, {:.2f} M vertices skinned, {} refits / {} builds / {} reused last frame, {:.0f} MB; left to the shadow map: physics off {}, "
-						 "alpha off {}, alpha failed {}, shader {}, type {}, no CPU data {}, bad data {}, placement {}, budget/size {}, tiny face parts {}; bone "
+						 "alpha off {}, alpha failed {}, shader {}, type {}, no CPU data {}, bad data {}, placement {}, refused by the ray tracer {}, tiny face parts {}; bone "
 						 "indices palette {}, global {}, read differently by the two bone rules {}; (47q) NPCs body only {} (all parts within {}); not wholly in for want of memory {}; world objects with bones {} ({} shapes traced)",
 				ch.actors, ch.inRange, ch.registered, ch.shapes, ch.skinnedShapes, ch.rigidShapes, ch.physicsShapes, ch.alphaShapes, sk.drawsLastFrame,
 				static_cast<double>(sk.verticesLastFrame) / 1e6, sk.refitsLastFrame, sk.buildsLastFrame, sk.reusedLastFrame,

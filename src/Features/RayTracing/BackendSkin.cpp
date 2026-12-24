@@ -523,7 +523,7 @@ namespace RayTracingRT
 
 	SkinHandle Backend::CreateSkinShapeBody(std::unique_ptr<SkinGeometry> a_geometry)
 	{
-		skinBytesRefused_ = skinRecordsRefused_ = 0;
+		skinWaits_ = false;
 		if (!SkinAvailable() || !a_geometry)
 			return kInvalidSkin;
 		const SkinGeometry& geometry = *a_geometry;
@@ -611,8 +611,8 @@ namespace RayTracingRT
 			if (!BuildSkinTess(geometry, shape, fine))
 				++(fine ? skinStats_.tessFineTotal : skinStats_.tessRefusedTotal);
 		}
-		if (!grouped) {
-			// Sizes up front (the budget is checked before anything is created).
+		{
+			// Sizes up front: of its own BLAS, or its share of its character's merged one.
 			D3D12_RAYTRACING_GEOMETRY_DESC geometryDesc{};
 			geometryDesc.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
 			geometryDesc.Flags = opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : kSkinCutoutGeometryFlags;  // (53ax) as the build below
@@ -635,18 +635,12 @@ namespace RayTracingRT
 			shape.buildScratch = AlignUp(info.ScratchDataSizeInBytes, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
 			shape.updateScratch = AlignUp(std::max<std::uint64_t>(info.UpdateScratchDataSizeInBytes, 256), D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
 		}
-		auto noRoom = [&]() {
-			++skinStats_.overBudget;
-			skinBytesRefused_ = shape.Bytes();
-			skinRecordsRefused_ = shape.Records();
-			return kInvalidSkin;
-		};
-		if (skinStats_.bytes + shape.Bytes() > kSkinBudgetBytes || skinRecords_ + shape.Records() > kCharSurfMaxRecords)
-			return noRoom();
 		if (!opaque) {
 			shape.uvCount = triangles * 2;  // (47q)
-			if (!AllocateAlphaUv(shape.uvCount, shape.uvOffset))
-				return noRoom();
+			if (!AllocateAlphaUv(shape.uvCount, shape.uvOffset)) {
+				skinWaits_ = true;
+				return kInvalidSkin;
+			}
 		}
 		// (48g) Capture Materials: the shape's per-triangle texcoords get an attribute range for its life (none: the hits show no material).
 		// (53k) Keep Materials When Characters Refresh: a content-only re-capture takes over the live old shape's range (same triangles, same
@@ -676,7 +670,6 @@ namespace RayTracingRT
 			skins_.emplace_back();
 		}
 		skinStats_.bytes += shape.Bytes();
-		skinRecords_ += shape.Records();
 		if (shape.normals)
 			skinStats_.normalBytes += 2 * AlignUp(static_cast<std::uint64_t>(vertices) * sizeof(std::uint32_t), 256);  // (53v)
 		skinStats_.vertices += vertices;
@@ -726,7 +719,6 @@ namespace RayTracingRT
 		if (shape.attrOffset != UINT32_MAX && shape.attrOwned)
 			FreeAttributes(shape.attrOffset, shape.attrCount);  // (48g); (53k) not when its replacement took the range over
 		skinStats_.bytes -= std::min(skinStats_.bytes, shape.Bytes());
-		skinRecords_ -= std::min(skinRecords_, shape.Records());
 		if (shape.normals)
 			skinStats_.normalBytes -= std::min<std::uint64_t>(skinStats_.normalBytes, 2 * AlignUp(static_cast<std::uint64_t>(shape.vertices) * sizeof(std::uint32_t), 256));  // (53v)
 		skinStats_.vertices -= std::min<std::uint64_t>(skinStats_.vertices, shape.vertices);
@@ -735,6 +727,7 @@ namespace RayTracingRT
 		freeSkins_.push_back(a_shape);
 		skinLive_ -= std::min<std::uint32_t>(skinLive_, 1);
 		skinStats_.shapes = skinLive_;
+		ReleaseDeadSkinGroups();  // the last one of a character takes the merged BLAS along
 	}
 
 	bool Backend::IsSkinShapeReady(SkinHandle a_shape) const
@@ -924,9 +917,10 @@ namespace RayTracingRT
 		ReleaseSkinGroups();  // (46m)
 		bool any = false;
 		if (skinNoVertices_) {
-			skinStats_.boneBytes -= std::min(skinStats_.boneBytes, skinNoVerticesBytes_);
+			Retire(skinNoVertices_, skinNoVerticesBytes_, &skinStats_.boneBytes);  // the last refit that reads it may still be in flight
 			skinNoVertices_.Reset();
 			skinNoVerticesBytes_ = 0;
+			any = true;
 		}
 		if (skinScratch_) {
 			Retire(skinScratch_, skinScratchBytes_, &skinStats_.scratchBytes);
@@ -1148,10 +1142,8 @@ namespace RayTracingRT
 	void Backend::ReleaseSkinGroup(SkinGroup& a_group)
 	{
 		// (46m) The merged BLAS may still be read by a submission in flight: back to the pool behind the fence.
-		if (a_group.blas.Valid()) {
+		if (a_group.blas.Valid())
 			asPool_.Free(a_group.blas, RetireValue());
-			skinStats_.bytes -= std::min(skinStats_.bytes, a_group.blasBytes);
-		}
 		a_group.blas = {};
 		a_group.blasBytes = 0;
 		ReleaseSkinGroupParts(a_group);
@@ -1196,15 +1188,6 @@ namespace RayTracingRT
 		skinStaticPool_.Free(a_index, RetireValue());
 	}
 
-	std::uint64_t Backend::SkinGroupBytes(std::uint32_t a_character) const
-	{
-		std::uint64_t bytes = 0;
-		for (const auto& group : skinGroups_)
-			if ((group.key & ~kSkinCarriedBit) == a_character)
-				bytes += group.blasBytes;
-		return bytes;
-	}
-
 	void Backend::ReleaseSkinGroups()
 	{
 		for (auto& group : skinGroups_)
@@ -1227,7 +1210,7 @@ namespace RayTracingRT
 
 	void Backend::DropSkinTess(SkinShape& a_shape)
 	{
-		const std::uint64_t bytes = a_shape.Bytes(), records = a_shape.Records();
+		const std::uint64_t bytes = a_shape.Bytes();
 		ReleaseSkinIndex(a_shape.serial, a_shape.tessStatic);
 		skinOutputPool_.Free(a_shape.tessOutput, RetireValue());
 		skinStats_.tessShapes -= std::min<std::uint32_t>(skinStats_.tessShapes, 1);
@@ -1241,7 +1224,6 @@ namespace RayTracingRT
 		a_shape.tess = false;
 		a_shape.tessLift = 0.0f;
 		skinStats_.bytes -= std::min(skinStats_.bytes, bytes - a_shape.Bytes());
-		skinRecords_ -= std::min(skinRecords_, records - a_shape.Records());
 	}
 
 	void Backend::PrepareSkinTess(CommandContext& a_context, const std::vector<SkinDraw>& a_draws)
@@ -1361,12 +1343,8 @@ namespace RayTracingRT
 			return;
 		}
 		budget_.groupsDeferred = 0;  // (46q)
-		budget_.groupsKept = 0;
-		if (!a_input.skinDraws || a_input.skinDraws->empty()) {
-			if (!skinGroups_.empty())
-				ReleaseUnseenSkinGroups();  // (46m) no character drawn: no merged BLAS kept; (46q) with the budget on, after a grace period
+		if (!a_input.skinDraws || a_input.skinDraws->empty())
 			return;
-		}
 		const auto& draws = *a_input.skinDraws;
 		PrepareSkinTess(a_context, draws);
 		// (45l) Draws that reuse last frame's skinned BLAS (a still pose, or a character no ray can meet): nothing to record, traced as
@@ -1694,11 +1672,9 @@ namespace RayTracingRT
 						bodyKept.push_back(bodyKey(plan));
 					continue;
 				}
-				if (!group.blas.Valid() || group.blasBytes < need) {
-					const std::uint64_t bytes = AlignUp(static_cast<std::uint64_t>(static_cast<double>(need) * kSkinGroupSlack),
-						D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
+				if (!same || !group.blas.Valid() || group.blasBytes < need) {
 					ArenaAlloc fresh;
-					if (!asPool_.Allocate(bytes, fresh)) {
+					if (!asPool_.Allocate(need, fresh)) {
 						// The pool grows on its thread: tried again next frame.
 						++stats_.pools.allocFailsLastFrame;
 						changedWaiting = true;
@@ -1706,13 +1682,10 @@ namespace RayTracingRT
 							bodyKept.push_back(bodyKey(plan));
 						continue;
 					}
-					if (group.blas.Valid()) {
+					if (group.blas.Valid())
 						asPool_.Free(group.blas, RetireValue());
-						skinStats_.bytes -= std::min(skinStats_.bytes, group.blasBytes);
-					}
 					group.blas = fresh;
-					group.blasBytes = bytes;
-					skinStats_.bytes += bytes;
+					group.blasBytes = need;
 				}
 				group.buildScratch = AlignUp(info.ScratchDataSizeInBytes, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
 				group.updateScratch =
@@ -1746,27 +1719,6 @@ namespace RayTracingRT
 				noteEvent(group, leadDraw, group.miss == SkinGroupMiss::None ? SkinGroupMiss::Other : group.miss, group.missTris);
 		}
 
-		auto finishGroups = [&]() {
-			// Groups no character drew this frame: their BLAS goes (behind the fence). (46q) Only once it was not drawn for the
-			// grace period (a character out of view for a moment keeps it: no rebuild when seen again).
-			const std::int64_t now = Util::FrameTrace::Now();
-			const std::int64_t grace = static_cast<std::int64_t>(static_cast<double>(kGroupGraceMs) * QpcPerMs());
-			for (std::size_t g = 0; g < skinGroups_.size();) {
-				if (skinGroups_[g].seen) {
-					skinGroups_[g].lastSeenQpc = now;
-					++g;
-					continue;
-				}
-				if (skinGroups_[g].lastSeenQpc != 0 && now - skinGroups_[g].lastSeenQpc < grace) {
-					++budget_.groupsKept;
-					++g;
-					continue;
-				}
-				ReleaseSkinGroup(skinGroups_[g]);
-				skinGroups_[g] = std::move(skinGroups_.back());
-				skinGroups_.pop_back();
-			}
-		};
 		auto dropRecorded = [&]() {
 			for (const auto& op : ops)
 				skins_[draws[op.draw].shape].lastSubmission = 0;
@@ -2051,7 +2003,8 @@ namespace RayTracingRT
 					for (std::size_t m = 0; m < op.memberCount; ++m) {
 						auto& shape = skins_[draws[skinGroupMembers_[op.firstMember + m]].shape];
 						group.serials.push_back(shape.serial);
-						group.parts.push_back(SkinGroupPart{ shape.TracedIndex(), shape.TracedVertices(), shape.TracedTriangles(), false });
+						shape.group = group.key;
+						group.parts.push_back(SkinGroupPart{ draws[skinGroupMembers_[op.firstMember + m]].shape, shape.TracedIndex(), shape.TracedVertices(), shape.TracedTriangles(), false });
 						shape.built = true;  // traced from now on (the caster filter may take it out of the shadow map)
 						recWork_.groupTriangles += shape.TracedTriangles();  // (46p)
 					}
@@ -2119,7 +2072,7 @@ namespace RayTracingRT
 			const auto& shape = skins_[draw.shape];
 			skinDrawVersions_[d] = PublishedVersion(draw, shape, shape.blasPoseFrame, shape.blasMorphFrame, shape.blasRest);
 		}
-		finishGroups();
+		ReleaseDeadSkinGroups();
 	}
 
 	SkinVersion Backend::PublishedVersion(const SkinDraw& a_draw, const SkinShape& a_shape, std::uint32_t a_pose, std::uint32_t a_morph, std::uint32_t a_rest)

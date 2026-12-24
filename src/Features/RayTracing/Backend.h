@@ -31,6 +31,7 @@
 #include "CharacterVertexNormals.h"  // (54o E2c) SkinShape::faceTopology
 #include "BackendRecord.h"      // (54c) the fidelity pair's recorder seam
 #include "CharacterNormalsLayout.h"  // (S1.2) the published skinned-normals buffer's layout
+#include "SceneTable.h"            // RayTracingSceneTable::Room
 #include "ScheduleSteps.h"        // (S3.3) the named timestamp layout (Schedule::TsLayout)
 
 /**
@@ -317,7 +318,6 @@ namespace RayTracingRT
 		std::uint64_t bytes = 0;              // rest, index and vertex buffers + BLASes (live shapes)
 		std::uint64_t scratchBytes = 0;
 		std::uint64_t boneBytes = 0;          // per-context bone matrix uploads
-		std::uint64_t overBudget = 0;         // shapes refused: VRAM budget
 		std::uint64_t refused = 0;            // shapes refused: too big / bad data
 		// (53k) Merged builds last frame because a member list changed (not the periodic rebuilds); retiring draws left out of a merged BLAS
 		// because their replacement was uploaded; rest-position re-uploads (Update in Place) last frame / total; attribute ranges taken over.
@@ -1333,14 +1333,13 @@ namespace RayTracingRT
 		SubmitSample TakeSubmitSample();
 		/// (46q) Builds budgeted by GPU time (always, 47m): the static BLAS builds and merged-character builds of a frame are
 		/// bounded by a GPU-time budget (kBudgetGpuMs, from the measured GPU ms per triangle), merged-character builds by a count
-		/// too (kGroupBuildCap), and a merged character BLAS not drawn on a frame is kept kGroupGraceMs before it goes.
+		/// too (kGroupBuildCap), and a merged character BLAS lives as long as a shape that is in it.
 		struct BudgetSample
 		{
 			float msPerMillionTris = -1.0f;   // EMA of the measured GPU ms per million triangles built (-1 = no sample yet)
 			float prepBaseMs = -1.0f;         // EMA of the prep GPU ms on frames without builds
 			std::uint32_t triBudget = 0;      // this frame's static triangle budget (0 = not budgeted)
 			std::uint32_t groupsDeferred = 0; // merged-character builds put off this frame (cap / budget)
-			std::uint32_t groupsKept = 0;     // merged-character BLASes alive without a draw this frame (grace)
 			std::uint32_t staticDeferred = 0; // static builds the budget stopped short of this frame (still queued)
 		};
 		[[nodiscard]] const BudgetSample& GetBudgetSample() const { return budget_; }
@@ -1413,7 +1412,7 @@ namespace RayTracingRT
 		/// Character variant with alpha-tested parts (hair) available too.
 		[[nodiscard]] bool SkinAlphaAvailable() const { return SkinAvailable() && charAlphaPipeline_ && AlphaAvailable(); }
 		/// Takes the geometry; its buffers are created and uploaded over the next frames (a few per
-		/// frame). kInvalidSkin when refused (counted: VRAM budget, size, alpha texcoord buffer).
+		/// frame). kInvalidSkin when refused (counted: size, bad data) or when it waits (SkinWaits).
 		SkinHandle CreateSkinShape(std::unique_ptr<SkinGeometry> a_geometry)
 		{
 			RecScope rec(recorder_, RecOp::CreateSkinShape, a_geometry);
@@ -1454,15 +1453,16 @@ namespace RayTracingRT
 		}
 		/// (53k) Whether the shape has rest positions it was not skinned with yet (its next draw must skin it: no reuse).
 		[[nodiscard]] bool SkinRestStale(SkinHandle a_shape) const;
-		/// The skinning memory still free (kSkinBudgetBytes), what a shape and a character's merged BLASes take of it, and what the last CreateSkinShape refused
-		/// for want of room needed. The same for the surface records (one per traced triangle, kCharSurfMaxRecords).
-		[[nodiscard]] std::uint64_t SkinBytesFree() const { return skinStats_.bytes < kSkinBudgetBytes ? kSkinBudgetBytes - skinStats_.bytes : 0; }
-		[[nodiscard]] std::uint64_t SkinShapeBytes(SkinHandle a_shape) const { return a_shape < skins_.size() && skins_[a_shape].live ? skins_[a_shape].Bytes() : 0; }
-		[[nodiscard]] std::uint64_t SkinBytesRefused() const { return skinBytesRefused_; }
-		[[nodiscard]] std::uint64_t SkinRecordsFree() const { return kCharSurfMaxRecords - std::min(skinRecords_, kCharSurfMaxRecords); }
-		[[nodiscard]] std::uint64_t SkinShapeRecords(SkinHandle a_shape) const { return a_shape < skins_.size() && skins_[a_shape].live ? skins_[a_shape].Records() : 0; }
-		[[nodiscard]] std::uint64_t SkinRecordsRefused() const { return skinRecordsRefused_; }
-		[[nodiscard]] std::uint64_t SkinGroupBytes(std::uint32_t a_character) const;
+		/// All the room there is for skinned shapes, and what a shape takes of it (RayTracingSceneTable::Admit shares it out).
+		[[nodiscard]] RayTracingSceneTable::Room SkinRoom() const { return { kSkinBudgetBytes, kCharSurfMaxRecords, kAlphaUvBytes / 16 - std::min(kAlphaUvBytes / 16, worldCutouts_) }; }
+		[[nodiscard]] RayTracingSceneTable::Room SkinShapeRoom(SkinHandle a_shape) const
+		{
+			if (a_shape >= skins_.size() || !skins_[a_shape].live)
+				return {};
+			return { skins_[a_shape].Bytes(), skins_[a_shape].Records(), skins_[a_shape].uvCount / 2u };
+		}
+		/// The last CreateSkinShape was refused only because no free range was long enough for its texcoords: asked again, it may be taken.
+		[[nodiscard]] bool SkinWaits() const { return skinWaits_; }
 		/// (54z) Whether the traced BLAS (the shape's own, or its character's merged one) holds the pose a_pose (SkinDraw::poseFrame): the one condition
 		/// under which a draw may reuse it. False when no skinning was recorded for the draw that carried it (a frame without a trace, a loading
 		/// screen's build-only submission) or when no merged BLAS has read it yet. RecordSkinning states it as it records: nothing is pending
@@ -2677,9 +2677,8 @@ namespace RayTracingRT
 		void ReleaseMaterialResources();
 
 		// (45i) Skinned characters.
-		std::uint64_t skinBytesRefused_ = 0;  // 0: the last CreateSkinShape was not refused for memory
-		std::uint64_t skinRecordsRefused_ = 0;
-		std::uint64_t skinRecords_ = 0;  // the live shapes' surface records
+		bool skinWaits_ = false;  // SkinWaits
+		std::uint64_t worldCutouts_ = 0;  // the cut-out triangles of the world's BLASes (their texcoords lie in the same buffer)
 		static constexpr std::uint32_t kSkinMaxVertices = 65536;          // per shape (16-bit indices in the game's data)
 		static constexpr std::uint32_t kSkinMaxTriangles = 131072;        // per shape
 		static constexpr std::uint32_t kSkinMaxBones = 256;               // per shape (8-bit bone indices)
@@ -2712,6 +2711,7 @@ namespace RayTracingRT
 			bool grouped = false;
 			bool skinned = false;
 			std::uint64_t serial = 0;
+			std::uint32_t group = 0;  // the merged BLAS it was built into last (SkinGroup::key)
 			float weightErr = 0.0f;  // (54r F1) SkinGeometry::weightErr (static)
 			bool skin = false;       // (F2-D) SkinGeometry::skin (static)
 			float tessLift = 0.0f;   // (F2-D) Smooth Coarse Heads: the largest Phong lift of the traced sub-triangles (BuildTess; 0 untessellated)
@@ -2769,6 +2769,7 @@ namespace RayTracingRT
 			std::vector<std::uint32_t> tessStaticCpu;  // until uploaded
 			[[nodiscard]] std::uint64_t RestNormalOffset() const { return (static_cast<std::uint64_t>(vertices) * sizeof(SkinVertex) + 255) & ~255ull; }
 			[[nodiscard]] std::uint64_t OutputNormalOffset() const { return (static_cast<std::uint64_t>(vertices) * 12 + 255) & ~255ull; }
+			/// All it takes; blasBytes of a merged one: its share of its character's merged BLAS (what a BLAS of this shape alone would take: never less).
 			[[nodiscard]] std::uint64_t Bytes() const { return restBytes + indexBytes + outputBytes + blasBytes + tessStaticBytes + tessOutputBytes + Records() * kCharSurfRecordBytes; }
 			/// Its surface records (one per traced triangle; none without normals).
 			[[nodiscard]] std::uint64_t Records() const { return normals ? TracedTriangles() : 0u; }
@@ -2787,6 +2788,7 @@ namespace RayTracingRT
 		/// (owned) until the BLAS is built again or goes.
 		struct SkinGroupPart
 		{
+			SkinHandle shape = kInvalidSkin;
 			ArenaAlloc index;
 			std::uint32_t vertices = 0, triangles = 0;
 			bool owned = false;
@@ -2795,7 +2797,7 @@ namespace RayTracingRT
 		{
 			std::uint32_t key = 0;
 			ArenaAlloc blas;
-			std::uint64_t blasBytes = 0;  // allocated (a little above the member list's need: small additions fit in place)
+			std::uint64_t blasBytes = 0;  // allocated for its member list
 			std::uint64_t buildScratch = 0, updateScratch = 0;
 			std::vector<std::uint64_t> serials;  // the built BLAS's members, in geometry order
 			std::vector<SkinGroupPart> parts;    // ... and their geometries, for a refit without them
@@ -2803,9 +2805,8 @@ namespace RayTracingRT
 			// refit) and the rest version that skinning had read: uint3 (pose frame, morph frame, rest version).
 			std::vector<std::uint32_t> versions;
 			bool built = false;
-			bool seen = false;  // drawn this frame (unseen groups are released)
+			bool seen = false;  // drawn this frame
 			std::uint32_t refits = 0;
-			std::int64_t lastSeenQpc = 0;  // (46q) the grace period of Budget Builds by GPU Time
 			// (50p) D1 the last record frame it had an instance, and why it has none (or not all its parts) this frame.
 			std::uint64_t instancedFrame = 0;
 			SkinGroupMiss miss = SkinGroupMiss::None;
@@ -2842,7 +2843,6 @@ namespace RayTracingRT
 		std::uint64_t skinRecordFrame_ = 0;  // (50p) RecordSkinning calls that reached the merged groups
 		std::mutex skinEventMutex_;
 		std::vector<SkinGroupEvent> skinEvents_;
-		static constexpr float kSkinGroupSlack = 1.25f;  // a merged BLAS is allocated this much above its need
 
 		bool CreateSkinPipelines();
 		void SetSkinFault(std::string a_reason);
@@ -2966,7 +2966,6 @@ namespace RayTracingRT
 		// (46q) Builds budgeted by GPU time; fixed (47m) at the former settings' defaults.
 		static constexpr float kBudgetGpuMs = 1.0f;
 		static constexpr std::uint32_t kGroupBuildCap = 3;
-		static constexpr float kGroupGraceMs = 2000.0f;
 		BudgetSample budget_{};
 		double msPerTriEma_ = -1.0;  // GPU ms per triangle built (static + merged-character builds)
 		double prepBaseEma_ = -1.0;  // prep GPU ms on submissions without builds
@@ -2976,7 +2975,8 @@ namespace RayTracingRT
 		/// Feeds the cost model with a completed submission's prep GPU ms and its work.
 		void LearnBuildCost(float a_prepMs, const Util::FrameTrace::RtPrepWork& a_work);
 		/// Releases merged-character BLASes not drawn for longer than the grace period.
-		void ReleaseUnseenSkinGroups();
+		/// THE end of a merged BLAS: no live shape is in it any more (each is in the one it was built into last).
+		void ReleaseDeadSkinGroups();
 		// (46p) The prep work being recorded (stored into the context with its timestamps); pool block totals at the last store.
 		Util::FrameTrace::RtPrepWork recWork_{};
 		std::uint64_t workBlocksSeen_ = 0;

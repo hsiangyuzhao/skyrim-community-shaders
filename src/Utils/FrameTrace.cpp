@@ -1501,7 +1501,7 @@ namespace Util::FrameTrace
 					   "rt_pw_skin_uploads,rt_pw_skin_builds,rt_pw_skin_refits,rt_pw_group_builds,rt_pw_group_tris,rt_pw_group_refits,rt_pw_skin_dispatches,"
 					   "rt_pw_skin_verts,rt_pw_tlas_instances,rt_pw_pool_blocks,rt_pw_pool_released,rt_pw_sample_age,post_gpu_ms,"
 					   "rt_sub_on,rt_sub_batches,rt_sub_max_batch_ms,rt_sub_max_lag_ms,rt_sub_max_call_ms,rt_bud_on,rt_bud_ms_per_mtri,rt_bud_tris,"
-					   "rt_bud_static_queued,rt_bud_groups_deferred,rt_bud_groups_kept,snow_shapes_ms,snow_shapes_state,rr_b,rr_c,rr_width,rr_height,"
+					   "rt_bud_static_queued,rt_bud_groups_deferred,snow_shapes_ms,snow_shapes_state,rr_b,rr_c,rr_width,rr_height,"
 					   "vram_by_feature,rtao_filter,rtao_detail_rays,rtao_detail_len,rtao_normal_guided,rtao_alpha_budget,"
 					   "pcl_est_input_ms,pcl_est_input_measured,pcl_est_render_ms,pcl_est_fg_mult,pcl_est_fg_hold_ms,pcl_est_refresh_hz,pcl_est_queue_ms,pcl_est_ms,"
 					   "rt_pl_fill_direct,rt_pl_fill_ambient,rt_pl_portal_away,rt_pl_portal_dropped,rt_pl_portal_boxed,"
@@ -1674,8 +1674,8 @@ namespace Util::FrameTrace
 						s += std::format(",{},{:.3f}", w.sampleAge, a_row.postGpuMs);
 						// (46q)
 						const auto& q = a_row.q46;
-						s += std::format(",{},{},{:.3f},{:.3f},{:.3f},{},{:.2f},{},{},{},{},{:.3f},{},{},{},{},{},{}\n", q.subOn, q.subBatches, q.subMaxBatchMs, q.subMaxLagMs,
-							q.subMaxCallMs, q.budOn, q.budMsPerMtri, q.budTris, q.budStaticQueued, q.budGroupsDeferred, q.budGroupsKept, q.snowShapesMs, q.snowShapesState,
+						s += std::format(",{},{},{:.3f},{:.3f},{:.3f},{},{:.2f},{},{},{},{:.3f},{},{},{},{},{},{}\n", q.subOn, q.subBatches, q.subMaxBatchMs, q.subMaxLagMs,
+							q.subMaxCallMs, q.budOn, q.budMsPerMtri, q.budTris, q.budStaticQueued, q.budGroupsDeferred, q.snowShapesMs, q.snowShapesState,
 							q.rrB, q.rrC, q.rrWidth, q.rrHeight, a_row.vramByFeature);
 						// (46t) RTAO filter (after vram_by_feature, the old last column)
 						s.pop_back();
@@ -2767,7 +2767,6 @@ namespace Util::FrameTrace
 		g_q46.budTris = a_rt.budTris;
 		g_q46.budStaticQueued = a_rt.budStaticQueued;
 		g_q46.budGroupsDeferred = a_rt.budGroupsDeferred;
-		g_q46.budGroupsKept = a_rt.budGroupsKept;
 	}
 	void On46qSnow(float a_ms, int a_state)
 	{

@@ -136,7 +136,7 @@ namespace
 		places[1] = { static_cast<float>(a_distance), false, true, a_was, { 12ull << 20, 80000 } };
 		std::vector<std::uint32_t> order;
 		std::vector<std::uint8_t> in;
-		T::Admit(places, { 640ull << 20, 4000000 }, SIZE_MAX, order, in);
+		T::Admit(places, { 640ull << 20, 4000000, 4000000 }, order, in);
 		return in[1] != 0;
 #endif
 	}
