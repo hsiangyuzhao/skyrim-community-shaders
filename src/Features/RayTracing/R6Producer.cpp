@@ -88,6 +88,7 @@ namespace RayTracingR6
 			// (R6 fix 54m) Merged Emitters: the cluster's mean minus this light's traced position, and the cluster's spread (0: not merged).
 			double clusterOffset[3]{};
 			float clusterSpread = 0.0f;
+			std::uint64_t clusterMembers = 0;  // which lights the emitter stands for (0: its own)
 		};
 	}
 
@@ -106,6 +107,8 @@ namespace RayTracingR6
 		held_.clear();
 		answers_.clear();
 		mergedClusters_ = mergedLights_ = 0;
+		clusterMembers_.clear();
+		clusters_.clear();
 	}
 
 	std::uint32_t Producer::Select(P::Selector& io_sel, const P::Config& a_config, const double a_camera[3], const float a_rect[4], std::uint32_t a_frame,
@@ -529,80 +532,98 @@ namespace RayTracingR6
 		stats.candidates = static_cast<std::uint32_t>(lights.size());
 		counts_.candidates = stats.candidates;
 
-		// --- (R6 fix 54m) Merged Emitters: the old 50o merge as the clusters' emitters (Lightcuts, Walter et al. 2005: a cluster's
-		// representative stands in for its members' visibility; the old Selector, PointLights.cpp "(50o) Remainder ray merge"). The same rule:
-		// fixed order (light pointer), each light joins the nearest compatible seed within Light Merge Distance, else seeds a cluster; plain
-		// point lights of the same kind and carrier only (no spot, beam, aimed / direct fill, window fill or soft fill: their emitters are their
-		// own). A cluster of two or more casts from a disc at its mean with radius = the distance to its farthest member, when that is wider
-		// than the Light Size. Each light keeps its own entry, presence, ranking and group weight; only its rays' target changes. A light of the
+		// --- (R6 fix 54m) Merged Emitters: lights of one fixture cast from one emitter, their cluster's (Lightcuts, Walter et al. 2005: a cluster's
+		// representative stands in for its members' visibility): a disc at the members' mean with radius = the distance to the farthest, when that is
+		// wider than the Light Size. Plain point lights of the same kind and carrier only (no spot, beam, aimed / direct fill, window fill or soft fill:
+		// their emitters are their own). Each light keeps its own entry, presence, ranking and group weight; only its rays' target changes. A light of the
 		// candelabra no longer casts from a 4-unit point inside its own fixture (the cups and arms as a stencil: hard star / claw shapes).
-		if (mergedEmitters_ && std::isfinite(a_config.remainderMergeDistance) && a_config.remainderMergeDistance > 0.0f && lights.size() > 1) {
+		// The clusters are kept from frame to frame, so the list changing with the view does not reshuffle them and make their emitters jump:
+		//  1. a light stays in its cluster while it lies within kHold x Light Merge Distance of the centre; else it joins the nearest cluster within Light
+		//     Merge Distance, else it starts one;
+		//  2. centre and spread are of the members listed within the last kRemember seconds, so a member briefly gone still counts;
+		//  3. a table entry whose cluster changed members drops its denoiser history like a new light's (below): it casts from another emitter.
+		if (mergedEmitters_ && std::isfinite(a_config.remainderMergeDistance) && a_config.remainderMergeDistance > 0.0f) {
+			constexpr double kHold = 1.5;
+			constexpr double kRemember = 2.0;
 			const double mergeSq = static_cast<double>(a_config.remainderMergeDistance) * a_config.remainderMergeDistance;
 			const float lightSize = std::isfinite(a_config.emitter) ? std::max(a_config.emitter, 0.0f) : 0.0f;
-			const auto mergeable = [](const Light& a) { return !a.spot && !a.beam && !a.direct && !a.windowFill && !a.softFill; };
-			static thread_local std::vector<std::uint32_t> keyOrder, seedOf;
-			static thread_local std::vector<std::uint32_t> seeds;
-			keyOrder.clear();
-			seeds.clear();
-			seedOf.assign(lights.size(), UINT32_MAX);
-			for (std::uint32_t i = 0; i < lights.size(); ++i)
-				if (mergeable(lights[i]))
-					keyOrder.push_back(i);
-			std::sort(keyOrder.begin(), keyOrder.end(), [&](std::uint32_t a, std::uint32_t b) { return std::less<const void*>()(lights[a].in->light, lights[b].in->light); });
-			for (const std::uint32_t i : keyOrder) {
-				const Light& c = lights[i];
-				std::uint32_t found = UINT32_MAX;
-				double best = mergeSq;
-				for (std::uint32_t k = 0; k < seeds.size(); ++k) {
-					const Light& seed = lights[seeds[k]];
-					if (seed.kind != c.kind || seed.owner != c.owner)
-						continue;
-					const double d = DistSq(seed.pos, c.pos);
-					if (d <= mergeSq && (found == UINT32_MAX || d < best)) {
-						best = d;
-						found = k;
-					}
+			static thread_local std::vector<Light*> bySerialOrder;  // by serial: neither the lists' order nor an address decides
+			bySerialOrder.clear();
+			for (auto& L : lights)
+				if (!L.spot && !L.beam && !L.direct && !L.windowFill && !L.softFill)
+					bySerialOrder.push_back(&L);
+			std::sort(bySerialOrder.begin(), bySerialOrder.end(), [](const Light* a, const Light* b) { return a->serial < b->serial; });
+			for (Light* L : bySerialOrder) {
+				const auto fits = [&](const Cluster& a_c, double a_reachSq) { return a_c.kind == L->kind && a_c.owner == L->owner && DistSq(a_c.centre, L->pos) <= a_reachSq; };
+				std::uint32_t id = 0;
+				const auto member = clusterMembers_.find(L->serial);
+				if (member != clusterMembers_.end())
+					if (const auto own = clusters_.find(member->second.cluster); own != clusters_.end() && fits(own->second, mergeSq * kHold * kHold))
+						id = own->first;
+				if (id == 0) {
+					double best = 0.0;
+					for (const auto& [cid, cluster] : clusters_)
+						if (fits(cluster, mergeSq))
+							if (const double d = DistSq(cluster.centre, L->pos); id == 0 || d < best) {
+								best = d;
+								id = cid;
+							}
 				}
-				if (found == UINT32_MAX) {
-					seedOf[i] = static_cast<std::uint32_t>(seeds.size());
-					seeds.push_back(i);
-				} else
-					seedOf[i] = found;
+				if (id == 0) {
+					id = nextCluster_++;
+					Cluster cluster;
+					std::copy_n(L->pos, 3, cluster.centre);
+					cluster.kind = L->kind;
+					cluster.owner = L->owner;
+					clusters_.emplace(id, cluster);
+				}
+				auto& m = clusterMembers_[L->serial];
+				m.cluster = id;
+				std::copy_n(L->pos, 3, m.pos);
+				m.seen = clock_;
 			}
-			static thread_local std::vector<double> sum;
-			static thread_local std::vector<std::uint32_t> members;
-			sum.assign(seeds.size() * 3, 0.0);
-			members.assign(seeds.size(), 0u);
-			for (const std::uint32_t i : keyOrder) {
+			for (auto& [id, cluster] : clusters_) {
+				std::fill_n(cluster.sum, 3, 0.0);
+				cluster.members = 0;
+				cluster.listed = 0;
+				cluster.memberHash = 0;
+				cluster.spread = 0.0f;
+			}
+			std::erase_if(clusterMembers_, [&](const auto& a_m) { return clock_ - a_m.second.seen > kRemember; });
+			for (const auto& [serial, m] : clusterMembers_) {
+				auto& cluster = clusters_.at(m.cluster);
 				for (int k = 0; k < 3; ++k)
-					sum[seedOf[i] * 3 + k] += lights[i].pos[k];
-				++members[seedOf[i]];
+					cluster.sum[k] += m.pos[k];
+				++cluster.members;
+				cluster.listed += m.seen == clock_ ? 1u : 0u;
+				cluster.memberHash = cluster.memberHash * 0x100000001B3ull + serial;  // in serial order
 			}
-			static thread_local std::vector<float> spread;
-			spread.assign(seeds.size(), 0.0f);
-			for (const std::uint32_t i : keyOrder) {
-				const std::uint32_t g = seedOf[i];
-				if (members[g] < 2)
-					continue;
-				const double mean[3] = { sum[g * 3] / members[g], sum[g * 3 + 1] / members[g], sum[g * 3 + 2] / members[g] };
-				const float d = static_cast<float>(std::sqrt(DistSq(mean, lights[i].pos)));
-				if (std::isfinite(d))
-					spread[g] = std::max(spread[g], d);
+			std::erase_if(clusters_, [](const auto& a_c) { return a_c.second.members == 0; });
+			for (auto& [id, cluster] : clusters_)
+				for (int k = 0; k < 3; ++k)
+					cluster.centre[k] = cluster.sum[k] / cluster.members;
+			for (const auto& [serial, m] : clusterMembers_) {
+				auto& cluster = clusters_.at(m.cluster);
+				if (const float d = static_cast<float>(std::sqrt(DistSq(cluster.centre, m.pos))); std::isfinite(d))
+					cluster.spread = std::max(cluster.spread, d);
 			}
-			for (std::uint32_t g = 0; g < seeds.size(); ++g)
-				if (members[g] >= 2 && spread[g] > lightSize) {
+			for (const auto& [id, cluster] : clusters_)
+				if (cluster.members >= 2 && cluster.listed > 0 && cluster.spread > lightSize) {
 					++mergedClusters_;
-					mergedLights_ += members[g];
+					mergedLights_ += cluster.listed;
 				}
-			for (const std::uint32_t i : keyOrder) {
-				const std::uint32_t g = seedOf[i];
-				if (members[g] < 2 || !(spread[g] > lightSize))
+			for (Light* L : bySerialOrder) {
+				const auto& cluster = clusters_.at(clusterMembers_.at(L->serial).cluster);
+				if (cluster.members < 2 || !(cluster.spread > lightSize))
 					continue;
-				auto& L = lights[i];
 				for (int k = 0; k < 3; ++k)
-					L.clusterOffset[k] = sum[g * 3 + k] / members[g] - L.pos[k];
-				L.clusterSpread = spread[g];
+					L->clusterOffset[k] = cluster.centre[k] - L->pos[k];
+				L->clusterSpread = cluster.spread;
+				L->clusterMembers = cluster.memberHash;
 			}
+		} else {
+			clusterMembers_.clear();
+			clusters_.clear();
 		}
 
 		// --- The core: one list, one score, presence per entry ---
@@ -760,7 +781,17 @@ namespace RayTracingR6
 				}
 				std::copy_n(L->raw, 3, es.raw);
 				// (46d) Slot motion: a new light in the entry drops the denoiser's whole history; else the distance its shadow origin moved.
-				io_sel.motion_[s] = fresh ? 255 : static_cast<std::uint8_t>(std::clamp(std::sqrt(DistSq(before, es.shown)) / P::kMotionFullUnits * 255.0, 0.0, 255.0));
+				// What moved is the emitter its rays aim at; one that stands for other lights now is another emitter.
+				double emitter[3];
+				for (int k = 0; k < 3; ++k) {
+					before[k] += es.clusterOffset[k];
+					emitter[k] = es.shown[k] + L->clusterOffset[k];
+				}
+				const double moved = std::max(std::sqrt(DistSq(before, emitter)), static_cast<double>(std::abs(L->clusterSpread - es.clusterSpread)));
+				io_sel.motion_[s] = (fresh || es.clusterMembers != L->clusterMembers) ? 255 : static_cast<std::uint8_t>(std::clamp(moved / P::kMotionFullUnits * 255.0, 0.0, 255.0));
+				std::copy_n(L->clusterOffset, 3, es.clusterOffset);
+				es.clusterSpread = L->clusterSpread;
+				es.clusterMembers = L->clusterMembers;
 				buildRecord(*L, es.shown, out, es.fillByte, es.emitter);
 				es.serial = e.serial;
 				es.record = out;

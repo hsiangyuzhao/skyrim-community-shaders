@@ -17,6 +17,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
@@ -127,6 +128,9 @@ namespace RayTracingR6
 			std::uint32_t tag = 0;  // its last tag (re-used while its light is gone from the lists)
 			bool mask = false;      // its last frame had a mask entry
 			RayTracingPointLights::MaskEntry maskEntry{};
+			double clusterOffset[3]{};  // its last record's merged emitter: centre - shown, radius, and which lights it stands for
+			float clusterSpread = 0.0f;
+			std::uint64_t clusterMembers = 0;
 		};
 		Core core_;
 		std::unordered_map<std::uint32_t, LightState> lights_;
@@ -140,6 +144,27 @@ namespace RayTracingR6
 		std::vector<std::pair<const void*, LampAnswerOf>> answers_;  // sorted by light: this frame's AnswerOf
 		std::uint32_t mergedClusters_ = 0, mergedLights_ = 0;  // (54m)
 		bool mergedEmitters_ = false;  // (54m)
+		// Merged Emitters' clusters, kept across frames (ordered containers: the same lights make the same sums on every run).
+		struct ClusterMember
+		{
+			std::uint32_t cluster = 0;
+			double pos[3]{};
+			double seen = 0.0;  // clock_ when it was last listed
+		};
+		struct Cluster
+		{
+			double centre[3]{};
+			std::uint8_t kind = 0;
+			std::uint32_t owner = 0;
+			// this frame's
+			double sum[3]{};
+			std::uint32_t members = 0, listed = 0;
+			std::uint64_t memberHash = 0;
+			float spread = 0.0f;
+		};
+		std::map<std::uint32_t, ClusterMember> clusterMembers_;  // by registry serial (an address can be given to another light)
+		std::map<std::uint32_t, Cluster> clusters_;              // by number, in the order they were made
+		std::uint32_t nextCluster_ = 1;
 	};
 }
 

@@ -7,13 +7,16 @@
 //   4 a light past Max Distance has no entry of its own but stays in the shared estimate
 //   5 its way there, and every other move between the table and the group, is a hand-over: from the first frame to the last its whole light is in the
 //     estimate (slot share + group share = 1)
-//   8 the first lights of a cleared table are in it whole; one that comes later, also after a jump of the camera, fades in over half a second
 //   6 whether the game drew a shadow map for a light changes nothing in how the trace answers it
+//   7 merged emitters stay where they are while the lights do: whatever the lists' order, a light gone for a moment, an address given to another light; a
+//     table entry whose emitter stands for other lights drops its shadow history
+//   8 the first lights of a cleared table are in it whole; one that comes later, also after a jump of the camera, fades in over half a second
 #include "Features/RayTracing/LightRec.h"
 #include "Features/RayTracing/PointLights.h"
 #include "Features/RayTracing/R6Producer.h"
 #include "Features/RayTracing/SelectorInput.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -243,6 +246,66 @@ namespace
 			}
 			half = partly(run, of);
 			Check(abrupt == 0 && half == 0, "a light that comes later fades in, and is whole after half a second", abrupt + half, entered);
+		}
+		{
+			// The lists in another order every frame; one light in seven away for half a second; every address handed round.
+			struct Emitter
+			{
+				std::uint32_t slot;
+				float at[4];  // position, radius
+			};
+			const auto emitters = [&](const Run& a_run, const P::FrameIn& a_in) {
+				std::map<std::uint32_t, Emitter> out;  // the lamps in the table, by registry serial (a fill's size is its own, and follows the lights about it)
+				for (const auto& l : a_in.lights) {
+					const auto tag = a_run.selector.TagFor(l.light);
+					const std::uint32_t s = tag & P::kTagSourceMask;
+					if (s == 0u || s > P::kMaxSources || (a_run.sources[s - 1].info[0] & (P::kSourceSpot | P::kSourceFill | P::kSourceWindowFill)))
+						continue;
+					const auto& r = a_run.sources[s - 1];
+					out[l.registrySerial] = { s - 1, { r.posRadius[0], r.posRadius[1], r.posRadius[2], r.spot[3] } };
+				}
+				return out;
+			};
+			P::FrameIn still = fr.in;
+			for (auto& l : still.lights)
+				l.read.hasParent = false;
+			Run run, again;
+			std::size_t moved = 0, checks = 0, unlike = 0, kept = 0;
+			std::map<std::uint32_t, Emitter> before;
+			for (std::uint32_t f = 0; f < 200; ++f) {
+				P::FrameIn in = still;
+				std::rotate(in.lights.begin(), in.lights.begin() + (f * 7) % std::max<std::size_t>(in.lights.size(), 1), in.lights.end());
+				if (f >= 100 && f < 130)
+					std::erase_if(in.lights, [](const P::LightIn& l) { return l.registrySerial % 7 == 3; });
+				if (f >= 150 && in.lights.size() > 1) {  // the addresses move on by one light, the lights do not
+					auto* first = in.lights.front().light;
+					for (std::size_t i = 0; i + 1 < in.lights.size(); ++i)
+						in.lights[i].light = in.lights[i + 1].light;
+					in.lights.back().light = first;
+				}
+				run.Frame(fr, config, in, 1000 + f);
+				g_clock -= 16;
+				again.Frame(fr, config, in, 1000 + f);
+				const auto now = emitters(run, in);
+				unlike += std::memcmp(run.sources, again.sources, sizeof(run.sources)) != 0;
+				if (f > 80)
+					for (const auto& [serial, e] : now)
+						if (const auto it = before.find(serial); it != before.end()) {
+							double d = 0;
+							for (int k = 0; k < 4; ++k)
+								d += (e.at[k] - it->second.at[k]) * (e.at[k] - it->second.at[k]);
+							++checks;
+							if (d > 0.01) {
+								if (++moved <= 6)
+									std::printf("    frame %u, light %u, slot %u: by %.2f, radius %.2f -> %.2f\n", f, serial, e.slot, std::sqrt(d), it->second.at[3], e.at[3]);
+								kept += run.selector.SlotMotion()[e.slot] != 255;
+							}
+						}
+				before = now;
+			}
+			Check(moved == 0, "no emitter moves while no light does", moved, checks);
+			Check(kept == 0, "an emitter that moved dropped its shadow history", kept, moved);
+			Check(unlike == 0, "the same lights give the same emitters again", unlike, 200);
 		}
 		{
 			// The same lights, once with the game's shadow maps and once without: the same tags for the omnis.

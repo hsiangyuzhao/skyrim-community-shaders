@@ -788,6 +788,61 @@ namespace gate
 		return 0;
 	}
 
+	// ------------------------------------------------------------------------------------------------------------------------------- steps
+	/// The shared ratio where the group's light changes by 8 times or more within the denoiser's reach (4 pixels): how wrong it is there against the
+	/// reference, beside everywhere else (does a bright neighbour's shadow reach into a dim one's?).
+	int Steps(int argc, char** argv)
+	{
+		if (argc < 6) {
+			std::printf("usage: r6gate steps <pair> <ref> <depth dir> <arm dir>\n");
+			return 2;
+		}
+		Pair P;
+		Arm A;
+		if (!LoadPair(P, argv[2], argv[3], argv[4]) || !A.Load(argv[5]))
+			return 1;
+		std::vector<float> c(P.n, 0.0f), shown(P.n, 0.0f), truth(P.n, 0.0f);  // over the lights that show the ratio and have a reference
+		for (const Plane& pl : A.planes) {
+			const auto rp = P.refPoints.find(pl.ref);
+			if (pl.ref >= P.s.lights.size() || rp == P.refPoints.end() || Group(P.s.lights[pl.ref]) == "excluded")
+				continue;
+			const auto& v = rp->second;
+			for (std::uint32_t y = v.rect[1]; y < v.rect[3]; ++y)
+				for (std::uint32_t x = v.rect[0]; x < v.rect[2]; ++x) {
+					const std::size_t i = static_cast<std::size_t>(y) * P.W + x;
+					const auto r = A.At(pl, x, y);
+					const double ref = v.v[static_cast<std::size_t>(y - v.rect[1]) * (v.rect[2] - v.rect[0]) + (x - v.rect[0])];
+					if (!P.Graded(i) || !Usable(r) || (Ans(r) != 2u && Ans(r) != 3u) || ref < 0 || !(C(r) > 0.0))
+						continue;
+					c[i] += static_cast<float>(C(r));
+					shown[i] += static_cast<float>(C(r) * F(r));
+					truth[i] += static_cast<float>(C(r) * ref);
+				}
+		}
+		double sum[2][4]{};
+		std::size_t n[2]{};
+		for (std::uint32_t y = 4; y + 4 < P.H; ++y)
+			for (std::uint32_t x = 4; x + 4 < P.W; ++x) {
+				const std::size_t i = static_cast<std::size_t>(y) * P.W + x;
+				if (!(c[i] > 0.0f))
+					continue;
+				bool step = false;
+				for (int dy = -4; dy <= 4 && !step; dy += 2)
+					for (int dx = -4; dx <= 4 && !step; dx += 2)
+						step = c[i + dx + static_cast<std::ptrdiff_t>(dy) * P.W] > 8.0f * c[i];
+				auto& s = sum[step ? 1 : 0];
+				++n[step ? 1 : 0];
+				s[0] += c[i];
+				s[1] += std::max(shown[i] - truth[i], 0.0f);
+				s[2] += std::max(truth[i] - shown[i], 0.0f);
+				s[3] += (truth[i] < 0.1f * c[i] && shown[i] > 0.5f * c[i]) ? c[i] : 0.0f;
+			}
+		for (int k = 0; k < 2; ++k)
+			std::printf("STEPS %s: %zu pixels, %.3f%% of the ratio's light; too bright %.4f, too dark %.4f, lit though dark %.3f%% of it\n", k ? "beside a neighbour of 8 times the light" : "elsewhere", n[k],
+				100 * sum[k][0] / std::max(sum[0][0] + sum[1][0], 1e-9), sum[k][1] / std::max(sum[k][0], 1e-9), sum[k][2] / std::max(sum[k][0], 1e-9), 100 * sum[k][3] / std::max(sum[k][0], 1e-9));
+		return 0;
+	}
+
 	// ------------------------------------------------------------------------------------------------------------------------------- cone
 	/// How much light the picture takes from a spot outside its own cone (0 is right: Lighting knows the cone only from the shadow mask).
 	int ConeCheck(int argc, char** argv)
@@ -862,10 +917,12 @@ int main(int argc, char** argv)
 		return gate::G2(argc, argv);
 	if (cmd == "g3")
 		return gate::G3(argc, argv);
+	if (cmd == "steps")
+		return gate::Steps(argc, argv);
 	if (cmd == "member")
 		return gate::Member(argc, argv);
 	if (cmd == "cone")
 		return gate::ConeCheck(argc, argv);
-	std::printf("usage: r6gate job | g1 | g2 | g3 | member | cone ... (see the header)\n");
+	std::printf("usage: r6gate job | g1 | g2 | g3 | member | steps | cone ... (see the header)\n");
 	return 2;
 }
