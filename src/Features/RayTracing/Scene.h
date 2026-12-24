@@ -16,33 +16,20 @@
  * BLASes of up to kChunkTriangles each, positions relative to the cell's south-west corner, so a
  * cell needs exactly one TLAS instance per chunk with an identity rotation.
  *
- * What goes in: references whose base is a Static, Furniture or Container -- the cell's own and
- * (45f) the persistent ones standing in its square -- only BSTriShape geometry drawn with the
- * Lighting shader that casts shadows and is neither alpha-tested, alpha-blended, skinned, a decal
- * nor tree-animated. (45f) Landscape is not captured (kCaptureLandscape): it only receives.
- * Everything else is counted per reason (shown on the page) and keeps its shadow-map shadow.
- * (45g) Alpha-tested shapes are taken as opaque when CutoutAsOpaque allows it (large, one-sided,
- * edge-only cutout); shapes under camera-facing billboard nodes and refraction (heat haze) shapes
- * never go in; of a NiSwitchNode only the drawn child is captured; statics with a Havok-driven
- * part (a child node with its own collision: hinged signs) are traced as moving objects.
- * (45h) With Alpha-tested casters on, alpha-tested shapes whose cut-out can be traced (diffuse
- * texture, texcoords, a "greater" alpha test; tree-animated leaves too) get a non-opaque BLAS per
- * mesh with their texcoords and an instance per shape with a record (texture, threshold) -- in
- * cells and objects alike; they register with the caster filter once their BLAS is built and their
- * texture ready. A shape whose cut-out cannot be traced falls back to the 45g rules. Off = 45g.
+ * What goes in: whatever the scene table takes (SceneTable.h Classify), of every reference of the captured cells -- a cell's own and (45f) the persistent
+ * ones standing in its square. A shape that is not traced has its reason in the table's roll (RayTracingSceneTable::TheRoll). (45f) Landscape is not
+ * captured (kCaptureLandscape): it only receives.
  *
- * (45e) Objects that can move or need their own placement -- doors, activators, movable statics
- * and lights; loose items; trees and plants (only their opaque, non alpha-tested shapes: trunks
- * and branches; leaf cards are alpha-tested and stay in the shadow map) -- are not baked into the
- * cell chunks. Each distinct engine mesh gets one BLAS in its own space (shared by every copy),
- * and each shape one TLAS instance carrying the shape's world transform of the frame, so a door
- * that swings or an item that falls is traced where it is. They are found by a slow scan of the
- * captured cells' references and dropped when their reference is disabled, gets new 3D or leaves
- * the captured cells.
+ * How it goes in: solid shapes of statics, furniture and containers are baked into the cell's chunks where they stand; cut-outs, solids that sway,
+ * everything of other references, and statics whose parts move or switch or whose 3D came after their cell's capture get one BLAS per distinct engine
+ * mesh (in its own space, shared by every copy) and one TLAS instance per shape with its world transform of the frame. A switch node's undrawn child
+ * is held without an instance. Shapes moved by bones are named to Characters (SkinnedRefs).
+ * A reference is taken when the game sets its 3D (NoteLoaded) and when its cell completes, and dropped when it is disabled, gets new 3D or leaves the
+ * captured cells. A few references per frame are checked; one the check finds missing is taken and counted (ObjectStats::foundByCheck, 0 expected).
  *
  * A new cell is captured once it has been in the grid for a moment (its 3D streams in first).
- * Cells are re-captured (at most every 1.5 s or so) when their landscape or the 3D / enabled
- * state of a captured reference changes (a few hundred references are re-checked per frame),
+ * Cells are re-captured (at most every 1.5 s or so) when the 3D or the enabled state of a baked reference changes, or a part
+ * of one that was hidden shows (a few hundred references are re-checked per frame),
  * and everything is dropped when a loading screen opens or the player is in an interior.
  *
  * (45e) Nothing leaves the ray-traced scene in the middle of a frame. A re-captured cell keeps
@@ -74,8 +61,6 @@ namespace RayTracingScene
 	struct SkipCounts
 	{
 		std::uint32_t actors = 0;          // NPCs and creatures (skinned, not in the prototype)
-		std::uint32_t markers = 0;         // markers, sounds, hazards and other reference types without a shadow
-		std::uint32_t foliage = 0;         // tree-animated shapes inside static objects
 		std::uint32_t disabled = 0;        // disabled / deleted references or no 3D
 		std::uint32_t hidden = 0;          // hidden nodes and editor markers
 		std::uint32_t otherGeometry = 0;   // particles, dynamic / multi-index / sub-index shapes
@@ -89,11 +74,10 @@ namespace RayTracingScene
 		std::uint32_t badData = 0;         // index out of range, unknown vertex layout
 		std::uint32_t billboard = 0;       // (45g) under a camera-facing NiBillboardNode (fire haze planes, glows)
 		std::uint32_t refraction = 0;      // (45g) refraction shader (heat haze): invisible distortion
-		std::uint32_t switchedOff = 0;     // (45g) inactive children of a NiSwitchNode (the game draws one child)
 		std::uint32_t cutoutAsOpaque = 0;  // (45g) alpha-tested shapes taken as opaque (CutoutAsOpaque), not a skip
-		std::uint32_t physicsParts = 0;    // (45g) statics with a Havok-driven part (swinging signs): own instances
+		std::uint32_t physicsParts = 0;    // (45g) statics with instances of their own
 		std::uint32_t alphaAnyHit = 0;     // (45h) alpha-tested shapes traced with their cut-out, not a skip
-		std::uint32_t alphaUnusable = 0;   // (45h) alpha-tested, but no texture / texcoords / usable test: 45g rules
+		std::uint32_t alphaUnusable = 0;   // (45h) alpha-tested, but its texture or texcoords cannot be read
 		std::uint32_t alphaBlendedTraced = 0;  // (47h) blend-only shapes traced as cut-outs (Cut-outs setting), not a skip
 	};
 
@@ -104,9 +88,9 @@ namespace RayTracingScene
 		std::uint32_t registered = 0;     // ... in the TLAS and out of the shadow map
 		std::uint32_t meshes = 0;         // distinct alpha meshes (one non-opaque BLAS each)
 		std::uint64_t meshTriangles = 0;
-		std::uint32_t failedMesh = 0;     // mesh unreadable, too big or no texcoords: 45g rules (total)
-		std::uint32_t failedTexture = 0;  // texture could not be registered: 45g rules (total)
-		std::uint32_t failedRecord = 0;   // texcoord buffer / record table full: 45g rules (total)
+		std::uint32_t failedMesh = 0;     // mesh unreadable, too big or no texcoords (total)
+		std::uint32_t failedTexture = 0;  // texture could not be registered (total)
+		std::uint32_t failedRecord = 0;   // texcoord buffer / record table full (total)
 	};
 
 	/// (47l) Foliage sway: tree-animated shapes traced with their wind. (47n) A wind BLAS per swaying shape (instance) within reach,
@@ -236,7 +220,7 @@ namespace RayTracingScene
 		ObjectStats objects{};
 		// (45f) References of the captured cells' squares that live in the worldspace's persistent cell.
 		std::uint32_t persistentRefs = 0;     // found while capturing cells (total since the last reset)
-		std::uint32_t persistentObjects = 0;  // found by the object scan
+		std::uint32_t persistentObjects = 0;  // taken with instances of their own
 		// (45f) Missed casters described in the log (CasterFilter self-check).
 		std::uint32_t missedDescribed = 0;   // lines written to the log this session
 		std::uint32_t missedCapturable = 0;  // the shape itself is fine: its reference was not captured
@@ -351,6 +335,8 @@ namespace RayTracingScene
 			on.edgesAsSolid = config_.cutoutAsOpaque;
 			return on;
 		}
+		/// The characters met in the captured cells whose 3D is loaded (the dead and the low-process ones too).
+		[[nodiscard]] std::vector<RE::NiPointer<RE::TESObjectREFR>> LoadedActors();
 		/// The references of the captured cells with skinned shapes, as they are now.
 		[[nodiscard]] std::vector<SkinnedRef> SkinnedRefs() const;
 		/// Any thread: the game set this reference's 3D (Hooks: TESObjectREFR's one setter).
@@ -768,7 +754,7 @@ namespace RayTracingScene
 		/// (49h) SceneConfig::strictAlpha for GetAlphaSource (static; set by Configure, read by the capture lanes).
 		static inline std::atomic<bool> strictAlphaStatic{ false };
 		/// (45h) An alpha-tested shape as an object shape (shared non-opaque mesh BLAS, texture,
-		/// record); false = not possible (counted), the caller then applies the 45g rules. a_record: the shape's record (S1.2: its material).
+		/// record); false = not possible (counted), the caller then asks the table without cut-outs. a_record: the shape's record (S1.2: its material).
 		bool CaptureAlphaShape(RayTracingRT::Backend& a_backend, RE::BSTriShape* a_shape, bool a_allowNewMeshes, const RayTracingShapeClass::ShapeRecord& a_record,
 			ObjectShape& o_shape);
 		/// Releases an object / alpha shape: filter entry, mesh reference, texture and record.
@@ -813,6 +799,7 @@ namespace RayTracingScene
 		std::unordered_map<MeshKey, SharedMesh, MeshKeyHash> meshes_;
 		std::deque<RE::NiPointer<RE::TESObjectREFR>> loaded_;    // references whose 3D the game set (NoteLoaded)
 		std::deque<RE::NiPointer<RE::TESObjectREFR>> cellRefs_;  // the references of cells that completed
+		ankerl::unordered_dense::map<const RE::TESObjectREFR*, RE::NiPointer<RE::TESObjectREFR>> actorRefs_;
 		std::vector<RE::NiPointer<RE::TESObjectREFR>> checkList_;  // the cell the check walks
 		std::size_t checkCursor_ = 0, checkCell_ = 0;
 		std::atomic<bool> flushRequested_{ false };
@@ -862,7 +849,7 @@ namespace RayTracingScene
 		ankerl::unordered_dense::map<const RE::TESObjectREFR*, TrackedEntry> trackedRefs_;
 		void IndexGeometry(const RE::BSGeometry* a_geometry, bool a_add);
 		// (45j) Persistent references of the worldspace by cell square, rebuilt only when the
-		// persistent cell changes (the object scan used to walk all of them for every cell it scanned).
+		// persistent cell changes.
 		struct PersistentIndex
 		{
 			const RE::TESObjectCELL* sky = nullptr;

@@ -1453,8 +1453,12 @@ namespace RayTracingRT
 			RecScope rec(recorder_, RecOp::UpdateSkinRest, a_shape, std::span<const float>(a_positions, a_positions ? static_cast<std::size_t>(a_vertexCount) * 3 : 0), a_vertexCount);
 			return rec.Ret(UpdateSkinRestBody(a_shape, a_positions, a_vertexCount));
 		}
-		/// (53k) Whether the shape has rest positions it was not skinned with yet (its next draw must skin it: no still-pose / off-frame reuse).
+		/// (53k) Whether the shape has rest positions it was not skinned with yet (its next draw must skin it: no reuse).
 		[[nodiscard]] bool SkinRestStale(SkinHandle a_shape) const;
+		/// The skinning memory still free (kSkinBudgetBytes), a shape's part of it, and what the last CreateSkinShape refused for want of memory needed.
+		[[nodiscard]] std::uint64_t SkinBytesFree() const { return skinStats_.bytes < kSkinBudgetBytes ? kSkinBudgetBytes - skinStats_.bytes : 0; }
+		[[nodiscard]] std::uint64_t SkinShapeBytes(SkinHandle a_shape) const { return a_shape < skins_.size() && skins_[a_shape].live ? skins_[a_shape].Bytes() : 0; }
+		[[nodiscard]] std::uint64_t SkinBytesRefused() const { return skinBytesRefused_; }
 		/// (54z) Whether the traced BLAS (the shape's own, or its character's merged one) holds the pose a_pose (SkinDraw::poseFrame): the one condition
 		/// under which a draw may reuse it. False when no skinning was recorded for the draw that carried it (a frame without a trace, a loading
 		/// screen's build-only submission) or when a held merged BLAS has not read it yet. RecordSkinning states it as it records: nothing is pending
@@ -1493,7 +1497,7 @@ namespace RayTracingRT
 		/// (53v) The character normals' counters (the owner unit, BackendNormals.cpp).
 		[[nodiscard]] const NormalsStats& GetNormalsStats() const { return normals_.stats; }
 		/// (50p) "Characters: Keep Shadows While Rebuilding" (RecordSkinning's merged builds): F1 a changed member list that cannot be built this
-		/// frame keeps the group's last built BLAS in the TLAS (at most kSkinHoldMaxFrames frames of budget waits, then its build is forced);
+		/// frame keeps the group's last built BLAS in the TLAS (while its grown BLAS waits for the pool; a build budget never puts it off);
 		/// F2 changed lists first, no periodic rebuild while one waits. Off: the 50o scheduling exactly.
 		void SetSkinKeep(bool a_on)
 		{
@@ -1528,7 +1532,6 @@ namespace RayTracingRT
 		/// (fix54m F4) "Smooth Start on World Surfaces": the world surface records' state (BackendNormals.cpp).
 		[[nodiscard]] std::string WorldSurfStatus() const;
 		[[nodiscard]] std::uint32_t MergedDispatchesLastFrame() const { return mergedDispatchesLastFrame_; }
-		static constexpr std::uint32_t kSkinHoldMaxFrames = 4;
 		/// (50p) D1: a character group traced on the last recorded frame without an instance now (or held by F1), with the reason.
 		enum class SkinGroupMiss : std::uint8_t
 		{
@@ -2674,6 +2677,7 @@ namespace RayTracingRT
 		void ReleaseMaterialResources();
 
 		// (45i) Skinned characters.
+		std::uint64_t skinBytesRefused_ = 0;  // 0: the last CreateSkinShape was not refused for memory
 		static constexpr std::uint32_t kSkinMaxVertices = 65536;          // per shape (16-bit indices in the game's data)
 		static constexpr std::uint32_t kSkinMaxTriangles = 131072;        // per shape
 		static constexpr std::uint32_t kSkinMaxBones = 256;               // per shape (8-bit bone indices)

@@ -8,7 +8,7 @@
 namespace
 {
 	// Quality tiers (rays, distance fall-off, denoiser size). (47q) The sun's cone is a look slider of its own (Settings::SunSize), the
-	// small Combine filter follows it; the fall-off of Very Low - High is closer; NPCs beyond npcFull: body only, refit every other frame.
+	// small Combine filter follows it; the fall-off of Very Low - High is closer; NPCs beyond npcFull: body only.
 	struct QualityTier
 	{
 		const char* name;

@@ -89,11 +89,11 @@ static float g_sunPartial = 0.0;
 #include "RayLibConstants.hlsli"  // (A2 r9) the shared kernel constants: one definition each
 #if defined(RT_CHARACTERS)
 static const uint kFlagFirstPerson = 4u;             // (45i) player in first person: the hidden third-person body is no receiver (the mask of ReceiverAt)
-static const uint kCharacterMask = 0x02u;            // the player (Backend::kCharacterMask)
+static const uint kCharacterMask = 0x02u;            // the player (SceneTable.h Mask::kPlayer)
 static const uint kAllCharacters = 0x06u;
 #	define RT_SCENE_MASK kSceneMask
 #else
-#	define RT_SCENE_MASK 0xF7  // (48a) every instance but terrain (Backend::kTerrainMask 0x08, RT reflections only); 0xFF before: identical without terrain
+#	define RT_SCENE_MASK 0xF7  // (48a) every instance but terrain (SceneTable.h Mask::kReflectionOnly 0x08, RT reflections only); 0xFF before: identical without terrain
 #endif
 #if defined(SUN_DEBUG)
 // (53z) The diagnostics variant (Ray Tracing > Diagnostics: Characters: Shadow Blockers with the sun, Characters: RT Geometry, the Ray Probe):

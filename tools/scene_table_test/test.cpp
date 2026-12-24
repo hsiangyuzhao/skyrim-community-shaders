@@ -256,6 +256,199 @@ namespace
 			Fail("roll: a reader saw a frame's standing with another frame's number");
 	}
 
+	/// Characters::Update around the table's rules (Before, GivesWay, FitsAgain, BodyOnly) as a small model: characters walk in and out, the camera turns,
+	/// the memory holds a part of them. Every frame: each part the game draws is traced or has its reason, one standing each; nobody a ray may meet
+	/// is traced with an older pose; the memory is never exceeded; a still crowd settles.
+	void Crowds()
+	{
+		struct Part
+		{
+			int id;
+			std::uint64_t bytes;
+			bool cutout;
+			bool in = false, traced = false, held = false;
+			std::uint32_t pose = 0;
+			Why refused = Why::None;
+			std::uint64_t need = 0;
+		};
+		struct Person
+		{
+			bool player = false, loaded = false, far = false;
+			float at = 0.0f, side = 0.0f;
+			std::uint32_t outside = 0;
+			std::uint64_t need = 0;
+			std::vector<Part> parts;
+			T::Place place;
+		};
+		long worst = 0, evictions = 0, short_ = 0, stillEvictions = 0, frames = 0;
+		for (int seed = 0; seed < 60; ++seed) {
+			std::mt19937 rng(seed);
+			auto unit = [&] { return static_cast<float>(rng() % 10000) / 10000.0f; };
+			T::Roll roll;
+			std::vector<Person> people(50);
+			std::vector<char> address(50 * 8);
+			for (int p = 0; p < 50; ++p) {
+				people[p].player = p == 0;
+				people[p].loaded = p == 0 || rng() % 2;
+				people[p].at = p == 0 ? 0.0f : unit() * 9000.0f;
+				people[p].side = unit() * 6.28f;
+				const int parts = 2 + static_cast<int>(rng() % 6);
+				for (int k = 0; k < parts; ++k)
+					people[p].parts.push_back({ p * 8 + k, 200 + rng() % 3000, k >= parts / 2 });
+			}
+			const std::uint64_t limit = 15000 + rng() % 200000;
+			std::uint64_t used = 0;
+			float look = 0.0f;
+			auto id = [&](const Part& a_part) { return static_cast<const void*>(&address[a_part.id]); };
+			auto drop = [&](Part& a_part) {
+				if (a_part.traced)
+					roll.Untrace(id(a_part), Why::NotSeen);
+				if (a_part.in)
+					used -= a_part.bytes;
+				if (a_part.held)
+					roll.Drop(id(a_part));
+				a_part.in = a_part.traced = a_part.held = false;
+			};
+			for (std::uint32_t frame = 1; frame <= 900; ++frame) {
+				++frames;
+				const bool still = frame > 600;  // nobody moves any more
+				if (!still) {
+					look += rng() % 40 == 0 ? unit() * 6.28f : 0.02f;
+					for (auto& person : people) {
+						if (!person.player) {
+							person.at = std::max(20.0f, person.at + (unit() - 0.5f) * 120.0f);
+							if (rng() % 300 == 0)
+								person.loaded = !person.loaded;
+						}
+						if (rng() % 500 == 0) {  // other clothes: a new shape
+							auto& part = person.parts[rng() % person.parts.size()];
+							drop(part);
+							part.refused = Why::None;
+							part.bytes = 200 + rng() % 3000;
+						}
+					}
+				}
+				std::vector<int> order;
+				std::vector<T::Place> places(people.size());
+				for (int p = 0; p < static_cast<int>(people.size()); ++p) {
+					auto& person = people[p];
+					if (!person.loaded) {
+						for (auto& part : person.parts) {
+							drop(part);
+							part.refused = Why::None;
+						}
+						person.need = 0;
+						continue;
+					}
+					const bool reachable = person.player || std::cos(person.side - look) > -0.2f || person.at < 300.0f;
+					person.outside = reachable ? 0 : person.outside + 1;
+					person.far = !person.player && T::BodyOnly(person.far, person.at, 3150.0f);
+					bool holds = false;
+					for (const auto& part : person.parts)
+						holds = holds || part.in;
+					places[p] = { person.at, person.player, reachable, holds };
+					order.push_back(p);
+				}
+				std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return T::Before(places[a], places[b]); });
+				int captures = 0;
+				std::uint64_t wanted = 0, coming = 0;
+				std::vector<Part*> retiring;
+				for (const int p : order) {
+					auto& person = people[p];
+					if (person.outside >= 8 && places[p].holds)
+						continue;  // asleep
+					for (auto& part : person.parts) {
+						if (part.in)
+							continue;
+						if (part.refused == Why::Budget) {
+							if (!T::FitsAgain(limit - used, std::max(part.need, person.need)))
+								continue;
+							part.refused = Why::None;
+							person.need = 0;
+						}
+						if (captures >= 6)
+							break;
+						++captures;
+						if (used + part.bytes <= limit) {
+							used += part.bytes;
+							part.in = true;
+							part.pose = frame;
+							continue;
+						}
+						part.refused = Why::Budget;
+						part.need = part.bytes;
+						wanted += part.bytes;
+						while (coming < wanted) {
+							const std::size_t other = T::GivesWay(places, static_cast<std::size_t>(p));
+							if (other == SIZE_MAX)
+								break;
+							++evictions;
+							stillEvictions += frame > 800 ? 1 : 0;
+							people[other].need = 0;
+							for (auto& theirs : people[other].parts)
+								if (theirs.in) {
+									people[other].need += theirs.bytes;
+									theirs.refused = Why::Budget;
+									theirs.need = theirs.bytes;
+									retiring.push_back(&theirs);
+								}
+							coming += people[other].need;
+							places[other].holds = false;
+						}
+					}
+				}
+				for (const int p : order)
+					for (auto& part : people[p].parts) {
+						const bool asleep = people[p].outside >= 8;
+						if (part.in && !asleep)
+							part.pose = frame;  // read and skinned this frame (or found unchanged)
+						const Why why = part.in ? (people[p].far && part.cutout ? Why::FarParts : Why::None) : (part.refused != Why::None ? part.refused : Why::Building);
+						if (!part.held) {
+							roll.Hold(id(part), part.cutout ? Class::BodyCutout : Class::Body, why == Why::None ? Why::Building : why);
+							part.held = true;
+						}
+						if (why == Why::None && !part.traced) {
+							roll.Trace(id(part), T::Also::kCharacter);
+							part.traced = true;
+						} else if (why != Why::None && part.traced) {
+							roll.Untrace(id(part), why);
+							part.traced = false;
+						} else if (why != Why::None)
+							roll.Set(id(part), why);
+					}
+				roll.Publish(frame);
+				const auto view = roll.Current();
+				if (used > limit)
+					Fail("crowd: past the memory");
+				bool lacking = false;
+				for (int p = 0; p < static_cast<int>(people.size()); ++p)
+					for (const auto& part : people[p].parts) {
+						const auto standing = view->Find(id(part));
+						if (!people[p].loaded) {
+							if (standing.why != Why::NotSeen)
+								Fail("crowd: a standing of somebody who left");
+							continue;
+						}
+						if (standing.Traced() != part.traced || (!standing.Traced() && standing.why != Why::Budget && standing.why != Why::FarParts && standing.why != Why::Building))
+							Fail("crowd: a part neither traced nor with its reason");
+						if (standing.Traced() && places[p].reachable && part.pose != frame)
+							Fail("crowd: a ray may meet an older pose");
+						lacking = lacking || standing.why == Why::Budget;
+						if (people[p].player && standing.why == Why::Budget)
+							++short_;
+					}
+				worst += lacking ? 1 : 0;
+				for (auto* part : retiring)  // released after the frame's trace
+					drop(*part);
+			}
+			if (roll.Faults() != 0)
+				Fail("crowd: roll faults");
+		}
+		if (stillEvictions != 0)
+			Fail("crowd: a still crowd keeps changing places");
+		std::printf("crowds: %ld frames, %ld with somebody out for want of memory, %ld gave way; the player lacked a part in %ld\n", frames, worst, evictions, short_);
+	}
+
 	void Rows()
 	{
 		for (const auto& row : T::kSceneTable) {
@@ -274,6 +467,7 @@ int main(int argc, char** argv)
 {
 	Rows();
 	Rolls();
+	Crowds();
 	Captures(argc - 1, argv + 1);
 	std::printf(g_failures ? "%d FAILED\n" : "all passed\n", g_failures);
 	return g_failures != 0;

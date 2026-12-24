@@ -83,7 +83,6 @@ namespace RayTracingSceneTable
 		CutoutRecord,
 		// limits
 		Budget,
-		ShapeCap,
 		// now
 		NotSeen,
 		Building,
@@ -101,7 +100,7 @@ namespace RayTracingSceneTable
 		"alpha-tested plant with Foliage on the shadow map", "alpha-tested with Cut-outs on the shadow map", "hair with Hair on the shadow map", "physics part (HDT) with physics parts off",
 		"alpha-tested with alpha-tested casters off", "hidden node", "inactive child of a switch node", "alpha-tested, its texture or texture coordinates cannot be read", "no CPU copy of its vertices / indices",
 		"geometry type not supported", "bad data (index / bone out of range, unknown vertex layout)", "a drawn vertex hangs on a bone that is not there", "placement (skinned vertices outside the game's bounds)",
-		"alpha texture / record failed", "refused by the backend (VRAM budget, size)", "past the shape cap per actor", "not met by the scene (its cell is not captured)",
+		"alpha texture / record failed", "no room in the ray-traced scene's memory budget", "not met by the scene (its cell is not captured)",
 		"its acceleration structure or texture is being built", "ready, waiting for the area's hand-off", "left to the shadow map by Objects in Ray Tracing",
 		"a part of a far character that keeps its body only", "skeleton not where its character is", "the player in first person, set to the shadow map" };
 	static_assert(std::size(kWhyText) == static_cast<std::size_t>(Why::Count));
@@ -421,26 +420,49 @@ namespace RayTracingSceneTable
 		return a_follow == Follow::Baked || a_movedStatic ? a_on.buildings : a_follow == Follow::Plant ? a_on.trees : a_on.objects;
 	}
 
-	// ---- Which characters ----
-	inline constexpr std::uint32_t kMaxActors = 16;
-	inline constexpr float kEnterDistance = 2840.0f;  // 40 m
-	inline constexpr float kLeaveDistance = 3200.0f;
-	inline constexpr std::uint32_t kMaxShapesPerActor = 64;
-	/// A tracked character ranks at this share of its distance: two at about the same distance do not swap places at the cap.
-	inline constexpr float kRankHysteresis = 0.85f;
-	/// An NPC turns body-only beyond the distance + this, back to all its parts within the distance - this.
-	inline constexpr float kBodyOnlyHysteresis = 105.0f;
-	/// In range of the camera (squared distance).
-	[[nodiscard]] inline bool CharacterInRange(float a_d2, bool a_tracked)
+	// ---- Which characters: every loaded one in the traced area, as far as the skinning memory goes ----
+
+	/// A character (or a world object with bones) as this frame ranks it.
+	struct Place
 	{
-		const float limit = a_tracked ? kLeaveDistance : kEnterDistance;
-		return std::isfinite(a_d2) && a_d2 <= limit * limit;
+		float distance = 0.0f;   // from the camera
+		bool player = false;
+		bool reachable = true;   // a ray of the frame may meet it (Relevance.h, a superset)
+		bool holds = false;      // it holds skinning memory
+	};
+	/// a is taken before b: the player, then what rays may meet, then the nearer one.
+	[[nodiscard]] constexpr bool Before(const Place& a, const Place& b)
+	{
+		return a.player != b.player ? a.player : a.reachable != b.reachable ? a.reachable : a.distance < b.distance;
 	}
-	/// Its solid parts only.
+	/// The memory is full and places[a_for] needs some: which one gives its own back (SIZE_MAX: none; what a_for lacks stays out, by name). The last in
+	/// order, when it is clearly behind: not reachable while a_for is, or more than 1 / kClearlyBehind times as far.
+	inline constexpr float kClearlyBehind = 0.85f;
+	template <class Places>
+	[[nodiscard]] std::size_t GivesWay(const Places& a_places, std::size_t a_for)
+	{
+		std::size_t last = SIZE_MAX;
+		for (std::size_t i = 0; i < a_places.size(); ++i)
+			if (i != a_for && a_places[i].holds && (last == SIZE_MAX || Before(a_places[last], a_places[i])))
+				last = i;
+		if (last == SIZE_MAX)
+			return SIZE_MAX;
+		const Place &us = a_places[a_for], &other = a_places[last];
+		if (other.player)
+			return SIZE_MAX;
+		const bool behind = us.player || (us.reachable != other.reachable ? us.reachable : us.distance < other.distance * kClearlyBehind);
+		return behind ? last : SIZE_MAX;
+	}
+	/// Left out earlier for want of a_need bytes: taken when that much is free, and a little more.
+	[[nodiscard]] constexpr bool FitsAgain(std::uint64_t a_free, std::uint64_t a_need) { return a_free >= a_need + a_need / 16; }
+
+	/// Other Characters: All Parts Within: a farther one keeps its body alone, its hair, physics parts and cut-outs are Why::FarParts.
+	inline constexpr float kFarPartsHysteresis = 105.0f;
 	[[nodiscard]] constexpr bool BodyOnly(bool a_now, float a_distance, float a_limit)
 	{
-		return a_now ? !(a_distance < a_limit - kBodyOnlyHysteresis) : a_distance > a_limit + kBodyOnlyHysteresis;
+		return a_now ? !(a_distance < a_limit - kFarPartsHysteresis) : a_distance > a_limit + kFarPartsHysteresis;
 	}
+
 	// ---- Is it in the ray-traced scene now ----
 
 	/// Who draws a traced shape besides the rays (CasterFilter.h).

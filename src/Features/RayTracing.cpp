@@ -90,7 +90,7 @@ namespace
 	constexpr double kFadeInMs = 500.0;
 	constexpr std::uint32_t kAlphaCopiesPerFrame = 16;  // (45h) 256x256 alpha copies made per frame (5 small dispatches each)
 	// (49c) "Finish Loading Work Behind the Loading Screen".
-	constexpr float kArrivalCaptureMs = 40.0f;        // per iteration: capture / object scan
+	constexpr float kArrivalCaptureMs = 40.0f;        // per iteration: capture of cells and references
 	constexpr float kArrivalBuildMs = 30.0f;          // per iteration: BLAS build recording (one submission each, TDR-safe size)
 	constexpr std::uint32_t kArrivalWaitMs = 50;      // longest wait for our own D3D12 submissions per iteration
 	constexpr double kArrivalNoProgressMs = 400.0;    // nothing changed and nothing in flight this long: done
@@ -703,7 +703,7 @@ void RayTracing::ArrivalPrepare(RayTracingArrival::From a_from, bool a_loadSucce
 {
 	// (49c) "Prepare When Arriving". Main thread, inside the PositionPlayer finish event, the game's loading screen still up and presented by its
 	// own thread. Everything of the destination that needs the scene graph or D3D12 is done here: the queued cell events, the full capture, an
-	// uncapped object scan, the characters whose 3D is attached, the BLAS builds and compactions (waiting only for our own D3D12 fence), pool
+	// every reference of the captured cells, the characters whose 3D is attached, the BLAS builds and compactions (waiting only for our own D3D12 fence), pool
 	// growth, the full-size alpha record buffers. No D3D11 immediate-context call (the loading-screen thread owns it): the cut-out copies and the
 	// grass uploads are made by that thread meanwhile (LoadingThreadWork). At most CapMs; a fault switches the path off for the session.
 	// (54k) Also from SKSE's post-load-game message (save loads: first load, quickload, another save, the reload after a death).
@@ -933,7 +933,7 @@ bool RayTracing::ArrivalDone(double a_elapsedMs, std::string& o_waiting)
 	if (sc.cellsNotAttached > 0 && a_elapsedMs < 1500.0)
 		add(std::format("{} grid cells not attached", sc.cellsNotAttached));
 	if (!scene.RefsTaken())
-		add("object scan not through every cell");
+		add("references not taken yet");
 	if (backend.QueuedBuilds() > 0)
 		add(std::format("{} BLAS queued", backend.QueuedBuilds()));
 	if (backend.CompactionsDue() > 0)
@@ -1236,7 +1236,7 @@ bool RayTracing::DestinationReady(double a_sinceCloseMs) const
 		readyStalled = false;
 		return true;
 	}
-	readyWaiting = std::format("{}{} cut-out copies, {} items not ready", scanned ? "" : "object scan not through every cell, ", alphaPending, held.pending);
+	readyWaiting = std::format("{}{} cut-out copies, {} items not ready", scanned ? "" : "references not taken yet, ", alphaPending, held.pending);
 	const std::uint64_t signature = (static_cast<std::uint64_t>(sc.shapes) * 0x9E3779B97F4A7C15ull) ^ (backend.GetStats().buildsTotal << 20) ^
 	                                (static_cast<std::uint64_t>(alphaPending) << 40) ^ (static_cast<std::uint64_t>(held.pending) << 8) ^ static_cast<std::uint64_t>(scene.RefsWaiting());
 	const std::int64_t now = Qpc();
@@ -1632,7 +1632,7 @@ bool RayTracing::SkinsWanted() const { return backend.SkinAvailable() && (settin
 
 void RayTracing::UpdateSkins(const float a_rect[4], double a_budgetMs, std::uint32_t a_maxCaptures, const RE::NiPoint3* a_eye)
 {
-	characters.SetWorld(scene.SkinnedRefs(), scene.TableSwitches(), settings.Characters);
+	characters.SetWorld(scene.SkinnedRefs(), scene.LoadedActors(), scene.TableSwitches(), settings.Characters);
 	characters.Update(backend, a_rect, a_budgetMs, a_maxCaptures, a_eye);
 }
 
@@ -1806,9 +1806,8 @@ void RayTracing::UpdateCharacters()
 		characters.RequestFlush();
 	characters.SetKeepMaterials(settings.ReflectionsKeepMaterials);       // (53k)
 	characters.SetBodyOnlyDistance(NpcFullDistance());                   // (47q) the NPC rule
-	// (50p) Characters: Keep Shadows While Rebuilding (F1 / F2 in the backend's merged builds, F4 the 16-character cap's rank hysteresis).
+	// (50p) Characters: Keep Shadows While Rebuilding (F1 / F2 in the backend's merged builds).
 	backend.SetSkinKeep(true);
-	characters.SetRankHysteresis(true);
 	backend.SetCountUnanswered(countUnanswered);  // (S3.1a C5) Diagnostics > Count Unanswered Lights
 }
 
@@ -3553,7 +3552,6 @@ void RayTracing::PublishCpuSplit()
 		if (SkinsWanted()) {
 			const auto& ch = characters.GetStats();
 			detail.npcBodyOnly = static_cast<int>(ch.bodyOnlyActors);
-			detail.npcRefitSkipped = static_cast<int>(ch.refitsSkipped);
 			detail.skipTinyFace = PerfOptions::settings.RtDropTinyParts ? static_cast<std::int64_t>(ch.skipTinyFace) : -1;
 		}
 		if (globals::state->frameCount - chunkStatsFrame >= 120u || chunkStatsFrame == UINT32_MAX) {
@@ -3737,7 +3735,7 @@ void RayTracing::PublishCpuSplit()
 			detail.skinDispatches = sk.dispatchesLastFrame;
 			detail.skinMergedDispatches = sk.mergedDispatchesLastFrame;  // (S1.4a fix SF3)
 			detail.fogDepthWait = fogDepthWait;  // (S2.1f)
-			detail.visOvercapCharacters = ch.inRange > RayTracingSceneTable::kMaxActors ? static_cast<int64_t>(ch.inRange - RayTracingSceneTable::kMaxActors) : 0;  // (S3.1a C3) N13
+			detail.visOvercapCharacters = ch.overBudget;  // (S3.1a C3) N13: not wholly in the scene for want of memory
 			detail.chRefreshFace = static_cast<int>(ch.refreshFaceNow);  // (53k)
 			detail.chRefreshBody = static_cast<int>(ch.refreshBodyNow);
 			detail.chRefreshSig = static_cast<int>(ch.refreshSigNow);
@@ -4474,16 +4472,16 @@ void RayTracing::RunFrame()
 			// (45i)
 			const auto& ch = characters.GetStats();
 			const auto& sk = backend.GetSkinStats();
-			logger::info("[RayTracing] Characters: {} actors ({} in range), {} of {} shapes traced ({} skinned, {} rigid, {} physics, {} alpha-tested), "
+			logger::info("[RayTracing] Characters: {} actors ({} loaded here), {} of {} shapes traced ({} skinned, {} rigid, {} physics, {} alpha-tested), "
 						 "{} in the TLAS, {:.2f} M vertices skinned, {} refits / {} builds / {} reused last frame, {:.0f} MB; left to the shadow map: physics off {}, "
 						 "alpha off {}, alpha failed {}, shader {}, type {}, no CPU data {}, bad data {}, placement {}, budget/size {}, tiny face parts {}; bone "
-						 "indices palette {}, global {}, read differently by the two bone rules {}; (47q) NPCs body only {} (all parts within {}), of them not refit this frame {}",
+						 "indices palette {}, global {}, read differently by the two bone rules {}; (47q) NPCs body only {} (all parts within {}); not wholly in for want of memory {}; world objects with bones {} ({} shapes traced)",
 				ch.actors, ch.inRange, ch.registered, ch.shapes, ch.skinnedShapes, ch.rigidShapes, ch.physicsShapes, ch.alphaShapes, sk.drawsLastFrame,
 				static_cast<double>(sk.verticesLastFrame) / 1e6, sk.refitsLastFrame, sk.buildsLastFrame, sk.reusedLastFrame,
 				static_cast<double>(sk.bytes + sk.scratchBytes + sk.boneBytes) / (1024.0 * 1024.0), ch.skipPhysicsOff, ch.skipAlphaOff, ch.skipAlphaFailed,
 				ch.skipShader, ch.skipGeometryType, ch.skipNoCpuData, ch.skipBadData, ch.skipPlacement, ch.skipBackend, ch.skipTinyFace, ch.paletteMode,
 				ch.globalMode, ch.remappedShapes, ch.bodyOnlyActors, NpcFullDistance() > 0.0f ? std::format("{:.0f} units", NpcFullDistance()) : std::string("no limit"),
-				ch.refitsSkipped);
+				ch.overBudget, ch.worldObjects, ch.worldTraced);
 		}
 		// (47q) Static chunks (a statistic: no re-chunking).
 		std::uint32_t cells = 0;
@@ -8646,8 +8644,7 @@ void RayTracing::LogCharacterEvents()
 		const std::string numbers = std::format("merged builds this frame {}, triangles {} / {} (needed {}), periodic rebuild took the first slot: {}", e.groupBuildsNow,
 			e.trisUsed, e.triBudget, e.trisNeeded, e.periodicTookSlot ? "yes" : "no");
 		if (e.held)
-			lines.push_back(std::format("Character {} kept its last ray-traced shape (rebuild waiting, {} of {} frames): {}; {}", who, e.holdFrames,
-				RayTracingRT::Backend::kSkinHoldMaxFrames, reason, numbers));
+			lines.push_back(std::format("Character {} kept its last ray-traced shape (rebuild waiting, frame {}): {}; {}", who, e.holdFrames, reason, numbers));
 		else
 			lines.push_back(std::format("Character {} not in the RT scene this frame: {}; {}", who, reason, numbers));
 	}

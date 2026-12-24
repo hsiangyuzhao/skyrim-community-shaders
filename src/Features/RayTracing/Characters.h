@@ -18,10 +18,10 @@ namespace RayTracingScene
  *
  * Off (both switches off, the default) nothing here runs and the scene is exactly 45h's.
  *
- * Which actors: the player and the "high" process actors, nearest first, inside the traced area
- * (the captured cells) and within kEnterDistance of the camera (40 m; they leave beyond
- * kLeaveDistance), at most kMaxActors. Their third-person 3D (also for the player in first person:
- * that model is the one the game casts the shadow with).
+ * Which actors: every one with a loaded 3D inside the traced area (the captured cells), as far as the skinning memory goes (Backend kSkinBudgetBytes;
+ * RayTracingSceneTable::Before and GivesWay: the player, then those a ray of the frame may meet, then the nearer; who lacks what is named). Their
+ * third-person 3D (also for the player in first person: that model is the one the game casts the shadow with). And the world objects with skinned
+ * shapes the scene names (Scene::SkinnedRefs): banners, chains, books.
  *
  * Which shapes: Lighting-shader shapes that cast shadows, are not decals / refraction / purely
  * alpha-blended, under the actor's 3D and not hidden:
@@ -74,8 +74,8 @@ namespace RayTracingCharacters
 	// shape per frame; kContentSamples vertices are sampled per shape on each full scan.
 	inline constexpr std::uint32_t kRefreshMinFrames = 64;
 	inline constexpr std::uint32_t kContentSamples = 16;
-	// (54m) Characters: Sync Faces Every Frame. Faces (BSDynamicTriShape: FaceGen expression / lip-sync morphs) of the player and of NPCs that
-	// keep all their parts (the 47q NPC rule) are read whole every frame, compared with what the ray tracer holds, and a changed one is
+	// (54m) Characters: Sync Faces Every Frame. Faces (BSDynamicTriShape: FaceGen expression / lip-sync morphs) of the characters a ray
+	// of the frame may meet are read whole every frame, compared with what the ray tracer holds, and a changed one is
 	// uploaded in place that frame (refit with its actor's merged BLAS, as for deforming meshes in production RT). At most this many face
 	// vertices per frame, nearest first (a face that waited is moved up): no spike when many NPCs talk; the rest follow next frame.
 	inline constexpr std::uint32_t kFaceSyncVertexBudget = 64 * 1024;
@@ -91,7 +91,8 @@ namespace RayTracingCharacters
 	struct Stats
 	{
 		std::uint32_t actors = 0;          // tracked now
-		std::uint32_t inRange = 0;         // actors in range this frame (before the cap)
+		std::uint32_t inRange = 0;         // characters loaded in the traced area this frame
+		std::uint32_t overBudget = 0;      // of them (and world objects) not wholly in the scene for want of memory (BudgetReport)
 		std::uint32_t worldObjects = 0;    // world objects with skinned shapes tracked now (not in actors), and those shapes traced
 		std::uint32_t worldTraced = 0;
 		std::uint32_t shapes = 0;          // captured shapes now
@@ -133,13 +134,10 @@ namespace RayTracingCharacters
 		std::uint32_t skipBadData = 0;     // index or bone out of range, unknown vertex layout, limits
 		std::uint32_t skipPlacement = 0;   // skinned vertices outside the engine's bounds
 		std::uint32_t skipBackend = 0;     // refused by the backend (VRAM budget, size)
-		std::uint32_t skipShapeCap = 0;    // past kMaxShapesPerActor
 		std::uint32_t skipTinyFace = 0;    // (47p) eyes, brows, mouth left out (they cast nothing visible)
 		std::uint32_t skipOverlay = 0;     // (53ac) skin overlay / decal layers coincident with an opaque shape of the same actor (not traced)
-		// (47q) The NPC rule, this frame: NPCs traced with their merged body only, and of them those whose merged BLAS was not refit
-		// (their off frame: last frame's pose, moved with the actor).
+		// (47q) Other Characters: All Parts Within, this frame: the farther characters, traced with their merged body only.
 		std::uint32_t bodyOnlyActors = 0;
-		std::uint32_t refitsSkipped = 0;
 		std::uint32_t paletteMode = 0;     // captures whose bone indices were read through the partition's bone list (the rule before 54j)
 		std::uint32_t globalMode = 0;      // ... as skin-wide indices (the game's rule)
 		std::uint32_t remappedShapes = 0;  // (54j) captured shapes now that the two rules read differently, and how many of them are traced now
@@ -237,9 +235,8 @@ namespace RayTracingCharacters
 				RequestFlush();
 			skinWideBones_ = a_on;
 		}
-		/// (47q) The NPC rule: NPCs farther than this from the camera (with kBodyOnlyHysteresis) are traced with their merged opaque body /
-		/// armour only -- physics parts, hair and cut-out parts leave the TLAS and go back to the engine cascades -- and their merged BLAS
-		/// is refit every other frame (staggered by actor). The player and nearer NPCs: every part, every frame. 0 = no limit.
+		/// Other Characters: All Parts Within: NPCs farther than this from the camera (RayTracingSceneTable::BodyOnly) are traced with their merged opaque body
+		/// and armour alone, at every frame's pose; their physics parts, hair and cut-outs are Why::FarParts. The player: every part. 0 = no limit.
 		void SetBodyOnlyDistance(float a_distance) { bodyOnlyDistance_ = std::isfinite(a_distance) ? std::max(a_distance, 0.0f) : 0.0f; }
 		/// Drops everything on the next Update (loading screens, from any thread).
 		void RequestFlush() { flushRequested_.store(true); }
@@ -259,8 +256,8 @@ namespace RayTracingCharacters
 		/// still at the place left, so the loading pump passes the player's position).
 		void Update(RayTracingRT::Backend& a_backend, const float a_rect[4], double a_budgetMs = 1.0, std::uint32_t a_maxCaptures = 6,
 			const RE::NiPoint3* a_eye = nullptr);
-		/// The world objects whose skinned shapes the next Update takes (Scene::SkinnedRefs), and the scene's switches; a_actors false: these alone (Characters off).
-		void SetWorld(std::vector<RayTracingScene::SkinnedRef> a_refs, const RayTracingSceneTable::Switches& a_switches, bool a_actors);
+		/// The world objects whose skinned shapes the next Update takes (Scene::SkinnedRefs), the characters the scene met (Scene::LoadedActors) and the scene's switches; a_actors false: these alone (Characters off).
+		void SetWorld(std::vector<RayTracingScene::SkinnedRef> a_refs, std::vector<RE::NiPointer<RE::TESObjectREFR>> a_loadedActors, const RayTracingSceneTable::Switches& a_switches, bool a_actors);
 		/// This frame's draws (retiring ones too) and their bone matrices.
 		void CollectDraws(std::vector<RayTracingRT::SkinDraw>& o_draws, std::vector<float>& o_bones) const;
 		/// (46e) The characters of the last CollectDraws: reference -> key (SkinDraw::owner, 1..), sorted by pointer.
@@ -290,16 +287,12 @@ namespace RayTracingCharacters
 		[[nodiscard]] std::uint32_t StillReusedLastFrame() const { return stillReused_; }
 		/// (47u) Skip Updates That Cannot Affect the Image: the early region for the next Update (null = nothing culled). An NPC (never the
 		/// player) whose current bounds and the bounds of the pose its BLAS holds stay outside it for kCullAfterFrames Updates keeps its
-		/// skinned BLASes (moved with its root) without skinning or refits, as a body-only NPC on its off frame.
+		/// skinned BLASes (moved with its root) without skinning or refits, and nothing of it is read.
 		void SetRelevance(const RayTracingRelevance::Region* a_region) { relevance_ = a_region; }
 		/// (47u) Whether a_exact (this frame's rays) reaches an NPC culled by the last Update.
 		[[nodiscard]] bool CulledReachable(const RayTracingRelevance::Region& a_exact) const;
 		/// (47u) NPCs culled by the last Update.
 		[[nodiscard]] std::uint32_t CulledLastUpdate() const { return culledActors_; }
-		/// (50p) F4 "Characters: Keep Shadows While Rebuilding": over kMaxActors in range, an actor already tracked ranks at RayTracingSceneTable::kRankHysteresis x its
-		/// distance, so rank 16 / 17 actors at about the same distance do not swap (a returning actor is a new entry: a full re-capture and a
-		/// first build). Off: the 50o order (distance only).
-		void SetRankHysteresis(bool a_on) { rankHysteresis_ = a_on; }
 		/// (50p) D2: this Update's / EndFrame's events (an actor cut by the cap within the leave distance, new 3D, a stale skeleton for 2 frames,
 		/// shapes replaced and whether the new ones were built when the old ones went), as log text. Render thread.
 		std::vector<std::string> TakeEvents()
@@ -308,6 +301,8 @@ namespace RayTracingCharacters
 			events.swap(events_);
 			return events;
 		}
+		/// Who is not wholly in the ray-traced scene for want of memory, one line each: name and form id, then the parts left out (or that all are).
+		[[nodiscard]] std::vector<std::string> BudgetReport() const;
 		/// (50p) D1: "name (form id)" of the actor whose merged BLAS key (serial) this is, "" when no tracked / retiring actor has it.
 		[[nodiscard]] std::string DescribeSerial(std::uint32_t a_serial) const;
 		/// (53p) The per-shape list (Diagnostics > Details > Characters > Per Shape): one line per shape of the tracked actors, traced or not and why.
@@ -332,9 +327,7 @@ namespace RayTracingCharacters
 		json WriteSnapshot(RayTracingSnapshot::Context& a_context) const;
 
 	private:
-		bool rankHysteresis_ = false;          // (50p) F4
 		std::vector<std::string> events_;      // (50p) D2
-		std::vector<std::pair<float, RE::Actor*>> ranked_;  // (50p) D2: this Update's candidates before the cap (rank key, actor)
 		static constexpr std::uint32_t kCullAfterFrames = 8;  // (47u)
 		const RayTracingRelevance::Region* relevance_ = nullptr;
 		std::uint32_t culledActors_ = 0;
@@ -416,7 +409,7 @@ namespace RayTracingCharacters
 			[[nodiscard]] bool Physics() const { return record.legacyPhysics; }
 			/// (53z) RayProbe::PartClass (Diagnostics: Shadow Blockers, RT Geometry, the Ray Probe; Per Shape list; kAlphaFlagHair; SkinDraw::partClass).
 			[[nodiscard]] std::uint8_t PartClass() const { return record.legacyPartClass; }
-			/// (47q) Part of a body-only NPC's trace: in the merged BLAS and neither a physics part nor hair.
+			/// (47q) Part of a far character's trace: in the merged BLAS and neither a physics part nor hair.
 			[[nodiscard]] bool BodyPart() const { return grouped && !Physics() && !Hair(); }
 		};
 		struct Found
@@ -436,7 +429,12 @@ namespace RayTracingCharacters
 			bool world = false;  // a world object: its skinned shapes alone, no character key, a BLAS per shape
 			std::vector<std::unique_ptr<Shape>> shapes;
 			std::vector<std::unique_ptr<Shape>> retiringShapes;  // traced this frame, released in EndFrame
-			ankerl::unordered_dense::map<std::uint64_t, RayTracingSceneTable::Why> refused;  // signatures of shapes judged not capturable (counted once), and why
+			struct Refusal
+			{
+				RayTracingSceneTable::Why why;
+				std::uint64_t need = 0;  // Why::Budget: judged again when this much is free
+			};
+			ankerl::unordered_dense::map<std::uint64_t, Refusal> refused;  // signatures of shapes judged not capturable (counted once)
 			std::vector<std::pair<RE::NiPointer<RE::BSGeometry>, RayTracingSceneTable::Why>> left;  // shapes met and not traced: their entries in the roll
 			// (46m) Its merged BLAS's key (unique per Actor entry: a new 3D is a new entry), the origin of this frame's bone
 			// matrices, full scans until this frame (equip, new), this frame's shapes found (scan or check) and bones read.
@@ -452,6 +450,10 @@ namespace RayTracingCharacters
 			// (47u) Skip Updates: frames outside the early region, culled by this Update, and the root's bound sphere (relative to the origin)
 			// of the last Update that posed it (the pose its BLASes hold while culled, moved with the origin).
 			std::uint32_t outsideFrames = 0;
+			bool reachable = true;       // this Update: inside the early region (or there is none)
+			bool asleep = false;         // this Update: outside it for kCullAfterFrames, nothing read of it, the pose it holds moved with its root
+			std::uint64_t needBytes = 0;  // the memory its parts had when it gave way to a nearer one (0: it did not); taken again when they fit
+			std::string missing;          // what of it the budget leaves out, as last logged
 			bool culled = false;
 			bool skinBoundValid = false;
 			double skinBoundOffset[3]{};
@@ -478,6 +480,11 @@ namespace RayTracingCharacters
 		static int SnapshotHeadPartTypeData(const char* a_name, RE::TESObjectREFR* a_ref);
 		static std::uint64_t SnapshotPartitionMask(RE::NiSkinInstance* a_skin, std::uint32_t a_partitions);
 		static SnapshotBiped SnapshotBipedOf(RE::BSGeometry* a_geometry, RE::TESObjectREFR* a_ref);
+		/// Whether a ray of the frame may meet it: its bounds now and those of the pose it holds against the early region (true without one).
+		[[nodiscard]] bool Reachable(const Actor& a_actor) const;
+		/// The budget is full and a_for lacks a part: the character that is clearly behind it gives its memory back (its shapes retire). The bytes that come free; 0: none is.
+		std::uint64_t MakeRoom(const RayTracingRT::Backend& a_backend, std::size_t a_for);
+		[[nodiscard]] static std::string MissingOf(const Actor& a_actor);
 		/// (47u) The world boxes an NPC's BLASes can occupy: its root's bound now and the posed bound moved to its origin (+ kMargin).
 		static bool ActorBoxes(const Actor& a_actor, double o_lo[2][3], double o_hi[2][3]);
 
@@ -545,7 +552,9 @@ namespace RayTracingCharacters
 		std::uint32_t stillReused_ = 0;  // (45n)
 		std::uint64_t frame_ = 0;
 		std::uint32_t actorSerial_ = 0;
-		std::vector<std::pair<float, RE::Actor*>> candidates_;  // scratch
+		std::vector<RE::Actor*> candidates_;  // scratch
+		std::vector<RE::NiPointer<RE::TESObjectREFR>> loadedActors_;  // SetWorld
+		std::vector<std::uint32_t> order_;                            // this Update's order of actors_ (RayTracingSceneTable::Before)
 		std::uint32_t loggedPlacement_ = 0;
 		std::uint32_t loggedOther_ = 0;
 		std::uint32_t recordSerial_ = 0;      // (S1.1b) record ids (capture order)

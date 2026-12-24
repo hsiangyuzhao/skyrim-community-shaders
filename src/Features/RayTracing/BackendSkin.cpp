@@ -524,6 +524,7 @@ namespace RayTracingRT
 
 	SkinHandle Backend::CreateSkinShapeBody(std::unique_ptr<SkinGeometry> a_geometry)
 	{
+		skinBytesRefused_ = 0;
 		if (!SkinAvailable() || !a_geometry)
 			return kInvalidSkin;
 		const SkinGeometry& geometry = *a_geometry;
@@ -637,6 +638,7 @@ namespace RayTracingRT
 		}
 		if (skinStats_.bytes + shape.Bytes() > kSkinBudgetBytes) {
 			++skinStats_.overBudget;
+			skinBytesRefused_ = shape.Bytes();
 			return kInvalidSkin;
 		}
 		if (!opaque) {
@@ -1275,9 +1277,8 @@ namespace RayTracingRT
 			return;
 		}
 		const auto& draws = *a_input.skinDraws;
-		// (45l) Draws that reuse last frame's skinned BLAS (other actors on their off frame, Characters
-		// "reduced"): nothing to record, traced as built. (46m) A merged shape's still pose: its skinned vertices
-		// are kept (its merged BLAS is ready once the group is, below).
+		// (45l) Draws that reuse last frame's skinned BLAS (a still pose, or a character no ray can meet): nothing to record, traced as
+		// built. (46m) A merged shape's still pose: its skinned vertices are kept (its merged BLAS is ready once the group is, below).
 		std::size_t reused = 0;
 		for (std::size_t d = 0; d < draws.size(); ++d) {
 			const auto& draw = draws[d];
@@ -1511,8 +1512,8 @@ namespace RayTracingRT
 			for (std::size_t m = 0; m < count; ++m)
 				triangles += skins_[draws[skinGroupMembers_[first + m]].shape].TracedTriangles();  // (54n E)
 			// (50p) F1: a changed member list that cannot be built now keeps the last built BLAS (allocated, its own copy of the geometry) in
-			// the TLAS at this frame's origin, without a refit (its pose is the last build / refit's; removed members still in it) -- as a
-			// body-only NPC's off frame (47q). Only the members it holds count as traced; new members keep their shadow-map shadow. False: no
+			// the TLAS at this frame's origin, without a refit (its pose is the last build / refit's; removed members still in it): while
+			// its grown BLAS waits for the pool. Only the members it holds count as traced; new members keep their shadow-map shadow. False: no
 			// BLAS to keep (first build, released), or the switch is off: no instance this frame (50o).
 			auto hold = [&](SkinGroupMiss a_reason) {
 				group.miss = a_reason;
@@ -1545,10 +1546,10 @@ namespace RayTracingRT
 			}
 			if (build) {
 				// (46q) Builds budgeted by GPU time: at most kGroupBuildCap merged builds a frame, within the GPU-time budget left after the
-				// static builds (the first one always goes). A periodic rebuild put off is a refit; a changed member list waits (its
-				// character is not traced this frame, as a shape over kSkinBuildsPerFrame; (50p) F1: or keeps its last built BLAS, and after
-				// kSkinHoldMaxFrames such frames its build is forced: a removed part lingers at most that long).
-				const bool forced = skinKeep_ && !same && group.holdFrames >= kSkinHoldMaxFrames;
+				// static builds (the first one always goes). A periodic rebuild put off is a refit; a changed member list waits only while
+				// its character was never built (not traced yet, as a shape over kSkinBuildsPerFrame).
+				// A character that is traced already is never put off: its last BLAS holds an older pose.
+				const bool forced = !same && group.built;
 				// (R2, review) A changed carried group goes with its body: built in the frame its body is built (past the cap: at most one per body
 				// build, and small); while the body keeps its last BLAS a carried group never built waits too, so the hands are not traced twice.
 				const bool carried = isCarried(plan);

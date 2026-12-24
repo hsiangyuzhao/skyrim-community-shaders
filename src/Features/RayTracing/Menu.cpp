@@ -370,10 +370,10 @@ void RayTracing::DrawSunPage()
 				ImGui::Text("The player always gets full quality. Reduced: other characters get no extra edge rays.");
 			changed |= ImGui::SliderFloat("Other Characters: All Parts Within", &npcFull, 0.0f, 8192.0f, npcFull > 0.0f ? "%.0f units" : "no limit");
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Other characters farther than this from the camera are traced with their body and armour only (one merged shape):");
-				ImGui::Text("  capes / skirts with physics, hair and cut-out parts keep the game's shadow-map shadow, and the body is re-posed every");
-				ImGui::Text("  other frame (characters take turns). Closer ones and the player: every part, every frame. 0 = no limit (Ultra).");
-				ImGui::Text("  Very Low 700 (10 m), Low 1400 (20 m), Medium 2450 (35 m), High 3150 (45 m). Characters are traced up to 40 m at most.");
+				ImGui::Text("Only what far characters carry: beyond this distance from the camera another character is in the ray-traced scene with its body and");
+				ImGui::Text("  armour, without hair, parts moved by physics (capes, skirts) and cut-outs. Those stay in the game's sun shadow map, and");
+				ImGui::Text("  lights cast no ray-traced shadow of them. Every character is posed every frame at any distance. 0 = no limit (Ultra).");
+				ImGui::Text("  Very Low 700 (10 m), Low 1400 (20 m), Medium 2450 (35 m), High 3150 (45 m).");
 				ImGui::Text("  With Sun Shadows Off the point-light quality decides (then RT AO's): Low 20 m, Medium 35 m, High 45 m, Ultra / Custom none.");
 			}
 			changed |= ImGui::SliderFloat("Denoiser Radius", &radius, 2.0f, 32.0f, "%.0f px");
@@ -601,7 +601,7 @@ void RayTracing::DrawObjectRows()
 	row("Cut-outs", settings.Cutouts, "Fences, grilles, static (non-animated) banners and other non-plant cut-outs (default: Shadow map).",
 		"Ray traced: traced with their cut-out (the holes stay lit). (47h) Blended-only shapes with a fully opaque material (an arch, a trellis) are traced as cut-outs at half alpha.");
 	row("Characters", settings.Characters, "The player and nearby NPCs and creatures: body, clothes, armour, weapons (default: Ray traced).",
-		"Up to 16 characters within 40 m inside the ray-traced area, posed every frame.");
+		"Every loaded character inside the ray-traced area, posed every frame, as far as their memory budget goes (who is left out: Diagnostics).");
 	{
 		ImGui::Indent();
 		ImGui::BeginDisabled(!settings.Characters);
@@ -1368,8 +1368,9 @@ void RayTracing::DrawDiagnostics()
 				// Characters.
 				const auto& ch = characters.GetStats();
 				const auto& sk = backend.GetSkinStats();
-				ImGui::Text("Characters: %u actors (%u in range), %u shapes traced of %u captured (%u skinned, %u rigid, %u physics, %u hair, %u alpha-tested)",
+				ImGui::Text("Characters: %u actors (%u loaded here), %u shapes traced of %u captured (%u skinned, %u rigid, %u physics, %u hair, %u alpha-tested)",
 					ch.actors, ch.inRange, ch.registered, ch.shapes, ch.skinnedShapes, ch.rigidShapes, ch.physicsShapes, ch.hairShapes, ch.alphaShapes);
+				ImGui::Text("  World objects with bones (banners, chains, books): %u, %u of their shapes traced", ch.worldObjects, ch.worldTraced);
 				ImGui::Text("  Hair recognised (since capture): %u by the hair tint material, %u by name / texture; left to the shadow map (Hair off) %u",
 					ch.hairByTint, ch.hairByName, ch.skipHairOff);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -1450,8 +1451,8 @@ void RayTracing::DrawDiagnostics()
 				}
 				ImGui::Text("  Left to the shadow map: physics off %u, alpha off %u, alpha failed %u, shader %u, type %u, no CPU data %u, bad data %u,",
 					ch.skipPhysicsOff, ch.skipAlphaOff, ch.skipAlphaFailed, ch.skipShader, ch.skipGeometryType, ch.skipNoCpuData, ch.skipBadData);
-				ImGui::Text("    placement %u, budget/size %u (VRAM %llu), shape cap %u; bone indices: partition list %u, skin-wide %u; faces (morphs at capture) %u",
-					ch.skipPlacement, ch.skipBackend, static_cast<unsigned long long>(sk.overBudget), ch.skipShapeCap, ch.paletteMode, ch.globalMode,
+				ImGui::Text("    placement %u, budget/size %u (VRAM %llu); bone indices: partition list %u, skin-wide %u; faces (morphs at capture) %u",
+					ch.skipPlacement, ch.skipBackend, static_cast<unsigned long long>(sk.overBudget), ch.paletteMode, ch.globalMode,
 					ch.dynamicShapes);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
 					ImGui::Text("Each distinct shape is counted once. Placement: its skinned vertices did not fit the game's own bounds (details in the log).");
@@ -1543,16 +1544,25 @@ void RayTracing::DrawDiagnostics()
 					ImGui::Text("Uncovered: background a moving character has just uncovered (Penumbra v2: Precise Surface Match; not counted as moving).");
 			}
 			if (ImGui::TreeNodeEx("Skipped objects")) {
-				ImGui::Text("Characters %u, markers/other %u, disabled/no 3D %u, tree-animated parts of static objects %u",
-					skip.actors, skip.markers, skip.disabled, skip.foliage);
+				{
+					// The scene table's roll: every shape met that is not traced now, by its reason.
+					std::uint32_t byWhy[static_cast<std::size_t>(RayTracingSceneTable::Why::Count)]{};
+					RayTracingSceneTable::TheRoll().ForEach([&](const void*, const RayTracingSceneTable::Standing& a_standing) { ++byWhy[static_cast<std::size_t>(a_standing.why)]; });
+					ImGui::Text("Shapes in the ray-traced scene now: %u. Met and not in it, by reason:", byWhy[0]);
+					for (std::size_t i = 1; i < std::size(byWhy); ++i)
+						if (byWhy[i] != 0)
+							ImGui::Text("  %u  %s", byWhy[i], RayTracingSceneTable::kWhyText[i]);
+				}
+				ImGui::Text("Since the area was entered: characters met %u, disabled / no 3D %u; references the frame check had to find %u (expected 0)",
+					skip.actors, skip.disabled, scene.GetStats().objects.foundByCheck);
 				ImGui::Text("Shapes: hidden %u, alpha-tested %u, alpha-blended %u, decals %u, skinned %u, no shadow %u",
 					skip.hidden, skip.alphaTested, skip.alphaBlended, skip.decals, skip.skinned, skip.noShadow);
 				ImGui::Text("Shapes: not Lighting shader %u, other geometry types %u, no CPU vertex copy %u, bad data %u",
 					skip.notLighting, skip.otherGeometry, skip.noCpuData, skip.badData);
-				ImGui::Text("Shapes: camera-facing billboards %u, refraction (heat haze) %u, switched-off children %u; alpha-tested taken as opaque %u",
-					skip.billboard, skip.refraction, skip.switchedOff, skip.cutoutAsOpaque);
-				ImGui::Text("Statics with a Havok-driven part (hinged signs) traced as moving objects: %u", skip.physicsParts);
-				ImGui::Text("Alpha-tested traced with their cut-out %u, alpha-tested that could not be (small, no texture / texcoords, test) %u",
+				ImGui::Text("Shapes: camera-facing billboards %u, refraction (heat haze) %u; alpha-tested taken as opaque %u",
+					skip.billboard, skip.refraction, skip.cutoutAsOpaque);
+				ImGui::Text("Statics with instances of their own (a part moves or switches, or a late 3D): %u", skip.physicsParts);
+				ImGui::Text("Alpha-tested traced with their cut-out %u, alpha-tested that could not be (no texture or texcoords) %u",
 					skip.alphaAnyHit, skip.alphaUnusable);
 				ImGui::Text("Alpha-blended traced as cut-outs (fully opaque material, Cut-outs on) %u", skip.alphaBlendedTraced);  // (47h)
 				ImGui::Text("Placement check: %u shapes checked, %u fixed (other vertex format), %u left out (wrong place), %u without bound",
@@ -1594,10 +1604,15 @@ void RayTracing::DrawVisibilityStatus()
 	{
 		const auto& ch = characters.GetStats();
 		if (activeThisFrame && settings.Characters)
-			ImGui::TextWrapped("Characters left out of the ray-traced scene by the %u-character cap: running: %u (of %u in range).", RayTracingSceneTable::kMaxActors,
-				ch.inRange > RayTracingSceneTable::kMaxActors ? ch.inRange - RayTracingSceneTable::kMaxActors : 0u, ch.inRange);
+			{
+				const auto missing = characters.BudgetReport();
+				ImGui::TextWrapped("Characters and moving objects not wholly in the ray-traced scene for want of memory (%s of %s): %zu (of %u characters loaded here).",
+					Megabytes(backend.GetSkinStats().bytes).c_str(), Megabytes(RayTracingRT::Backend::kSkinBudgetBytes).c_str(), missing.size(), ch.inRange);
+				for (const auto& line : missing)
+					ImGui::TextWrapped("  %s", line.c_str());
+			}
 		else
-			ImGui::TextWrapped("Characters left out by the cap: not running (%s).", !activeThisFrame ? "Ray Tracing is not running" : "characters are not ray traced");
+			ImGui::TextWrapped("Characters left out for want of memory: not running (%s).", !activeThisFrame ? "Ray Tracing is not running" : "characters are not ray traced");
 	}
 	// (S3.1a C5) The count variants' per-frame counts (Diagnostics > Count Unanswered Lights), per class with an in-game count.
 	const auto& bs = backend.GetStats();

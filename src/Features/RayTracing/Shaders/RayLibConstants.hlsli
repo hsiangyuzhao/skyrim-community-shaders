@@ -5,7 +5,7 @@
 // Instance masks (Backend: kSceneMask, the characters, kNpcMask) and the moved-instance key bit.
 static const uint kSceneMask = 0x01u;
 static const uint kCharacterMasks = 0x06u;
-static const uint kNpcMask = 0x04u;  // (46d) the other actors only (Backend::kNpcMask): rays of the player's own lights
+static const uint kNpcMask = 0x04u;  // (46d) the other actors only (SceneTable.h Mask::kNpc): rays of the player's own lights
 static const uint kMovingKey = 0x800000u;  // (47n) Backend kMovingInstanceKey: a scene instance that moved since last frame
 // A beam-like source's ray flags (the fixture's front faces culled).
 static const uint kBeamCull = RAY_FLAG_CULL_FRONT_FACING_TRIANGLES;

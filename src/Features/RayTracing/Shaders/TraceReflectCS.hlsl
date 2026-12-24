@@ -141,7 +141,7 @@ static const uint kFlagSunAlphaAll = 0x100000u;
 static const uint kRoughRecord = 0x2000u;
 static const uint kWaterRecord = 0x400u;  // (53f) ReflectOut bit 10: a water mirror ray
 #include "RayLibConstants.hlsli"  // (A2 r9) the shared kernel constants: one definition each
-static const uint kTerrainMask = 0x08u;      // Backend::kTerrainMask
+static const uint kTerrainMask = 0x08u;      // SceneTable.h Mask::kReflectionOnly
 static const uint kTerrainKey = 0x400000u;   // Backend kTerrainInstanceKey
 static const uint kObjectKey = 0x200000u;    // Backend kObjectInstanceKey
 static const uint kHitMiss = 0u, kHitStatic = 1u, kHitObject = 2u, kHitCutout = 3u, kHitCharacter = 4u, kHitTerrain = 5u, kHitRangeEnd = 6u;

@@ -256,7 +256,7 @@ namespace RayTracingScene
 		// (S1.1b) Every fact the legacy and data-driven world rules read, then both columns. The legacy column restates the capture's decisions
 		// (the vegetation and window-mask rules are not asked of land quadrants); the self-check compares a cut-out's legacyVegetation with the
 		// foliage value its accept decision computed (acceptFoliage, which the caster filter consumes: review SF2).
-		// (S1.2 review S6) The owner's 3D changed since the capture (the test the resumable cell capture and the object scan use: Get3D() against
+		// (S1.2 review S6) The owner's 3D changed since the capture (the test the resumable cell capture and UpdateObjects use: Get3D() against
 		// the root seen): the shape's parents and owner no longer describe what was captured. Stale: not read, left out of the counts.
 		if (r.ownerRef && reinterpret_cast<std::uintptr_t>(reinterpret_cast<RE::TESObjectREFR*>(r.ownerRef)->Get3D()) != r.ownerRoot) {
 			r.stale = true;
@@ -328,9 +328,9 @@ namespace RayTracingScene
 	{
 		RecordCounts counts;
 		counts.clock = recordClock_;
-		// (S1.1 review SF7) Shapes the legacy world rules left out (no record): tree-animated shapes outside trees / plants and alpha-tested shapes
+		// (S1.1 review SF7) Shapes the legacy world rules left out (no record): alpha-tested shapes
 		// not traced (vegetation with Foliage on the shadow map, cut-outs off, unusable cut-outs not taken as opaque).
-		counts.dropped = stats_.skipped.foliage + stats_.skipped.alphaTested;
+		counts.dropped = stats_.skipped.alphaTested;
 		for (const auto& [geometry, entry] : records_) {
 			++counts.records;
 			if (entry.first.stale) {  // (S1.2 review S6) its owner's 3D changed after the capture: not compared
@@ -377,8 +377,8 @@ namespace RayTracingScene
 				++undetermined[RayTracingShapeClass::RuleName(entry.first.dataRule)];
 		for (const auto& [rule, count] : undetermined)
 			logger::info("[RayTracing] Shape records (world): undetermined by missing input {}: {}", rule, count);
-		logger::info("[RayTracing] Shape records (world): left out before a record by the legacy rules: tree-animated outside trees / plants {}, alpha-tested not traced {} "
-			"(of which unusable cut-outs {})", stats_.skipped.foliage, stats_.skipped.alphaTested, stats_.skipped.alphaUnusable);
+		logger::info("[RayTracing] Shape records (world): left out before a record by the legacy rules: alpha-tested not traced {} "
+			"(of which unusable cut-outs {})", stats_.skipped.alphaTested, stats_.skipped.alphaUnusable);
 	}
 
 	const void* Scene::LandSignature(RE::TESObjectCELL* a_cell)
@@ -649,6 +649,7 @@ namespace RayTracingScene
 		TakeLoaded(loaded_);  // no cell left: nothing is noted from here on
 		loaded_.clear();
 		cellRefs_.clear();
+		actorRefs_.clear();
 		checkList_.clear();
 		checkCursor_ = 0;
 		cellsReady_ = 0;
@@ -1506,7 +1507,7 @@ namespace RayTracingScene
 		}
 		auto* shape = answer.Traced() ? a_geometry->AsTriShape() : nullptr;
 		if (!shape) {
-			Leave(a_cell.left, a_geometry, answer.cls, answer.why);
+			Leave(a_cell.left, a_geometry, answer.cls, answer.Traced() ? RayTracingSceneTable::Why::GeometryUnread : answer.why);
 			return true;
 		}
 		auto why = RayTracingSceneTable::Why::KindOff;
@@ -1539,6 +1540,21 @@ namespace RayTracingScene
 		}
 		Leave(a_cell.left, a_geometry, answer.cls, why);
 		return true;
+	}
+
+	std::vector<RE::NiPointer<RE::TESObjectREFR>> Scene::LoadedActors()
+	{
+		std::vector<RE::NiPointer<RE::TESObjectREFR>> out;
+		out.reserve(actorRefs_.size());
+		for (auto it = actorRefs_.begin(); it != actorRefs_.end();) {
+			if (!it->second->Get3D() || it->second->IsDeleted()) {
+				it = actorRefs_.erase(it);
+				continue;
+			}
+			out.push_back(it->second);
+			++it;
+		}
+		return out;
 	}
 
 	std::vector<SkinnedRef> Scene::SkinnedRefs() const
@@ -1812,6 +1828,8 @@ RE::BSGeometry* a_geometry)
 			return false;
 		auto* root = ref->Get3D();
 		const Follow follow = FollowOf(ref);
+		if (root && follow == Follow::Actor)
+			actorRefs_.insert_or_assign(ref, a_ref);  // Characters' (LoadedActors)
 		if (!root || follow == Follow::Actor)
 			return false;
 		const auto* cell = CapturedCellOf(ref);
@@ -2469,7 +2487,7 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 		auto& data = sky->GetRuntimeData();
 		const std::size_t count = data.references.size();
 		// Rebuilt when the persistent cell is another one, or its reference list changed (at most
-		// every 4 s for the object scan; a cell capture asks with a_force).
+		// every 4 s for the check in UpdateObjects; a cell capture asks with a_force).
 		if (persistent_.sky == sky && persistent_.references == count)
 			return;
 		if (persistent_.sky == sky && !a_force && currentFrame_ - persistent_.builtFrame < 240)
@@ -2510,7 +2528,7 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 		// (45f) Persistent references of an exterior worldspace are held by its persistent ("sky")
 		// cell, not by the grid cell they stand in (CommonLib's TES::ForEachReferenceInRange walks
 		// both for that reason). They are taken with the grid cell whose square holds them.
-		// (45j) From an index by square (a cell capture refreshes it, the object scan reuses it).
+		// (45j) From an index by square (a cell capture refreshes it, the check in UpdateObjects reuses it).
 		RefreshPersistent(o_persistent != nullptr);
 		if (!persistent_.sky || persistent_.sky == a_cell)
 			return;
@@ -2650,7 +2668,7 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 				pending = true;  // being built, or it changed since the game drew it
 			} else if (standing.why == Why::KindOff) {
 				bucket = MissReason::ByChoice;
-			} else if (standing.why >= Why::CutoutUnread && standing.why <= Why::ShapeCap) {
+			} else if (standing.why >= Why::CutoutUnread && standing.why <= Why::Budget) {
 				bucket = MissReason::ShapeSkipped;
 			}
 

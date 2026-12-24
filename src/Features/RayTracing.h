@@ -344,7 +344,7 @@ public:
 		// the others 0.27, Custom its CustomSunCone), so nothing changes on screen.
 		float SunSize = 0.27f;
 		// (47q) The sun's Custom tier: NPCs beyond this distance (units, camera to actor) are traced with their merged body only (no physics
-		// parts, hair, cut-out parts; those keep the engine cascades) and refit every other frame. 0 = no limit (all parts, every frame).
+		// parts, hair, cut-out parts; those keep the engine cascades). 0 = no limit (all parts).
 		float CustomNpcFullDistance = 3150.0f;
 		// (48c) Outside the settings macro.
 		// PointExtraSlots "Extra Lights Where Crowded" (Point Light Shadows > Advanced, under the lights-per-pixel controls): with fewer than
@@ -1298,7 +1298,7 @@ private:
 		float farDenoiseScale = 1.0f;
 		float history = 12.0f;
 		float clampSigma = 1.5f;
-		float npcFullDistance = 0.0f;  // (47q) NPCs beyond it: body only, refit every other frame (0 = no limit)
+		float npcFullDistance = 0.0f;  // (47q) NPCs beyond it: body only (0 = no limit)
 	};
 	QualityParams ResolveQuality() const;
 	void CopyTierToCustom(int a_tier);

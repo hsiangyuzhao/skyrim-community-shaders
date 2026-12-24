@@ -442,7 +442,7 @@ nlohmann::json RayTracing::DescribeJson() const
 		scene.ChunkOverlapStats(backend, cells, perCell, overlap);
 		j["static_chunks"] = { { "cells", cells }, { "per_cell", perCell }, { "pairwise_overlap", overlap } };
 		const auto& ch = characters.GetStats();
-		j["npc_rule"] = { { "all_parts_within", NpcFullDistance() }, { "body_only", ch.bodyOnlyActors }, { "refits_skipped", ch.refitsSkipped },
+		j["npc_rule"] = { { "all_parts_within", NpcFullDistance() }, { "body_only", ch.bodyOnlyActors }, { "over_budget", ch.overBudget }, { "world_objects", ch.worldObjects },
 			{ "tiny_face_skipped", ch.skipTinyFace }, { "overlay_layers_skipped", ch.skipOverlay } };  // (53ac)
 		j["sun_size_deg"] = settings.SunSize;
 	}

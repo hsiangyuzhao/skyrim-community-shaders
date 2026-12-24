@@ -211,8 +211,8 @@ namespace Util::FrameTrace
 		// (D2 cost audit; -1 = not run) Water This Frame: the water's own lights dispatch on the D3D12 queue (timestamps, a few frames old), and
 		// that plus the surface pass's last D3D11 sample (the whole GPU cost of the rule).
 		float waterOwnGpuMs = -1.0f, waterGpuMs = -1.0f;
-		// (S3.1a C3) Unanswered-light counts, CPU part (s31-definitions S31.2): lit listed lights with no source (N5), actors in range left out
-		// of the TLAS by the character cap (N13). -1 = not counted this frame.
+		// (S3.1a C3) Unanswered-light counts, CPU part (s31-definitions S31.2): lit listed lights with no source (N5), characters and moving objects
+		// not wholly in the ray-traced scene for want of memory (N13). -1 = not counted this frame.
 		int64_t visUnansweredLights = -1, visOvercapCharacters = -1;
 		// (S3.1a C5) Count Unanswered Lights (count variants; -1 = off or not run): prepass (N1 + N2 + N3), water (N8), hair (the proxy:
 		// pixels with an unanswered field), reflection hits (N14).
@@ -245,10 +245,10 @@ namespace Util::FrameTrace
 		// (47n) Per-plant sway: plants within the radius, wind sources, first builds, refit vertices this frame, the radius (-1 = off).
 		int64_t windInRadius = -1, windSources = -1, windBuilds = -1, windRefitVertices = -1;
 		float windRadius = -1.0f;
-		// (47q) The NPC rule: NPCs traced with their body only, of them those not refit this frame (-1 = characters not traced); tiny face
+		// (47q) The NPC rule: NPCs traced with their body only (-1 = characters not traced); tiny face
 		// parts left out (session total, -1 = off); Keep Leaves Moving: leaf timers advanced this frame (-1 = sway off); static chunks:
 		// captured exterior cells, chunk BLASes per cell, their pairwise overlap (intersection volume / summed volume; -1 = none).
-		int npcBodyOnly = -1, npcRefitSkipped = -1;
+		int npcBodyOnly = -1;
 		int64_t skipTinyFace = -1;
 		int windCatchups = -1;
 		int chunkCells = -1;
