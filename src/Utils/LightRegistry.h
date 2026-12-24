@@ -6,12 +6,14 @@
 // Prepass, Light Limit Fix's Prepass, Window Light). Light Limit Fix stays the uploader.
 
 #include "Utils/LightCensus.h"
+#include "Utils/LightKinds.h"
 #include "Utils/LightRegistryCore.h"
 #include "Utils/LightRegistryGpu.h"
 #include "Utils/LightRegistryTraits.h"
 
 #include "Features/LightLimitFix.h"
 
+#include <atomic>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -59,6 +61,14 @@ namespace Util::LightRegistry
 		// ---- identity ----
 		[[nodiscard]] std::uint32_t SerialOf(const RE::BSLight* a_light) const { return identity_.SerialOf(a_light); }
 		[[nodiscard]] const LightRegistryCore::IdentityTable& Identity() const { return identity_; }
+
+		// ---- kinds ----
+		/// What a light is (LightKind.h), the one answer for every effect. Kinds of lights on actors, spells and objects are there at the first
+		/// call. A light placed on its own is Unknown until something needs its surroundings (this call does not make it): treat Unknown as an
+		/// ordinary light. World thread.
+		LightKind::Kind KindOf(RE::BSLight* a_light);
+		/// The facts behind it; null when the light does not read.
+		const LightKind::Facts* KindFactsOf(RE::BSLight* a_light);
 
 		// ---- traits (S2.2) ----
 		/// (C1) The census classifier cache (LightCensus::ClassifyCached is its only reader and writer).
@@ -136,6 +146,9 @@ namespace Util::LightRegistry
 		void SetHolder(Holder a_holder, std::function<bool(const void*)> a_holds) { holders_[static_cast<int>(a_holder)] = std::move(a_holds); }
 
 	private:
+		KindTable& Kinds();  // let go of the last place first
+		KindTable kinds_;
+		std::atomic<bool> placeLeft_{ false };  // set by the menu events, on any thread
 		void Tick();  // the frame roll-over (cost, the latched switch)
 		static bool CollectLists(std::vector<RE::BSLight*>* o_lights);
 		[[nodiscard]] bool Held(const void* a_light) const;

@@ -99,6 +99,7 @@ namespace Util::LightCensus
 			std::string category;
 			std::vector<std::string> reasons;
 			uint64_t stableId = 0;
+			nlohmann::json registryKind;  ///< the light registry's kind and what it rests on (LightKind.h)
 			int duplicate = 0;
 
 			uint32_t clusters = 0;
@@ -1045,6 +1046,21 @@ namespace Util::LightCensus
 			return j;
 		}
 
+		nlohmann::json KindJson(RE::BSLight* a_light)
+		{
+			auto& registry = Util::LightRegistry::Get();
+			const auto* f = a_light ? registry.KindFactsOf(a_light) : nullptr;
+			if (!f)
+				return nullptr;
+			const auto& on = f->onActor;
+			const auto& around = f->around;
+			return { { "kind", LightKind::KeyOf(registry.KindOf(a_light)) }, { "readable", f->readable }, { "owner", f->owner }, { "actor", f->actor }, { "transient", f->transient },
+				{ "onActor", { { "lightEffect", on.lightEffect }, { "caster", on.caster }, { "heldLight", on.heldLight }, { "equipment", on.equipment }, { "statusProof", on.statusProof } } },
+				{ "bodyless", f->bodyless }, { "ownModel", f->ownModel }, { "projected", f->projected }, { "spot", f->spot }, { "interior", f->interior }, { "followsSky", f->followsSky },
+				{ "flickers", f->flickers }, { "objectKnown", f->objectKnown }, { "objectFlame", f->objectFlame }, { "objectPane", f->objectPane }, { "paneDistance", f->paneDistance },
+				{ "around", { { "known", around.known }, { "flame", around.flame }, { "glow", around.glow }, { "lit", around.lit }, { "pane", around.pane } } } };
+		}
+
 		nlohmann::json RecordJson(const LightRecord& r)
 		{
 			nlohmann::json j;
@@ -1056,6 +1072,7 @@ namespace Util::LightCensus
 				j["skipped"] = (r.dropped == DropReason::FadedOut && r.lodDimmer > 1e-4f) ? "zero colour or radius" : DropName(r.dropped);
 			j["category"] = r.category;
 			j["why"] = r.reasons;
+			j["registry"] = r.registryKind;
 			j["kind"] = r.kind;
 			j["niType"] = r.niType;
 			if (r.readError)
@@ -1763,6 +1780,7 @@ namespace Util::LightCensus
 			}
 			Classify(r, fixtures, true);  // (46x) Wider Window Beam Detection (always, 47m)
 			r.stableId = StableId(r);
+			r.registryKind = KindJson(a_light);
 			if (a_light && globals::features::rayTracing.loaded) {
 				r.rtTag = globals::features::rayTracing.PointLightTag(a_light);            // (46s)
 				r.rtDecision = globals::features::rayTracing.PointLightDecision(a_light);  // (46x)

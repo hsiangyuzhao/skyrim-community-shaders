@@ -178,6 +178,27 @@ namespace Util::LightRegistry
 		return listValid_;
 	}
 
+	KindTable& Registry::Kinds()
+	{
+		Tick();
+		if (placeLeft_.exchange(false))
+			kinds_.Leave();
+		kinds_.Trim(tickFrame_);
+		return kinds_;
+	}
+
+	LightKind::Kind Registry::KindOf(RE::BSLight* a_light)
+	{
+		const auto* entry = Kinds().At(a_light, tickFrame_);
+		return entry ? entry->kind : LightKind::Kind::Unknown;
+	}
+
+	const LightKind::Facts* Registry::KindFactsOf(RE::BSLight* a_light)
+	{
+		const auto* entry = Kinds().At(a_light, tickFrame_);
+		return entry ? &entry->facts : nullptr;
+	}
+
 	void Registry::ReleaseFrame()
 	{
 		list_.clear();
@@ -402,6 +423,8 @@ namespace Util::LightRegistry
 			classifyStats_.loads = loads;
 		}
 		loadGate_.LoadingMenu(a_open, QpcToMs(QpcNow()));
+		if (a_open)
+			placeLeft_ = true;
 	}
 
 	void Registry::OnFaderMenu(bool a_open)
