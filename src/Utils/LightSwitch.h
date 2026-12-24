@@ -2,7 +2,7 @@
 
 #include "Utils/LightKind.h"
 
-#include <cctype>
+#include <span>
 
 /**
  * @brief Lights the user turned off, and how bright two kinds are: rules, identity and fades, without engine types
@@ -17,12 +17,40 @@ namespace LightKind
 		return (a_formId >> 24) == 0xFEu ? a_formId & 0xFFFu : a_formId & 0xFFFFFFu;
 	}
 	[[nodiscard]] constexpr bool MadeByTheGame(std::uint32_t a_formId) { return (a_formId >> 24) == 0xFFu; }
+	/// Latin letters only: the name of a plugin in any code page stays itself.
 	[[nodiscard]] inline std::string LowerCase(std::string_view a_text)
 	{
 		std::string text(a_text);
 		for (char& c : text)
-			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			if (c >= 'A' && c <= 'Z')
+				c += 'a' - 'A';
 		return text;
+	}
+	/// Text of the game as it can be saved and found again: UTF-8 stays, any other byte is spelled out (<9f>), always the same way.
+	[[nodiscard]] inline std::string Savable(std::string_view a_text)
+	{
+		std::string out;
+		for (std::size_t i = 0; i < a_text.size();) {
+			const auto byte = [&](std::size_t k) { return static_cast<unsigned char>(a_text[k]); };
+			const unsigned char lead = byte(i);
+			const std::size_t length = lead < 0x80 ? 1 : lead >= 0xC2 && lead <= 0xDF ? 2 : lead >= 0xE0 && lead <= 0xEF ? 3 : lead >= 0xF0 && lead <= 0xF4 ? 4 : 0;
+			bool valid = length != 0 && i + length <= a_text.size();
+			for (std::size_t k = 1; valid && k < length; ++k)
+				valid = (byte(i + k) & 0xC0) == 0x80;
+			if (valid && length == 3)
+				valid = !(lead == 0xE0 && byte(i + 1) < 0xA0) && !(lead == 0xED && byte(i + 1) > 0x9F);
+			if (valid && length == 4)
+				valid = !(lead == 0xF0 && byte(i + 1) < 0x90) && !(lead == 0xF4 && byte(i + 1) > 0x8F);
+			if (valid) {
+				out.append(a_text.substr(i, length));
+				i += length;
+			} else {
+				constexpr char digits[] = "0123456789abcdef";
+				out += { '<', digits[lead >> 4], digits[lead & 15], '>' };
+				++i;
+			}
+		}
+		return out;
 	}
 
 	/// A record: its plugin (lower case) and its number there.
@@ -43,6 +71,53 @@ namespace LightKind
 		auto operator<=>(const Identity&) const = default;
 	};
 	inline constexpr std::string_view kPlacedNode = "placed";
+
+	/// a_names: the light's node, its parent and so on, up to the reference's root. A node Light Placer made names its light by itself. Names only
+	/// say which light it is, never what it is.
+	[[nodiscard]] inline std::string NodeFrom(std::span<const std::string_view> a_names, bool a_placed)
+	{
+		std::string chain;
+		for (std::size_t i = 0; i < a_names.size(); ++i) {
+			if (a_names[i].starts_with("LP_"))
+				return Savable(a_names[i]);
+			if (i)
+				chain += '<';
+			chain += a_names[i];
+		}
+		return a_placed ? std::string(kPlacedNode) : Savable(chain);
+	}
+	[[nodiscard]] inline Record RecordFrom(std::string_view a_plugin, std::uint32_t a_formId)
+	{
+		return MadeByTheGame(a_formId) || a_plugin.empty() ? Record{} : Record{ Savable(LowerCase(a_plugin)), LocalId(a_formId) };
+	}
+
+	/// What can be said about a light of the list now. Only what is certain: a light that is merely far away is not missing.
+	enum class OffState : std::uint8_t
+	{
+		Off,        ///< here, and off
+		Projected,  ///< here, but the game draws a shadow map for it: not supported yet, it is on
+		NotNearby,  ///< its object is not loaded
+		NotFound,   ///< its object is here and carries no such light, or its place is this one and has no such object
+		PluginOff   ///< its plugin is not active
+	};
+	struct OffFacts
+	{
+		bool lightHere = false, projected = false;
+		bool pluginActive = false;
+		bool objectExists = false;  ///< the game knows the reference
+		bool objectLoaded = false;  ///< ... and it has its 3D
+		bool insideItsPlace = false;  ///< the player is in the interior the light belongs to (all of an interior is loaded at once)
+	};
+	[[nodiscard]] constexpr OffState StateFrom(const OffFacts& f)
+	{
+		if (f.lightHere)
+			return f.projected ? OffState::Projected : OffState::Off;
+		if (!f.pluginActive)
+			return OffState::PluginOff;
+		if (f.objectLoaded || (f.insideItsPlace && !f.objectExists))
+			return OffState::NotFound;
+		return OffState::NotNearby;
+	}
 
 	struct OffLight
 	{

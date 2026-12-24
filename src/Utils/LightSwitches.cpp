@@ -1,4 +1,5 @@
 #include "Utils/LightRegistry.h"
+#include "Utils/LightSwitchFile.h"
 
 #include "Features/InverseSquareLighting.h"
 #include "Features/InverseSquareLighting/Common.h"
@@ -17,40 +18,24 @@ namespace Util::LightRegistry
 		using LightKind::Kind;
 		using LightKind::Record;
 
-		constexpr const char* kListKey = "Lights Turned Off";
-		constexpr const char* kNoSourceKey = "Lights Without a Source Brightness";
-		constexpr const char* kStatusKey = "Status Glow Brightness";
-
 		Record RecordOf(const RE::TESForm* a_form)
 		{
-			if (!a_form || LightKind::MadeByTheGame(a_form->GetFormID()))
-				return {};
-			const auto* file = a_form->GetFile(0);
-			return file ? Record{ LightKind::LowerCase(file->GetFilename()), LightKind::LocalId(a_form->GetFormID()) } : Record{};
+			const auto* file = a_form ? a_form->GetFile(0) : nullptr;
+			return file ? LightKind::RecordFrom(file->GetFilename(), a_form->GetFormID()) : Record{};
 		}
 
-		std::string_view NameOf(const RE::NiAVObject* a_node)
-		{
-			const char* name = a_node->name.c_str();
-			return name ? name : "";
-		}
-
-		/// The node that tells a light from its neighbours on the same reference. Names here only say which light it is, never what it is.
 		std::string NodeOf(const RE::NiLight* a_light, const RE::TESObjectREFR* a_owner, bool a_placed)
 		{
-			std::string chain;
-			int depth = 0;
-			for (const RE::NiAVObject* node = a_light; node && depth < 11; node = node->parent, ++depth) {
-				const auto name = NameOf(node);
-				if (name.starts_with("LP_"))
-					return std::string(name);
-				if (depth)
-					chain += '<';
-				chain += name;
-				if (depth && node == a_owner->Get3D())
+			std::array<std::string_view, 11> names;
+			std::size_t count = 0;
+			const auto* root = a_owner->Get3D();
+			for (const RE::NiAVObject* node = a_light; node && count < names.size(); node = node->parent) {
+				const char* name = node->name.c_str();
+				names[count++] = name ? name : "";
+				if (node == root)
 					break;
 			}
-			return a_placed ? std::string(LightKind::kPlacedNode) : chain;
+			return LightKind::NodeFrom({ names.data(), count }, a_placed);
 		}
 
 		Identity IdentityOf(const KindTable::Entry& a_entry)
@@ -79,7 +64,7 @@ namespace Util::LightRegistry
 			const char* name = a_scene->GetName();
 			if (!name || !*name)
 				name = a_scene->GetFormEditorID();
-			return name && *name ? name : std::format("{:08X}", a_scene->GetFormID());
+			return name && *name ? LightKind::Savable(name) : std::format("{:08X}", a_scene->GetFormID());
 		}
 
 		struct LightType
@@ -98,97 +83,21 @@ namespace Util::LightRegistry
 			return type;
 		}
 
-		std::string Text(const nlohmann::json& a_object, const char* a_key)
-		{
-			const auto it = a_object.find(a_key);
-			return it != a_object.end() && it->is_string() ? it->get<std::string>() : std::string();
-		}
-		Record RecordFrom(const nlohmann::json& a_object, const char* a_plugin, const char* a_id)
-		{
-			const auto id = a_object.find(a_id);
-			return { LightKind::LowerCase(Text(a_object, a_plugin)), id != a_object.end() && id->is_number_unsigned() ? id->get<std::uint32_t>() : 0u };
-		}
 	}
 
 	// ---- settings ----
 
-	void Registry::LoadSwitches(const nlohmann::json& a_section, bool a_fromFile)
+	void Registry::LoadSwitches(const nlohmann::json& a_section)
 	{
-		if (a_section.is_object()) {
-			// A section without a key says nothing about it (settings from before the list): what is there stays.
-			if (const auto list = a_section.find(kListKey); list != a_section.end() && list->is_object()) {
-				switches_.lights.clear();
-				switches_.scenes.clear();
-				if (const auto it = list->find("lights"); it != list->end() && it->is_array()) {
-					for (const auto& item : *it) {
-						if (!item.is_object())
-							continue;
-						LightKind::OffLight off;
-						off.light = { RecordFrom(item, "plugin", "id"), Text(item, "node") };
-						off.scene = RecordFrom(item, "placePlugin", "placeId");
-						off.sceneName = Text(item, "place");
-						off.name = Text(item, "name");
-						off.kind = LightKind::FromKey(Text(item, "kind"));
-						if (!off.light.Empty() && !switches_.Lists(off.light))
-							switches_.lights.push_back(std::move(off));
-					}
-				}
-				if (const auto it = list->find("places"); it != list->end() && it->is_array()) {
-					for (const auto& item : *it) {
-						if (!item.is_object())
-							continue;
-						LightKind::OffScene off{ RecordFrom(item, "plugin", "id"), LightKind::FromKey(Text(item, "kind")), Text(item, "place") };
-						if (!off.scene.Empty() && LightKind::SceneKind(off.kind))
-							switches_.scenes.push_back(std::move(off));
-					}
-				}
-				const auto flag = [&](const char* a_key) {
-					const auto it = list->find(a_key);
-					return it != list->end() && it->is_boolean() && it->get<bool>();
-				};
-				switches_.noSourceOff = flag("noSourceEverywhere");
-				switches_.skyFillOff = flag("skyFillEverywhere");
-			}
-			const auto number = [&](const char* a_key, float& io_value) {
-				if (const auto it = a_section.find(a_key); it != a_section.end() && it->is_number())
-					if (const float value = it->get<float>(); std::isfinite(value))
-						io_value = std::clamp(value, 0.0f, LightKind::kMaxBrightness);
-			};
-			number(kNoSourceKey, switches_.noSourceBrightness);
-			number(kStatusKey, switches_.statusBrightness);
-			++switchesRevision_;
-		}
-		if (a_fromFile)
-			NoteSwitchesSaved();
+		LightKind::ReadSwitches(a_section, switches_);
+		++switchesRevision_;
 	}
 
-	void Registry::SaveSwitches(nlohmann::json& o_section) const
-	{
-		auto lights = nlohmann::json::array();
-		for (const auto& off : switches_.lights)
-			lights.push_back({ { "plugin", off.light.reference.plugin }, { "id", off.light.reference.id }, { "node", off.light.node }, { "placePlugin", off.scene.plugin },
-				{ "placeId", off.scene.id }, { "place", off.sceneName }, { "name", off.name }, { "kind", LightKind::KeyOf(off.kind) } });
-		auto places = nlohmann::json::array();
-		for (const auto& off : switches_.scenes)
-			places.push_back({ { "plugin", off.scene.plugin }, { "id", off.scene.id }, { "place", off.sceneName }, { "kind", LightKind::KeyOf(off.kind) } });
-		o_section[kListKey] = { { "lights", std::move(lights) }, { "places", std::move(places) }, { "noSourceEverywhere", switches_.noSourceOff },
-			{ "skyFillEverywhere", switches_.skyFillOff } };
-		o_section[kNoSourceKey] = switches_.noSourceBrightness;
-		o_section[kStatusKey] = switches_.statusBrightness;
-	}
+	void Registry::SaveSwitches(nlohmann::json& o_section) const { LightKind::WriteSwitches(switches_, o_section); }
 
-	void Registry::NoteSwitchesSaved() const
-	{
-		savedSwitches_ = nlohmann::json::object();
-		SaveSwitches(savedSwitches_);
-	}
+	void Registry::NoteSwitchesOnDisk(const nlohmann::json& a_section) { switchesOnDisk_ = a_section; }
 
-	bool Registry::SwitchesUnsaved() const
-	{
-		nlohmann::json now = nlohmann::json::object();
-		SaveSwitches(now);
-		return now != savedSwitches_;
-	}
+	bool Registry::SwitchesUnsaved() const { return LightKind::Unsaved(switches_, switchesOnDisk_); }
 
 	void Registry::ResetSwitches()
 	{
@@ -210,9 +119,22 @@ namespace Util::LightRegistry
 		return globals::features::lightLimitFix.loaded && globals::features::inverseSquareLighting.loaded;
 	}
 
+	double Registry::AdvanceClock()
+	{
+		if (clockFrame_ == tickFrame_)
+			return 0.0;
+		clockFrame_ = tickFrame_;
+		const double wall = QpcSeconds();
+		const double seconds = std::clamp(wall - clockSeconds_, 0.0, 0.1);
+		clockSeconds_ = wall;
+		playedSeconds_ += seconds;
+		return seconds;
+	}
+
 	void Registry::UpdateLevels(const std::vector<RE::BSLight*>& a_lights)
 	{
 		const std::uint32_t frame = tickFrame_;
+		const double seconds = AdvanceClock();
 		const bool view = viewFrame_ != UINT32_MAX && frame - viewFrame_ <= 8u;
 		const bool wanted = SwitchesWork() && (switches_.Any() || turnedOffByHand_ || view);
 		// Lights that were lit before the rules came into force fade; lights that come later start where they belong.
@@ -222,36 +144,38 @@ namespace Util::LightRegistry
 		if (!wanted && levels_.empty())
 			return;
 
-		const double now = QpcSeconds();
-		const float seconds = static_cast<float>(std::clamp(now - levelSeconds_, 0.0, 0.1));
-		levelSeconds_ = now;
 		auto& kinds = Kinds();
+		const auto now = KindNow();
 		if (wanted && (switches_.NeedsKinds() || view)) {
 			bool black = false;
 			{
 				std::scoped_lock lock(gateMutex_);
-				black = loadGate_.LoadingOpen() || loadGate_.BlackWindow(true, now * 1000.0, BlackWindowMs());
+				black = loadGate_.LoadingOpen() || loadGate_.BlackWindow(true, clockSeconds_ * 1000.0, BlackWindowMs());
 			}
-			kinds.Prepare(a_lights, frame, black ? kBlackPrepareMs : kPrepareMs);
+			kinds.Prepare(a_lights, now, black ? kBlackPrepareMs : kPrepareMs, KindTable::Pace::Playing);
 		}
 
 		bool atRest = true;
 		for (auto* light : a_lights) {
-			const auto* entry = kinds.At(light, frame);
+			const auto* entry = kinds.At(light, now);
 			if (!entry)
 				continue;
 			auto& level = levels_[light];
 			if (level.frame == frame && level.niLight == entry->niLight)
 				continue;  // in both engine lists
-			const bool fresh = level.niLight != entry->niLight || level.owner != entry->owner;
-			if (fresh) {
+			const bool fresh = level.niLight != entry->niLight;
+			if (fresh)
 				level = {};
+			const bool renamed = fresh || level.owner != entry->owner;  // (the owner went and left its light behind: the fade goes on)
+			if (renamed) {
 				level.niLight = entry->niLight;
 				level.owner = entry->owner;
 				level.identity = IdentityOf(*entry);
-				level.scene = RecordOf(SceneOf(entry->owner));
+				const auto* scene = SceneOf(entry->owner);
+				level.scene = RecordOf(scene);
+				level.sceneName = SceneName(scene);
 			}
-			if (fresh || level.revision != switchesRevision_) {
+			if (renamed || level.revision != switchesRevision_) {
 				level.revision = switchesRevision_;
 				level.listed = switches_.Lists(level.identity);
 				level.sceneKindsOff = switches_.KindsOff(level.scene);
@@ -269,8 +193,11 @@ namespace Util::LightRegistry
 			in.single = level.listed || level.byHand;
 			in.sceneKindsOff = level.sceneKindsOff;
 			level.verdict = wanted ? LightKind::Judge(switches_, in) : LightKind::Verdict{};
-			level.fade.Step(level.verdict, fresh && !alreadyLit, seconds);
+			level.fade.Step(level.verdict, fresh && !alreadyLit, static_cast<float>(seconds));
 			atRest &= level.fade.Value() == 1.0f;
+			// Lights Fade In and Out keeps the last look of a light that leaves the list and lets it glimmer for a second: this one has faded already.
+			if (level.fade.Value() == 0.0f)
+				presence_.Forget(light);
 		}
 		turnedOffByHand_ = false;
 		std::erase_if(levels_, [&](const auto& a_level) {
@@ -298,19 +225,19 @@ namespace Util::LightRegistry
 		return it != levels_.end() && it->second.frame == levelListFrame_ ? it->second.fade.Value() : 1.0f;
 	}
 
-	void Registry::PrepareKindsDuringLoading(const std::vector<RE::BSLight*>& a_lights, double a_ms)
+	void Registry::PrepareKindsDuringLoading(const std::vector<RE::BSLight*>& a_lights, double a_ms, bool a_arrived)
 	{
 		if (!SwitchesWork() || !switches_.NeedsKinds())
 			return;
 		auto& kinds = Kinds();
-		kinds.Prepare(a_lights, tickFrame_, a_ms);
+		kinds.Prepare(a_lights, KindNow(), a_ms, a_arrived ? KindTable::Pace::Arrived : KindTable::Pace::Loading);
 		const auto cost = kinds.GetCost();
-		if (cost.lastMs > 1.0)
-			logger::info("[LightRegistry] Light kinds behind the loading screen: {:.2f} ms ({:.2f} ms since it opened), {} base objects, {} things that give light, {} references waiting for 3D",
-				cost.lastMs, cost.loadMs, cost.objects, cost.sources, cost.waiting);
+		if (a_arrived)
+			logger::info("[LightRegistry] Light kinds behind the loading screen: {:.2f} ms ({:.2f} ms since it opened){}, {} base objects, {} references with {} things that give light, {} waiting for 3D",
+				cost.lastMs, cost.loadMs, cost.complete ? "" : " (not all looked at yet)", cost.objects, cost.table.references, cost.table.sources, cost.table.waiting);
 	}
 
-	// ---- the page ----
+	// ---- the page (world thread: the loading screen's own thread also draws the menu, and must not touch any of this) ----
 
 	void Registry::SceneLights(std::vector<SceneLight>& o_lights)
 	{
@@ -321,11 +248,16 @@ namespace Util::LightRegistry
 		static thread_local std::unordered_set<const RE::BSLight*> seen;
 		lights.clear();
 		seen.clear();
-		if (!SwitchesWork() || !CollectLists(&lights))
+		if (!CollectLists(&lights))
 			return;
 		auto& kinds = Kinds();
+		if (!SwitchesWork()) {  // UpdateLevels does nothing then
+			AdvanceClock();
+			kinds.Prepare(lights, KindNow(), kPrepareMs, KindTable::Pace::Playing);
+		}
+		const auto now = KindNow();
 		for (auto* light : lights) {
-			const auto* entry = kinds.At(light, tickFrame_);
+			const auto* entry = kinds.At(light, now);
 			if (!entry || !seen.insert(light).second)
 				continue;
 			SceneLight out;
@@ -336,6 +268,7 @@ namespace Util::LightRegistry
 			out.facts = entry->facts;
 			if (const auto it = levels_.find(light); it != levels_.end() && it->second.niLight == entry->niLight) {
 				out.why = it->second.verdict.why;
+				out.brightness = it->second.verdict.brightness;
 				out.gaveUp = it->second.fade.GaveUp();
 				out.listed = it->second.listed;
 				out.byHand = it->second.byHand;
@@ -345,9 +278,10 @@ namespace Util::LightRegistry
 		}
 	}
 
-	void Registry::TurnLight(const RE::BSLight* a_light, bool a_off, std::string a_name)
+	void Registry::TurnLight(const void* a_light, bool a_off, std::string_view a_name)
 	{
-		const auto it = levels_.find(a_light);
+		const auto* light = static_cast<const RE::BSLight*>(a_light);
+		const auto it = levels_.find(light);
 		if (it == levels_.end())
 			return;
 		auto& level = it->second;
@@ -358,8 +292,8 @@ namespace Util::LightRegistry
 		}
 		std::erase_if(switches_.lights, [&](const LightKind::OffLight& a_item) { return a_item.light == level.identity; });
 		if (a_off) {
-			const auto* entry = kinds_.Find(a_light, level.niLight, level.owner);
-			switches_.lights.push_back({ level.identity, level.scene, SceneName(SceneOf(level.owner)), std::move(a_name), entry ? entry->kind : Kind::Unknown });
+			const auto* entry = kinds_.Find(light, level.niLight);
+			switches_.lights.push_back({ level.identity, level.scene, level.sceneName, LightKind::Savable(a_name), entry ? entry->kind : Kind::Unknown });
 		}
 		++switchesRevision_;
 	}
@@ -382,16 +316,26 @@ namespace Util::LightRegistry
 		return { RecordOf(scene), SceneName(scene) };
 	}
 
-	Registry::OffState Registry::StateOf(const LightKind::OffLight& a_off) const
+	LightKind::OffState Registry::StateOf(const LightKind::OffLight& a_off) const
 	{
+		LightKind::OffFacts facts;
 		for (const auto& [light, level] : levels_) {
-			if (level.identity != a_off.light)
+			if (level.frame != levelListFrame_ || level.identity != a_off.light)
 				continue;
-			const auto* entry = kinds_.Find(light, level.niLight, level.owner);
-			return entry && entry->facts.projected ? OffState::Projected : OffState::Off;
+			const auto* entry = kinds_.Find(light, level.niLight);
+			facts.lightHere = true;
+			facts.projected = entry && entry->facts.projected;
 		}
-		if (!RE::TESDataHandler::GetSingleton()->LookupModByName(a_off.light.reference.plugin))
-			return OffState::NotFound;
-		return a_off.scene.id == 0 || a_off.scene != RecordOf(SceneOf(RE::PlayerCharacter::GetSingleton())) ? OffState::Elsewhere : OffState::NotHere;
+		const auto& plugin = a_off.light.reference.plugin;
+		auto* handler = RE::TESDataHandler::GetSingleton();
+		facts.pluginActive = handler->LookupLoadedModByName(plugin) || handler->LookupLoadedLightModByName(plugin);
+		if (facts.pluginActive) {
+			const auto* reference = handler->LookupForm<RE::TESObjectREFR>(a_off.light.reference.id, plugin);
+			facts.objectExists = reference != nullptr;
+			facts.objectLoaded = reference && reference->Is3DLoaded() && !reference->IsDisabled();
+		}
+		const auto* place = SceneOf(RE::PlayerCharacter::GetSingleton());
+		facts.insideItsPlace = place && place->GetFormType() == RE::FormType::Cell && a_off.scene == RecordOf(place);
+		return LightKind::StateFrom(facts);
 	}
 }

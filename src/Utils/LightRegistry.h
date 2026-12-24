@@ -82,9 +82,11 @@ namespace Util::LightRegistry
 			a_edit(switches_);
 			++switchesRevision_;
 		}
-		/// The "Inverse Square Lighting" section of the settings; a_fromFile: it is what the settings file holds.
-		void LoadSwitches(const nlohmann::json& a_section, bool a_fromFile = false);
+		/// The "Inverse Square Lighting" section of the settings.
+		void LoadSwitches(const nlohmann::json& a_section);
 		void SaveSwitches(nlohmann::json& o_section) const;
+		/// That section as the user's settings file holds it: read from it, or written to it without an error (State::Load, State::Save).
+		void NoteSwitchesOnDisk(const nlohmann::json& a_section);
 		[[nodiscard]] bool SwitchesUnsaved() const;
 		void ResetSwitches();  ///< the lists stay
 		void SetEditorSwitches(bool a_regularOff, bool a_inverseSquareOff);
@@ -92,7 +94,7 @@ namespace Util::LightRegistry
 		/// The user's factor on a light's brightness this frame: 1 unless a rule or a fade touches it. FillLightData is its only reader.
 		[[nodiscard]] float UserLevel(const RE::BSLight* a_light) const;
 
-		/// One light for the page, also when it is off.
+		/// One light for the page, also when it is off. The pointers are good until the frame's lists change: not to be kept.
 		struct SceneLight
 		{
 			RE::BSLight* light = nullptr;
@@ -101,14 +103,17 @@ namespace Util::LightRegistry
 			LightKind::Kind kind = LightKind::Kind::Unknown;
 			LightKind::Facts facts;
 			LightKind::Verdict::Why why = LightKind::Verdict::Why::On;
+			float brightness = 1.0f;
 			bool gaveUp = false;   ///< lit without its kind known
 			bool listed = false;   ///< in the saved list
 			bool byHand = false;   ///< off until it is gone
 			bool lasting = false;  ///< it can be saved
 		};
-		/// All lights the game has now (valid this frame); while it is called, kinds are worked out for all of them.
+		/// The world thread runs now (the page shows nothing of this section from another one).
+		[[nodiscard]] bool OnWorldThread() const;
+		/// All lights the game has now; while it is called, kinds are worked out for all of them.
 		void SceneLights(std::vector<SceneLight>& o_lights);
-		void TurnLight(const RE::BSLight* a_light, bool a_off, std::string a_name);
+		void TurnLight(const void* a_light, bool a_off, std::string_view a_name);  // a_light: SceneLight::light, only compared
 		void TurnKindHere(LightKind::Kind a_kind, bool a_off);
 		struct Place
 		{
@@ -116,15 +121,7 @@ namespace Util::LightRegistry
 			std::string name;
 		};
 		[[nodiscard]] Place CurrentPlace() const;
-		enum class OffState : std::uint8_t
-		{
-			Off,
-			Projected,  ///< found, but the game draws a shadow map for it
-			Elsewhere,
-			NotHere,   ///< its place is this one and no light answers to it
-			NotFound,  ///< its plugin is not loaded
-		};
-		[[nodiscard]] OffState StateOf(const LightKind::OffLight& a_off) const;
+		[[nodiscard]] LightKind::OffState StateOf(const LightKind::OffLight& a_off) const;
 
 		// ---- traits (S2.2) ----
 		/// (C1) The census classifier cache (LightCensus::ClassifyCached is its only reader and writer).
@@ -210,17 +207,18 @@ namespace Util::LightRegistry
 		static double QpcSeconds();
 		void UpdateLevels(const std::vector<RE::BSLight*>& a_lights);
 		void DropTurnedOff(std::vector<RE::BSLight*>& io_lights) const;
-		void PrepareKindsDuringLoading(const std::vector<RE::BSLight*>& a_lights, double a_ms);
-		void NoteSwitchesSaved() const;
+		void PrepareKindsDuringLoading(const std::vector<RE::BSLight*>& a_lights, double a_ms, bool a_arrived);
+		[[nodiscard]] KindTable::Now KindNow() const { return { playedSeconds_, tickFrame_ }; }
 		LightKind::Switches switches_;
 		std::uint32_t switchesRevision_ = 1;
-		mutable nlohmann::json savedSwitches_ = nlohmann::json::object();
+		nlohmann::json switchesOnDisk_;
 		struct Level
 		{
-			const RE::NiLight* niLight = nullptr;
-			const RE::TESObjectREFR* owner = nullptr;
+			const void* niLight = nullptr;  // both only compared
+			const void* owner = nullptr;
 			LightKind::Identity identity;
 			LightKind::Record scene;
+			std::string sceneName;
 			std::uint32_t revision = 0;
 			bool listed = false;
 			bool byHand = false;
@@ -232,7 +230,10 @@ namespace Util::LightRegistry
 		std::unordered_map<const RE::BSLight*, Level> levels_;  // empty: no rule, no fade, nothing is done
 		bool turnedOffByHand_ = false;
 		bool levelsWanted_ = false;  // last frame
-		double levelSeconds_ = 0.0;
+		double AdvanceClock();  // once a frame; the frame's seconds
+		std::uint32_t clockFrame_ = UINT32_MAX;
+		double clockSeconds_ = 0.0;   // the wall clock at the last frame
+		double playedSeconds_ = 0.0;  // sum of the frames' times: stands still behind loading screens
 		std::uint32_t levelListFrame_ = UINT32_MAX;
 		std::uint32_t levelFrame_ = UINT32_MAX;
 		std::uint32_t viewFrame_ = UINT32_MAX;
@@ -248,7 +249,6 @@ namespace Util::LightRegistry
 		};
 		void LoadPass(PassWhy a_why);
 		void RunQueue(bool a_black);
-		[[nodiscard]] bool OnWorldThread() const;
 		[[nodiscard]] double BlackWindowMs() const;
 		LightRegistryCore::DeferTable deferred_;  // (S2.2a-fix F4)
 		void RegisterSinks();

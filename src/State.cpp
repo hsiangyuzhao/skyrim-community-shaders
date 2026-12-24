@@ -473,7 +473,10 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 		if (settings.contains("Light Registry") && settings["Light Registry"].is_object())
 			Util::LightRegistry::Get().LoadSettings(settings["Light Registry"]);
 		// The lights the user turned off, also when their page's feature is off at boot: saving must not lose them.
-		Util::LightRegistry::Get().LoadSwitches(settings.contains("Inverse Square Lighting") ? settings["Inverse Square Lighting"] : json(), true);
+		const json lights = settings.contains("Inverse Square Lighting") ? settings["Inverse Square Lighting"] : json();
+		Util::LightRegistry::Get().LoadSwitches(lights);
+		if (a_configMode == ConfigMode::USER)
+			Util::LightRegistry::Get().NoteSwitchesOnDisk(lights);
 
 		if (settings["Replace Original Shaders"].is_object()) {
 			logger::info("Loading 'Replace Original Shaders' settings");
@@ -587,14 +590,18 @@ bool State::Save(ConfigMode a_configMode)
 {
 	Util::FrameTrace::NoteJob(Util::FrameTrace::Job::SettingsSave);  // (47p)
 	const std::string configPath = GetConfigPath(a_configMode);
+	json settings;
 	const std::string error = Util::SafeWrite::Make(configPath, [&] {
 		std::filesystem::create_directories(Util::PathHelpers::GetCommunityShaderPath());
-		return Util::SafeWrite::AsText(Util::SafeWrite::Dump(CurrentSettings(), 1));
+		settings = CurrentSettings();
+		return Util::SafeWrite::AsText(Util::SafeWrite::Dump(settings, 1));
 	});
 	if (!error.empty()) {
 		Util::OnScreenMessage::Show(std::format("Settings NOT saved: {}. The file on disk is as it was: {}", error, configPath), Util::OnScreenMessage::Kind::Error);
 		return false;
 	}
+	if (a_configMode == ConfigMode::USER)
+		Util::LightRegistry::Get().NoteSwitchesOnDisk(settings["Inverse Square Lighting"]);
 	logger::info("Saved settings to {}", configPath);
 	return true;
 }

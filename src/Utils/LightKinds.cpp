@@ -1,4 +1,5 @@
 #include "Utils/LightKinds.h"
+#include "Utils/LightSwitch.h"
 
 #include "Features/InverseSquareLighting/Common.h"
 #include "Globals.h"
@@ -265,6 +266,7 @@ namespace Util::LightRegistry
 			int nodes = 0;
 			bool waiting = false;  ///< a particle system it uses is not loaded yet
 			bool shared = false;   ///< in the one instance of a particle system: its own hidden flags say nothing about the node that uses it
+			bool hiddenToo = false;  ///< what the object can show, not what it shows now
 		};
 
 		void ReadSurface(RE::BSGeometry* a_geometry, LightKind::SurfaceFacts& o)
@@ -304,6 +306,8 @@ namespace Util::LightRegistry
 		/// An add-on node shows a particle system: a copy of the model below the node, or the one instance of it all such nodes share.
 		void WalkAddon(RE::BSValueNode* a_node, Walk& io_walk)
 		{
+			if (io_walk.shared)
+				return;  // a system does not use another
 			auto* handler = RE::TESDataHandler::GetSingleton();
 			// (CommonLib declares the two members but leaves them out of its struct.) The add-on's number, the shared system.
 			const auto number = REL::RelocateMember<std::uint32_t>(a_node, 0x12C, 0x154);
@@ -343,7 +347,7 @@ namespace Util::LightRegistry
 
 		void WalkObject(RE::NiAVObject* a_object, Walk& io_walk)
 		{
-			if (++io_walk.nodes > kMaxNodes || io_walk.count >= kMaxShapes || (!io_walk.shared && a_object->GetFlags().any(RE::NiAVObject::Flag::kHidden)))
+			if (++io_walk.nodes > kMaxNodes || io_walk.count >= kMaxShapes || (!io_walk.shared && !io_walk.hiddenToo && a_object->GetFlags().any(RE::NiAVObject::Flag::kHidden)))
 				return;
 			if (auto* geometry = a_object->AsGeometry()) {
 				LightKind::SurfaceFacts facts;
@@ -367,7 +371,7 @@ namespace Util::LightRegistry
 		}
 
 		/// False: no 3D yet, or not placed yet.
-		__declspec(noinline) bool WalkReferenceUnsafe(RE::TESObjectREFR* a_ref, Walk& o_walk, RE::NiTransform& o_root)
+		__declspec(noinline) bool WalkReferenceUnsafe(RE::TESObjectREFR* a_ref, Walk& o_walk)
 		{
 			auto* root = a_ref->Get3D();
 			if (!root || !(root->world.scale > 0.0f))
@@ -381,27 +385,25 @@ namespace Util::LightRegistry
 			} else {
 				WalkObject(root, o_walk);
 			}
-			o_root = root->world;
 			return true;
 		}
-		bool WalkReference(RE::TESObjectREFR* a_ref, Walk* o_walk, RE::NiTransform* o_root)
+		bool WalkReference(RE::TESObjectREFR* a_ref, Walk* o_walk, bool a_hiddenToo)
 		{
+			o_walk->count = o_walk->nodes = 0;
+			o_walk->waiting = o_walk->shared = false;
+			o_walk->hiddenToo = a_hiddenToo;
 			__try {
-				return WalkReferenceUnsafe(a_ref, *o_walk, *o_root);
+				return WalkReferenceUnsafe(a_ref, *o_walk);
 			} __except (EXCEPTION_EXECUTE_HANDLER) {
 				return false;
 			}
 		}
+		thread_local Walk g_walk;
 
-		bool ReadPlace(RE::TESObjectREFR* a_ref, RE::NiTransform* o_root, bool* o_sky)
+		bool FollowsSky(const RE::TESObjectREFR* a_ref)
 		{
 			__try {
-				const auto* root = a_ref->Get3D();
-				if (!root)
-					return false;
-				*o_root = root->world;
-				*o_sky = OwnerFollowsSky(a_ref);
-				return true;
+				return OwnerFollowsSky(a_ref);
 			} __except (EXCEPTION_EXECUTE_HANDLER) {
 				return false;
 			}
@@ -413,72 +415,69 @@ namespace Util::LightRegistry
 			Wait,   ///< its 3D is not there yet
 			Now
 		};
-		Use UseOf(RE::TESObjectREFR* a_ref)
+		struct ReferenceRead
 		{
-			__try {
-				if (a_ref->IsDisabled() || a_ref->IsDeleted() || a_ref->GetFormType() == RE::FormType::ActorCharacter)
-					return Use::Never;
-				auto* base = a_ref->GetBaseObject();
-				if (!base)
-					return Use::Never;
-				auto* model = base->As<RE::TESModel>();
-				const char* path = model ? model->GetModel() : nullptr;
-				if (!path || !*path)
-					return Use::Never;
-				return a_ref->Get3D() ? Use::Now : Use::Wait;
-			} __except (EXCEPTION_EXECUTE_HANDLER) {
-				return Use::Never;
-			}
+			Use use = Use::Never;
+			RE::FormID id = 0, base = 0;
+			float position[3]{};
+		};
+		__declspec(noinline) void ReadReferenceUnsafe(RE::TESObjectREFR* a_ref, const RE::TESObjectCELL* a_interior, ReferenceRead& o)
+		{
+			o.id = a_ref->GetFormID();
+			const auto p = a_ref->GetPosition();
+			o.position[0] = p.x;
+			o.position[1] = p.y;
+			o.position[2] = p.z;
+			if (a_ref->IsDisabled() || a_ref->IsDeleted() || a_ref->GetFormType() == RE::FormType::ActorCharacter)
+				return;
+			// Indoors the walk over the loaded cells still visits the persistent references of the world outside.
+			if (a_interior && a_ref->GetParentCell() != a_interior)
+				return;
+			auto* base = a_ref->GetBaseObject();
+			auto* model = base ? base->As<RE::TESModel>() : nullptr;
+			const char* path = model ? model->GetModel() : nullptr;
+			if (!path || !*path)
+				return;
+			o.base = base->GetFormID();
+			o.use = a_ref->Get3D() ? Use::Now : Use::Wait;
 		}
-
-		void Place(const RE::NiTransform& a_root, const float (&a_local)[3], float (&o_world)[3])
+		ReferenceRead ReadReference(RE::TESObjectREFR* a_ref, const RE::TESObjectCELL* a_interior)
 		{
-			const auto p = a_root * RE::NiPoint3{ a_local[0], a_local[1], a_local[2] };
-			o_world[0] = p.x;
-			o_world[1] = p.y;
-			o_world[2] = p.z;
+			ReferenceRead read;
+			__try {
+				ReadReferenceUnsafe(a_ref, a_interior, read);
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				read.use = Use::Never;
+			}
+			return read;
 		}
 	}
 
-	const KindTable::Object* KindTable::ObjectOf(RE::TESObjectREFR* a_owner, std::uint32_t a_frame)
+	const KindTable::Object& KindTable::ObjectOf(RE::TESObjectREFR* a_ref, RE::FormID a_base, double a_now)
 	{
-		const auto* base = a_owner->GetBaseObject();
-		if (!base)
-			return nullptr;
-		auto [it, fresh] = objects_.try_emplace(base);
+		auto [it, fresh] = objects_.try_emplace(a_base);
 		auto& object = it->second;
 		if (fresh) {
-			object.firstFrame = object.nextLook = a_frame;
-			object.temporary = (base->GetFormID() >> 24) == 0xFF;
+			object.since = object.nextLook = a_now;
+			object.temporary = LightKind::MadeByTheGame(a_base);
 		}
-		if (object.known || (!fresh && a_frame < object.nextLook))
-			return &object;
-		object.nextLook = a_frame + kRetryFrames;
-		static thread_local Walk walk;
-		walk.count = walk.nodes = 0;
-		walk.waiting = false;
-		RE::NiTransform root;
-		if (!WalkReference(a_owner, &walk, &root))
-			return &object;
-		const auto toLocal = root.Invert();
-		object.surfaces.clear();
-		for (int i = 0; i < walk.count; ++i) {
-			const auto& shape = walk.shapes[i];
-			Surface surface{ shape.emitter, {}, shape.radius / root.scale };
-			Place(toLocal, shape.center, surface.center);
-			object.surfaces.push_back(surface);
+		if (object.known || (!fresh && a_now < object.nextLook))
+			return object;
+		object.nextLook = a_now + kRetrySeconds;
+		if (WalkReference(a_ref, &g_walk, true)) {
+			object.shines = g_walk.count > 0;
+			object.known = object.shines || !g_walk.waiting || a_now - object.since >= kGiveUpSeconds;
 		}
-		object.known = !walk.waiting || a_frame - object.firstFrame >= kGiveUpFrames;
-		return &object;
+		return object;
 	}
 
-	void KindTable::Look(RE::BSLight* a_light, Entry& io_entry, std::uint32_t a_frame)
+	void KindTable::Look(RE::BSLight* a_light, Entry& io_entry, double a_now)
 	{
 		Facts facts;
 		const auto around = io_entry.facts.around;
-		const std::uint32_t age = a_frame - io_entry.firstFrame;
+		const double age = a_now - io_entry.since;
 		if (!ReadFacts(a_light, io_entry.owner, &facts)) {
-			io_entry.nextLook = a_frame + kRetryFrames;
+			io_entry.nextLook = a_now + kRetrySeconds;
 			return;
 		}
 		facts.around = around;
@@ -488,224 +487,187 @@ namespace Util::LightRegistry
 			ReadHitArt(actor, hits);
 			if (!ReadActor(a_light, actor, &hits, &facts.onActor))
 				facts.readable = false;
-			io_entry.nextLook = a_frame + (age < kActorLookFrames ? 1u : kActorRelookFrames);
+			io_entry.nextLook = age < kActorLookSeconds ? a_now : a_now + kActorRelookSeconds;
 		} else if (facts.owner && !facts.transient && !facts.bodyless) {
-			const auto* object = ObjectOf(io_entry.owner, a_frame);
-			facts.objectKnown = object && (object->known || age >= kGiveUpFrames);
-			RE::NiTransform root;
-			bool sky = false;
-			if (object && ReadPlace(io_entry.owner, &root, &sky)) {
-				const auto& light = io_entry.niLight->world.translate;
-				for (const auto& surface : object->surfaces) {
-					facts.objectFlame |= surface.emitter == Emitter::Flame;
-					if (surface.emitter != Emitter::External)
-						continue;
-					facts.objectPane = true;
-					float center[3];
-					Place(root, surface.center, center);
-					const float distance = light.GetDistance({ center[0], center[1], center[2] });
-					if (facts.paneDistance < 0.0f || distance < facts.paneDistance)
-						facts.paneDistance = distance;
-				}
-			} else {
-				facts.objectKnown = facts.objectKnown && age >= kGiveUpFrames;
+			const bool walked = WalkReference(io_entry.owner, &g_walk, false);
+			facts.objectKnown = (walked && !g_walk.waiting) || age >= kGiveUpSeconds;
+			const auto& light = io_entry.niLight->world.translate;
+			for (int i = 0; walked && i < g_walk.count; ++i) {
+				const auto& shape = g_walk.shapes[i];
+				facts.objectFlame |= shape.emitter == Emitter::Flame;
+				if (shape.emitter != Emitter::External)
+					continue;
+				facts.objectPane = true;
+				const float distance = light.GetDistance({ shape.center[0], shape.center[1], shape.center[2] });
+				if (facts.paneDistance < 0.0f || distance < facts.paneDistance)
+					facts.paneDistance = distance;
 			}
-			io_entry.nextLook = a_frame + kRetryFrames;
+			io_entry.nextLook = a_now + kRetrySeconds;
 		}
 
 		const Kind kind = LightKind::Decide(facts);
 		io_entry.facts = facts;
+		if (LightKind::NeedsSurroundings(facts))
+			return;  // Prepare's: what was found out about it stays until there is a better answer
 		// A status glow stays one when the effect's 3D goes before the light; anything recognised by its pointer replaces it.
 		if (!(facts.actor && kind == Kind::Unknown && io_entry.kind == Kind::StatusGlow))
 			io_entry.kind = kind;
 		if (facts.actor)
 			io_entry.settled = kind == Kind::LightSpell || kind == Kind::CastingHand || kind == Kind::HeldLight;
-		else if (!LightKind::NeedsSurroundings(facts))
-			io_entry.settled = io_entry.kind != Kind::Unknown;
 		else
-			io_entry.nextLook = a_frame;  // Prepare's
+			io_entry.settled = io_entry.kind != Kind::Unknown;
 	}
 
-	const KindTable::Entry* KindTable::At(RE::BSLight* a_light, std::uint32_t a_frame)
+	const KindTable::Entry* KindTable::At(RE::BSLight* a_light, const Now& a_now)
 	{
 		RE::NiLight* niLight = nullptr;
 		RE::TESObjectREFR* owner = nullptr;
 		if (!a_light || !ReadLight(a_light, &niLight, &owner))
 			return nullptr;
+		if (!owner)
+			owner = PlayerAbove(niLight);
 		auto& entry = entries_[a_light];
-		const bool fresh = entry.niLight != niLight || (owner && entry.owner != owner);
+		// Its owner may be unloaded and leave the light behind: then it is a light without one, and nothing remembers the address.
+		const bool fresh = entry.niLight != niLight || entry.owner != owner;
 		if (fresh) {
 			entry = {};
 			entry.niLight = niLight;
-			entry.owner = owner ? owner : PlayerAbove(niLight);
-			entry.firstFrame = entry.nextLook = a_frame;
+			entry.owner = owner;
+			entry.since = entry.nextLook = a_now.seconds;
 		}
-		entry.lastFrame = a_frame;
-		if (fresh || (!entry.settled && a_frame >= entry.nextLook && !LightKind::NeedsSurroundings(entry.facts)))
-			Look(a_light, entry, a_frame);
+		entry.lastFrame = a_now.frame;
+		if (fresh || (!entry.settled && a_now.seconds >= entry.nextLook && !LightKind::NeedsSurroundings(entry.facts)))
+			Look(a_light, entry, a_now.seconds);
 		return &entry;
 	}
 
-	const KindTable::Entry* KindTable::Find(const RE::BSLight* a_light, const void* a_niLight, const void* a_owner) const
+	const KindTable::Entry* KindTable::Find(const RE::BSLight* a_light, const void* a_niLight) const
 	{
 		const auto it = entries_.find(a_light);
-		return it != entries_.end() && it->second.niLight == a_niLight && (!a_owner || it->second.owner == a_owner) ? &it->second : nullptr;
+		return it != entries_.end() && it->second.niLight == a_niLight ? &it->second : nullptr;
 	}
 
-	void KindTable::AddSources(RE::TESObjectREFR* a_ref, const Object& a_object, std::vector<Source>& o_sources) const
+	void KindTable::NoteReference(RE::TESObjectREFR* a_ref, const RE::TESObjectCELL* a_interior, const RE::NiPoint3& a_player, double a_now)
 	{
-		if (a_object.surfaces.empty())
-			return;
-		RE::NiTransform root;
-		bool sky = false;
-		if (!ReadPlace(a_ref, &root, &sky))
-			return;
-		for (const auto& surface : a_object.surfaces) {
-			const auto type = surface.emitter == Emitter::Flame ? Source::Type::Flame :
-			                  surface.emitter == Emitter::External && sky ? Source::Type::Pane :
-			                                                                Source::Type::Glow;
-			Source source{ type, {}, surface.radius * root.scale };
-			Place(root, surface.center, source.position);
-			o_sources.push_back(source);
+		using State = LightKind::SourceTable::State;
+		const auto read = ReadReference(a_ref, a_interior);
+		if (read.use == Use::Never)
+			return sources_.Note(read.id, State::Nothing, read.position);
+		if (read.use == Use::Wait) {
+			// The persistent references of a whole world are visited: far ones have no 3D and will not get it now.
+			constexpr float kLoadedReach = 6.0f * 4096.0f;
+			const float dx = read.position[0] - a_player.x, dy = read.position[1] - a_player.y;
+			return sources_.Note(read.id, a_interior || dx * dx + dy * dy <= kLoadedReach * kLoadedReach ? State::Waiting : State::Nothing, read.position);
 		}
+		const auto& object = ObjectOf(a_ref, read.base, a_now);
+		if (!object.known)
+			return sources_.Note(read.id, State::Waiting, read.position);
+		if (!object.shines)
+			return sources_.Note(read.id, State::Here, read.position);
+		if (!WalkReference(a_ref, &g_walk, false))
+			return sources_.Note(read.id, State::Waiting, read.position);
+		static thread_local std::vector<Source> found;
+		found.clear();
+		const bool sky = FollowsSky(a_ref);
+		for (int i = 0; i < g_walk.count; ++i) {
+			const auto& shape = g_walk.shapes[i];
+			const auto type = shape.emitter == Emitter::Flame ? Source::Type::Flame :
+			                  shape.emitter == Emitter::External && sky ? Source::Type::Pane :
+			                                                              Source::Type::Glow;
+			found.push_back({ type, { shape.center[0], shape.center[1], shape.center[2] }, shape.radius });
+		}
+		sources_.Note(read.id, State::Here, read.position, found);
 	}
 
-	bool KindTable::FindCells(std::uint32_t a_frame, double a_until)
+	void KindTable::Sweep(double a_now, double a_until, bool a_all)
 	{
 		auto* tes = RE::TES::GetSingleton();
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		if (!tes || !player)
-			return false;
-		static thread_local std::vector<RE::TESObjectCELL*> attached;
-		attached.clear();
-		if (tes->interiorCell) {
-			attached.push_back(tes->interiorCell);
-		} else if (const auto length = tes->gridCells ? tes->gridCells->length : 0u) {
-			for (std::uint32_t x = 0; x < length; ++x)
-				for (std::uint32_t y = 0; y < length; ++y)
-					if (auto* cell = tes->gridCells->GetCell(x, y); cell && cell->IsAttached())
-						attached.push_back(cell);
-		}
-		std::erase_if(cells_, [&](const auto& a_cell) { return std::find(attached.begin(), attached.end(), a_cell.first) == attached.end(); });
+			return;
+		const auto* interior = tes->interiorCell;
 		const auto eye = player->GetPosition();
-		bool filled = false;
-		for (auto* pointer : attached) {
-			if (filled && NowMs() > a_until)
-				return false;
-			auto [it, fresh] = cells_.try_emplace(pointer);
-			auto& cell = it->second;
-			if (const auto* place = pointer->IsInteriorCell() ? nullptr : pointer->GetCoordinates()) {
-				const float dx = place->worldX + 2048.0f - eye.x, dy = place->worldY + 2048.0f - eye.y;
-				cell.distance2 = dx * dx + dy * dy;
-			}
-			// References still join a cell after it is attached.
-			const std::size_t count = pointer->GetRuntimeData().references.size();
-			if (!fresh && (count == cell.count || a_frame - cell.begun >= kGiveUpFrames))
-				continue;
-			if (fresh)
-				cell.begun = a_frame;
-			cell.count = count;
-			cell.next = 0;
-			cell.looked = false;
-			cell.nextRound = a_frame;
-			cell.waiting.clear();
-			cell.sources.clear();
-			pointer->ForEachReference([&](RE::TESObjectREFR* a_ref) {
-				cell.waiting.push_back({ a_ref->GetFormID(), a_ref->GetPosition() });
+		// The engine's own list of everything loaded: the cells of the grid or the interior, and the cell that holds a world's persistent
+		// references. References are held only while this function runs.
+		static thread_local std::vector<RE::NiPointer<RE::TESObjectREFR>> slice;
+		const std::size_t most = a_all ? SIZE_MAX : 1024;
+		bool more = true;
+		while (more && NowMs() < a_until) {
+			more = false;
+			slice.clear();
+			std::size_t index = 0;
+			tes->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+				if (index++ < cursor_)
+					return RE::BSContainer::ForEachResult::kContinue;
+				if (slice.size() >= most) {
+					more = true;
+					return RE::BSContainer::ForEachResult::kStop;
+				}
+				slice.emplace_back(a_ref);
 				return RE::BSContainer::ForEachResult::kContinue;
 			});
-			cell.looked = cell.waiting.empty();
-			filled = true;
+			for (const auto& ref : slice) {
+				if ((cursor_ & 15u) == 0 && NowMs() >= a_until) {
+					more = true;
+					break;
+				}
+				NoteReference(ref.get(), interior, eye, a_now);
+				++cursor_;
+			}
 		}
-		return !attached.empty();
+		slice.clear();
+		if (!more) {
+			sources_.EndRound();
+			nextRound_ = a_now + kRoundSeconds;
+			roundEndedMs_ = NowMs();
+		}
 	}
 
-	void KindTable::Prepare(const std::vector<RE::BSLight*>& a_lights, std::uint32_t a_frame, double a_ms)
+	void KindTable::Prepare(const std::vector<RE::BSLight*>& a_lights, const Now& a_now, double a_ms, Pace a_pace)
 	{
+		if (prepared_ == a_now.frame && a_pace == Pace::Playing)
+			return;
+		prepared_ = a_now.frame;
 		const double start = NowMs();
-		const auto late = [&] { return NowMs() - start > a_ms; };
-		const bool allCells = FindCells(a_frame, start + a_ms);
+		const double until = start + a_ms;
 
-		static thread_local std::vector<Cell*> order;
-		order.clear();
-		for (auto& [pointer, cell] : cells_)
-			if (!cell.waiting.empty() && a_frame >= cell.nextRound)
-				order.push_back(&cell);
-		std::sort(order.begin(), order.end(), [](const Cell* a, const Cell* b) { return a->distance2 < b->distance2; });
-		bool stop = false;
-		for (auto* cell : order) {
-			const bool last = a_frame - cell->begun >= kGiveUpFrames;
-			auto& waiting = cell->waiting;
-			// Those kept for another round are gathered at the front.
-			while (cell->next < waiting.size() && !(stop = late())) {
-				auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(waiting[cell->next].id);
-				const Use use = ref ? UseOf(ref) : Use::Never;
-				bool keep = use == Use::Wait;
-				if (use == Use::Now) {
-					const auto* object = ObjectOf(ref, a_frame);
-					keep = object && !object->known;
-					if (object && (object->known || last))
-						AddSources(ref, *object, cell->sources);
-				}
-				if (keep && !last) {
-					++cell->next;
-				} else {
-					waiting[cell->next] = waiting.back();
-					waiting.pop_back();
-				}
-			}
-			if (stop)
-				break;
-			cell->next = 0;
-			cell->looked = true;
-			cell->nextRound = a_frame + kRetryFrames;
-		}
-
-		// The lights of other objects, and which lights ask.
-		static thread_local std::vector<Source> lit;
-		static thread_local std::vector<Entry*> asking;
-		lit.clear();
-		asking.clear();
+		static thread_local std::vector<Entry*> alone;
+		alone.clear();
+		bool unanswered = false;
 		for (auto* light : a_lights) {
-			auto* entry = const_cast<Entry*>(At(light, a_frame));
-			if (!entry || !entry->facts.readable)
+			auto* entry = const_cast<Entry*>(At(light, a_now));
+			if (!entry || !entry->facts.readable || !entry->owner)
 				continue;
-			if (LightKind::NeedsSurroundings(entry->facts)) {
-				if (!entry->settled && a_frame >= entry->nextLook)
-					asking.push_back(entry);
-			} else if (!entry->facts.actor && !entry->facts.transient && entry->facts.owner && !entry->facts.bodyless && !(entry->facts.objectPane && entry->facts.followsSky)) {
+			const auto& facts = entry->facts;
+			if (LightKind::NeedsSurroundings(facts)) {
+				alone.push_back(entry);
+				unanswered |= entry->kind == Kind::Unknown;
+			} else if (!facts.actor && !facts.transient && !facts.bodyless && !(facts.objectPane && facts.followsSky)) {
 				const auto& p = entry->niLight->world.translate;
-				lit.push_back({ Source::Type::Lit, { p.x, p.y, p.z }, 0.0f });
+				sources_.NoteLit(entry->owner->GetFormID(), { p.x, p.y, p.z });
 			}
 		}
-		for (auto* entry : asking) {
-			if ((stop = stop || late()))
+		const bool asked = (unanswered || sources_.Rounds() == 0) && start - roundEndedMs_ >= kAskedRoundMs;
+		if (a_pace == Pace::Arrived || (!sources_.InRound() && (asked || a_now.seconds >= nextRound_))) {
+			sources_.BeginRound(a_now.seconds);
+			cursor_ = 0;
+		}
+		if (sources_.InRound())
+			Sweep(a_now.seconds, until, a_pace != Pace::Playing);
+
+		for (auto* entry : alone) {
+			if (entry->kind != Kind::Unknown && entry->asked == sources_.Revision())
+				continue;
+			if (NowMs() >= until)
 				break;
 			const auto p = entry->owner->GetPosition();
-			const float position[3] = { p.x, p.y, p.z };
-			LightKind::Surroundings around;
-			around.known = allCells;
-			for (const auto& [pointer, cell] : cells_) {
-				if (const auto* place = pointer->IsInteriorCell() ? nullptr : pointer->GetCoordinates()) {
-					constexpr float kMargin = 1024.0f;  // objects reach out of their cell
-					if (p.x < place->worldX - kMargin || p.x > place->worldX + 4096.0f + kMargin || p.y < place->worldY - kMargin || p.y > place->worldY + 4096.0f + kMargin)
-						continue;
-				}
-				around.known &= cell.looked && std::none_of(cell.waiting.begin(), cell.waiting.end(),
-												   [&](const Cell::Reference& a_ref) { return a_ref.position.GetDistance(p) <= LightKind::kSourceReach + 512.0f; });
-				for (const auto& source : cell.sources)
-					LightKind::Consider(position, source, around);
-			}
-			for (const auto& source : lit)
-				LightKind::Consider(position, source, around);
-			const std::uint32_t age = a_frame - entry->firstFrame;
-			around.known |= age >= kGiveUpFrames;
+			const auto around = sources_.Around({ p.x, p.y, p.z }, entry->since, a_now.seconds);
+			// An answer once given stays until there is a complete one that differs: a light that is off does not come on in between.
+			if (!around.known)
+				continue;
 			entry->facts.around = around;
 			entry->kind = LightKind::Decide(entry->facts);
-			// Objects and their lights still arrive: only an answer nothing can overrule is final at once.
-			const bool last = age >= kGiveUpFrames;
-			entry->settled = last || entry->kind == Kind::FlameCompanion || (entry->facts.followsSky && entry->kind == Kind::WindowFill);
-			entry->nextLook = a_frame + (around.known ? 32u : kRetryFrames);
+			entry->asked = sources_.Revision();
 		}
 		lastMs_ = NowMs() - start;
 		loadMs_ += lastMs_;
@@ -713,7 +675,9 @@ namespace Util::LightRegistry
 
 	void KindTable::Leave()
 	{
-		cells_.clear();
+		sources_.Clear();
+		cursor_ = 0;
+		nextRound_ = 0.0;
 		std::erase_if(objects_, [](const auto& a_object) { return a_object.second.temporary || !a_object.second.known; });
 		loadMs_ = 0.0;
 	}
@@ -732,10 +696,8 @@ namespace Util::LightRegistry
 		cost.lastMs = lastMs_;
 		cost.loadMs = loadMs_;
 		cost.objects = static_cast<std::uint32_t>(objects_.size());
-		for (const auto& [pointer, cell] : cells_) {
-			cost.sources += static_cast<std::uint32_t>(cell.sources.size());
-			cost.waiting += static_cast<std::uint32_t>(cell.waiting.size());
-		}
+		cost.table = sources_.GetSize();
+		cost.complete = sources_.Rounds() != 0;
 		return cost;
 	}
 }

@@ -197,13 +197,13 @@ namespace Util::LightRegistry
 
 	LightKind::Kind Registry::KindOf(RE::BSLight* a_light)
 	{
-		const auto* entry = Kinds().At(a_light, tickFrame_);
+		const auto* entry = Kinds().At(a_light, KindNow());
 		return entry ? entry->kind : LightKind::Kind::Unknown;
 	}
 
 	const LightKind::Facts* Registry::KindFactsOf(RE::BSLight* a_light)
 	{
-		const auto* entry = Kinds().At(a_light, tickFrame_);
+		const auto* entry = Kinds().At(a_light, KindNow());
 		return entry ? &entry->facts : nullptr;
 	}
 
@@ -397,7 +397,6 @@ namespace Util::LightRegistry
 	void Registry::SaveSettings(nlohmann::json& o_block) const
 	{
 		o_block["Classify Lights During Loading"] = classifyDuringLoading_;
-		NoteSwitchesSaved();  // (State::Save, the only caller, writes every section)
 	}
 
 	std::uint32_t Registry::ConsumerClassifyBudget(std::uint32_t a_old)
@@ -592,7 +591,7 @@ namespace Util::LightRegistry
 			}
 		}
 		const double ms = QpcToMs(QpcNow() - start);
-		PrepareKindsDuringLoading(lights, std::max(kLoadPrepareMs - ms, 0.0));
+		PrepareKindsDuringLoading(lights, std::max(kLoadPrepareMs - ms, 0.0), a_why != PassWhy::LoadingFrame);
 		auto& s = classifyStats_;
 		switch (a_why) {
 		case PassWhy::Arrival:

@@ -618,6 +618,8 @@ namespace LightRegistryCore
 				p->rooms[p->roomCount++] = a_node;
 		}
 		static void SetRoomsOverflow(Entry* p, std::size_t a_rooms) { p->roomsOverflow = a_rooms > p->rooms.size(); }
+		/// The light leaves for a reason of its own: no copy, and it starts anew if it comes back.
+		void Forget(const void* a_light) { presence_.erase(a_light); }
 		/// Not uploaded (inactive shadow light): no copy when it leaves (A2 :766-767).
 		static void NotUploaded(Entry* p) { p->frame = 0; }
 

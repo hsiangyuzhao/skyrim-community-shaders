@@ -18,7 +18,8 @@ namespace
 	constexpr const char* kProjectedText = "The game draws a shadow map for this light. Turning such lights off is not supported yet.";
 
 	const char* KindName(Kind a_kind) { return kKindNames[static_cast<std::size_t>(a_kind)]; }
-	const char* KindName(const Registry::SceneLight& a_light)
+	template <class Light>
+	const char* KindName(const Light& a_light)
 	{
 		if (a_light.kind != Kind::Unknown)
 			return KindName(a_light.kind);
@@ -27,8 +28,11 @@ namespace
 		return a_light.gaveUp ? "Not Recognised" : "Identifying...";
 	}
 
-	const char* StateName(const Registry::SceneLight& a_light)
+	template <class Light>
+	const char* StateName(const Light& a_light)
 	{
+		if (a_light.facts.projected && a_light.why == Why::On && a_light.brightness > 0.0f)
+			return a_light.listed ? "On: shadow map, listed but not supported yet" : "On: shadow map";
 		switch (a_light.why) {
 		case Why::Single:
 			return "Off";
@@ -41,7 +45,7 @@ namespace
 		case Why::Waiting:
 			return a_light.gaveUp ? "On" : "Identifying...";
 		default:
-			return a_light.listed ? "On: listed, but not supported yet" : "On";
+			return a_light.brightness <= 0.0f ? "Off: brightness 0" : a_light.brightness != 1.0f ? "On, brightness changed" : "On";
 		}
 	}
 
@@ -81,6 +85,10 @@ void LightEditor::DrawSwitches()
 	auto& registry = Registry::Get();
 	ImGui::SeparatorText("Lights Turned Off");
 	const bool works = Registry::SwitchesWork();
+	if (!registry.OnWorldThread()) {
+		ImGui::TextUnformatted("Not shown on the loading screen.");
+		return;
+	}
 	if (!works)
 		ImGui::TextWrapped("Not running: Light Limit Fix is not loaded, so the game lights the scene by itself. Your settings here are kept.");
 	ImGui::BeginDisabled(!works);
@@ -99,7 +107,8 @@ void LightEditor::DrawSwitches()
 		"Lights placed in the open with no flame, lamp, window or glowing object within about three metres.\n1 = as the mods made them, 0 = off.");
 	slider("Status Glow Brightness", &LightKind::Switches::statusBrightness,
 		"The coloured light on a character that is hit, burning, frozen or healed, a creature's own light, and glowing weapons and equipment.\n"
-		"Torches, lanterns in the hand and light spells are not among them. 1 = as the mods made them, 0 = off.");
+		"Torches, lanterns in the hand and light spells are not among them, nor is a light on a character that could not be recognised.\n"
+		"1 = as the mods made them, 0 = off.");
 
 	const auto everywhere = [&](const char* a_label, bool LightKind::Switches::* a_member, const char* a_tip) {
 		bool value = switches.*a_member;
@@ -114,9 +123,9 @@ void LightEditor::DrawSwitches()
 		"Lights with a shadow map of the game stay on (not supported yet).");
 
 	DrawPlace();
-	DrawLights();
 	DrawTurnedOff();
 	ImGui::EndDisabled();
+	DrawLights(works);  // (the editor below picks its light here, also without Light Limit Fix)
 	ImGui::Spacing();
 }
 
@@ -128,8 +137,8 @@ void LightEditor::DrawPlace()
 		return;
 	std::array<int, static_cast<std::size_t>(Kind::Count)> count{}, projected{};
 	for (const auto& light : lights) {
-		++count[static_cast<std::size_t>(light.scene.kind)];
-		projected[static_cast<std::size_t>(light.scene.kind)] += light.scene.facts.projected ? 1 : 0;
+		++count[static_cast<std::size_t>(light.kind)];
+		projected[static_cast<std::size_t>(light.kind)] += light.facts.projected ? 1 : 0;
 	}
 	const std::uint32_t off = registry.Switches().KindsOff(place.record);
 	if (ImGui::BeginTable("##kindshere", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit)) {
@@ -166,15 +175,15 @@ void LightEditor::DrawPlace()
 
 bool LightEditor::Filter::Shows(const LightInfo& a_light) const
 {
-	const auto& facts = a_light.scene.facts;
+	const auto& facts = a_light.facts;
 	const auto choice = [](int a_choice, bool a_value) { return a_choice == 0 || (a_choice == 1) == a_value; };
 	const float radius = facts.radius;
-	return (group == 0 || static_cast<int>(LightKind::GroupOf(a_light.scene.kind, facts.ownModel)) == group) &&
-	       (kind == 0 || static_cast<int>(a_light.scene.kind) == kind) && choice(followsSky, facts.followsSky) && choice(flickers, facts.flickers) &&
-	       choice(off, a_light.scene.why != Why::On && a_light.scene.why != Why::Waiting) && radius >= reach[0] && (reach[1] >= 4096.0f || radius <= reach[1]);
+	return (group == 0 || static_cast<int>(LightKind::GroupOf(a_light.kind, facts.ownModel)) == group) &&
+	       (kind == 0 || static_cast<int>(a_light.kind) == kind) && choice(followsSky, facts.followsSky) && choice(flickers, facts.flickers) &&
+	       choice(off, a_light.why != Why::On && a_light.why != Why::Waiting) && radius >= reach[0] && (reach[1] >= 4096.0f || radius <= reach[1]);
 }
 
-void LightEditor::DrawLights()
+void LightEditor::DrawLights(bool a_works)
 {
 	if (!ImGui::TreeNodeEx("Lights Here"))
 		return;
@@ -211,35 +220,34 @@ void LightEditor::DrawLights()
 		while (clipper.Step()) {
 			for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
 				const auto& light = *rows[i];
-				const auto& scene = light.scene;
 				ImGui::PushID(i);
 				ImGui::TableNextRow();
 				ImGui::TableNextColumn();
-				bool off = scene.listed || scene.byHand;
-				const bool single = LightKind::SingleKind(scene.kind);
-				ImGui::BeginDisabled(!off && (scene.facts.projected || !single));
+				bool off = light.listed || light.byHand;
+				const bool single = LightKind::SingleKind(light.kind);
+				ImGui::BeginDisabled(!a_works || (!off && (light.facts.projected || !single)));
 				if (ImGui::Checkbox("##off", &off))
-					registry.TurnLight(scene.light, off, light.name);
+					registry.TurnLight(light.light, off, light.name);
 				ImGui::EndDisabled();
-				if (scene.facts.projected)
+				if (light.facts.projected)
 					Tip(kProjectedText);
 				else if (!single)
 					Tip("Gone too soon to turn off one by one: use Status Glow Brightness.");
-				else if (!scene.lasting)
+				else if (!light.lasting)
 					Tip("Made for the moment (a spell, a script, something carried): off until it is gone, not saved.");
 				ImGui::TableNextColumn();
 				if (ImGui::Selectable(GetLightName(light).c_str(), light == selected, ImGuiSelectableFlags_None))
 					selected = light;
 				ImGui::TableNextColumn();
-				ImGui::TextUnformatted(KindName(scene));
+				ImGui::TextUnformatted(KindName(light));
 				ImGui::TableNextColumn();
-				ImGui::Text("%.0f", scene.facts.radius);
+				ImGui::Text("%.0f", light.facts.radius);
 				ImGui::TableNextColumn();
 				ImGui::Text("%.0f", light.distance);
 				ImGui::TableNextColumn();
-				ImGui::TextUnformatted(Nearest(scene.facts).c_str());
+				ImGui::TextUnformatted(Nearest(light.facts).c_str());
 				ImGui::TableNextColumn();
-				ImGui::TextUnformatted(scene.facts.projected && scene.why == Why::On ? (scene.listed ? "On: shadow map, listed" : "On: shadow map") : StateName(scene));
+				ImGui::TextUnformatted(StateName(light));
 				ImGui::PopID();
 			}
 		}
@@ -285,14 +293,14 @@ void LightEditor::DrawTurnedOff()
 		for (const auto& off : switches.scenes)
 			row(index++, off.sceneName, "all of this kind", off.kind, "");
 		for (const auto& off : switches.lights) {
-			using State = Registry::OffState;
+			using State = LightKind::OffState;
 			const auto state = registry.StateOf(off);
 			row(index++, off.sceneName, off.name, off.kind,
 				state == State::Off       ? "off" :
 				state == State::Projected ? "on: it has a shadow map of the game now (not supported yet)" :
-				state == State::Elsewhere ? "not nearby" :
-				state == State::NotHere   ? "not found here (another lighting mod?): no effect" :
-				                            "not found (its plugin is not loaded): no effect");
+				state == State::NotNearby ? "not nearby" :
+				state == State::NotFound  ? "not found: its object is not here or carries no such light (another lighting mod?)" :
+				                            "its plugin is not active");
 		}
 		ImGui::EndTable();
 	}
@@ -445,7 +453,15 @@ void LightEditor::GatherLights()
 			continue;
 
 		LightInfo info;
-		info.scene = scene;
+		info.light = scene.light;
+		info.kind = scene.kind;
+		info.facts = scene.facts;
+		info.why = scene.why;
+		info.brightness = scene.brightness;
+		info.gaveUp = scene.gaveUp;
+		info.listed = scene.listed;
+		info.byHand = scene.byHand;
+		info.lasting = scene.lasting;
 		info.ptr = niLight;
 		RE::TESObjectLIGH* ligh = nullptr;
 		if (refr) {

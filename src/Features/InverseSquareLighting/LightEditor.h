@@ -17,7 +17,7 @@ private:
 	{
 		bool isSelected = false;
 		uint32_t id = 0;
-		void* ptr = nullptr;
+		const void* ptr = nullptr;  ///< the NiLight, only compared and shown
 		uint32_t index = 0;
 		std::string name;
 		bool isRef = false;
@@ -26,7 +26,13 @@ private:
 		bool editable = false;  ///< a point light: the editor's fields apply to it
 		RE::NiPoint3 position;
 		float distance = 0.0f;
-		Util::LightRegistry::Registry::SceneLight scene;
+		// What the registry says of it; no pointer of the game is kept from one frame to the next.
+		const void* light = nullptr;  ///< the registry's key, never followed
+		LightKind::Kind kind = LightKind::Kind::Unknown;
+		LightKind::Facts facts;
+		LightKind::Verdict::Why why = LightKind::Verdict::Why::On;
+		float brightness = 1.0f;
+		bool gaveUp = false, listed = false, byHand = false, lasting = false;
 
 		bool operator==(const LightInfo& other) const noexcept
 		{
@@ -100,7 +106,7 @@ private:
 	void SortLights();
 	void DrawSwitches();
 	void DrawPlace();
-	void DrawLights();
+	void DrawLights(bool a_works);
 	void DrawTurnedOff();
 	void DrawEditor();
 
