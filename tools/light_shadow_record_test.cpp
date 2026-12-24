@@ -1402,18 +1402,6 @@ namespace
 		const Rect all{ 0, 0, kSize, kSize };
 		auto& cache = rig.cache;
 		cache.record.ForEachIn(all, cache.Views(), cache.ViewsSerial(), [](std::uint32_t) {});
-		int unknown = 0;
-		for (const auto& shape : cache.record.Shapes())
-			if (shape.footprintOf && !shape.footprint.anywhere)
-				*shape.state.measured = false;  // nobody knows any more how large they are
-		cache.record.ForEachIn(all, cache.Views(), cache.ViewsSerial(), [&](std::uint32_t a_index) {
-			unknown += cache.record.Shapes()[a_index].footprint.anywhere;
-			Check(cache.record.Shapes()[a_index].footprint.anywhere, "H a footprint follows what is known of the size");
-		});
-		Check(unknown > 5, "H there were such");
-		for (const auto& shape : cache.record.Shapes())
-			if (shape.state.measured)
-				*shape.state.measured = true;
 		Map other = cache.Views();
 		other.views[0].viewport[2] = other.views[0].viewport[3] = kSize / 2.0f;
 		cache.SetMap(other);
@@ -1425,6 +1413,15 @@ namespace
 				same = std::memcmp(&want.rects[i], &shape.footprint.rects[i], sizeof(Rect)) == 0;
 			Check(same, "H footprints are those of the view in use");
 		});
+		int unknown = 0;
+		for (const auto& shape : cache.record.Shapes())
+			if (shape.footprintOf && !shape.footprint.anywhere)
+				*shape.state.measured = false;  // nobody knows any more how large they are
+		cache.record.ForEachIn(all, cache.Views(), cache.ViewsSerial(), [&](std::uint32_t a_index) {
+			unknown += cache.record.Shapes()[a_index].footprint.anywhere;
+			Check(cache.record.Shapes()[a_index].footprint.anywhere, "H a footprint follows what is known of the size");
+		});
+		Check(unknown > 5, "H there were such");
 		// A plan does not outlive its record.
 		cache.Restart(3.0, 100, Reason::kOff);
 		Check(!cache.ThisFrame().kept && !cache.ThisFrame().paintAll && cache.ThisFrame().clear.empty() && cache.ThisFrame().walk == Cache::Walk::kPlain, "H no plan without a record");
