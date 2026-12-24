@@ -2132,13 +2132,14 @@ namespace RayTracingCharacters
 			bool skipped = false;
 			// (U1-1) A reused shape keeps the pose its matrices hold (poseFrame stays): how far that pose lies from this frame's read, for the
 			// receivers that still match it (fresh: this frame's read; matrices: the held pose; both relative to the origin the instance moves
-			// with). A smoothed head (Smooth Coarse Heads) is not a convex combination of its bones: no bound unless the pose is identical.
+			// with). Every part alike, a smoothed head (Smooth Coarse Heads) too: this is the move of its flat triangles, its lift off them is added in one
+			// place (Backend::PublishedVersion).
 			const std::uint32_t frame32 = static_cast<std::uint32_t>(frame_);
 			auto heldBound = [&](Shape& a_shape) {
 				a_shape.boundFrame = frame32;
 				if (std::memcmp(a_shape.fresh.data(), a_shape.matrices.data(), a_shape.fresh.size() * sizeof(float)) == 0)
 					a_shape.poseBound = 0.0f;
-				else if (a_shape.restBoxOk && !(tessHeads_ && a_shape.PartClass() == 2))
+				else if (a_shape.restBoxOk)
 					a_shape.poseBound = RayTracingCharacterCore::PoseDisplacementBound(a_shape.fresh.data(), a_shape.matrices.data(), a_shape.matrices.size() / 12, a_shape.restBox);
 			};
 			for (auto& shape : actor->shapes) {
