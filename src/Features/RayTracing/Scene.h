@@ -34,12 +34,15 @@
  * of one that was hidden shows (a few hundred references are re-checked per frame),
  * and everything is dropped when a loading screen opens or the player is in an interior.
  *
- * (45e) Nothing leaves the ray-traced scene in the middle of a frame. A re-captured cell keeps
- * its old capture (BLASes, TLAS instances, caster-filter entries) until the new capture's BLASes
- * are all built, and then swaps; cells leaving the grid (and replaced captures) are "retiring":
- * they are still traced this frame and only released in EndFrame(), after the trace was
- * submitted. So every caster the shadow map left out at the start of the frame is in that
- * frame's TLAS.
+ * One stage. What the game draws has exactly one representative in every frame's TLAS: a live cell's chunk, a live cell's instance or an instance of the
+ * object's own. A cell being captured anew is no part of the scene until it relieves the live one (next_, Relieve): nothing else sees what it has
+ * collected, and whatever arrives, shows or changes meanwhile is served as if there were no such capture, before it (TakeArrivals). It takes over in one
+ * frame, once everything the live one stands for is ready in it or as an instance of its own. A static's own instance steps back in the frame a live cell
+ * has the same shape traced (Settle, ObjectShape::yields), and is released over the next frames.
+ *
+ * (45e) Nothing leaves the ray-traced scene in the middle of a frame. Cells leaving the grid and objects the game took away are "retiring": they are
+ * still traced this frame and only released in EndFrame(), after the trace was submitted. So every caster the shadow map left out at the start of the
+ * frame is in that frame's TLAS.
  *
  * Every captured geometry is held by an NiPointer while its cell is captured, so the caster
  * filter (CasterFilter.h) can never match a freed and reused address.
@@ -246,6 +249,9 @@ namespace RayTracingScene
 		// Statics (StaticMerge.h): in the cells' chunks (references), with instances of their own, of those waiting to go into the chunks; captures for
 		// their sake (since the scene was made); cells that stay mostly apart, and cells whose chunks are empty although they have statics.
 		std::uint32_t staticsBaked = 0, staticsApart = 0, staticsWaiting = 0;
+		std::uint32_t staticsStaying = 0;  // ... of those apart, late ones past the last merge of their cell
+		std::uint32_t staticsForGood = 0;  // ... and those that come and go or whose parts move
+		std::uint32_t reliefsForced = 0;   // cells that took over although something the old one stood for was not ready (0 expected)
 		std::uint32_t staticMerges = 0;
 		std::uint32_t cellsApart = 0, cellsEmpty = 0;
 		// (46k) Cells of the grid (or the interior) not in the scene yet (held back by the loading-screen gate, the place being
@@ -274,6 +280,8 @@ namespace RayTracingScene
 		/// Process exit: the game's objects are not released (its memory manager may be gone already).
 		~Scene()
 		{
+			new std::vector<std::unique_ptr<Cell>>(std::move(next_));
+			new std::vector<std::unique_ptr<ObjectRef>>(std::move(leaving_));
 			new std::vector<std::unique_ptr<Cell>>(std::move(cells_));
 			new std::vector<std::unique_ptr<Cell>>(std::move(retiring_));
 			new std::vector<std::unique_ptr<ObjectRef>>(std::move(objects_));
@@ -535,7 +543,8 @@ namespace RayTracingScene
 			RE::NiPointer<RE::BSGeometry> geometry;  // holds the mesh (the key) alive too
 			const RE::NiAVObject* root = nullptr;    // its reference's 3D when it was captured (compared, never read)
 			std::uint8_t also = 0;                   // RayTracingSceneTable::Also
-			RayTracingSceneTable::Why away = RayTracingSceneTable::Why::None;  // why the game does not draw it now (Settle); None: it does
+			RayTracingSceneTable::Why away = RayTracingSceneTable::Why::None;  // why there is no instance of it now (Settle); None: there is
+			bool yields = false;                     // a static's own: steps back while a live cell has the same shape traced
 		};
 
 		/// A hidden node a walk met, and whose 3D it is in.
@@ -587,11 +596,10 @@ namespace RayTracingScene
 			std::vector<HiddenNode> hidden;                     // the topmost hidden nodes met: captured anew when one shows
 			std::vector<SkinnedRef> skinned;                    // its baked references with skinned shapes
 			std::uint32_t bakedRefs = 0;                        // tracked references in its chunks
-			bool tookOver = false;  // traced, and its late statics' own instances told to go (OwnStatic::lateIn)
+			bool live = false;  // in cells_: its references are in trackedRefs_
 			bool shown = false;  // (46g) handed off: its chunks are traced (all built), its shapes leave the cascades
 			bool filterRegistered = false;
-			bool replaces = false;   // (45e) a re-capture of a cell whose old capture is still live
-			bool replacing = false;  // (45e) an old capture waiting for its replacement
+			bool replacing = false;  // (45e) live, and being captured anew (next_)
 			// (48a) Terrain for RT reflections only (Scene::SetTerrain): its own BLAS, never in `blas` (so never registered in the caster
 			// filter, never in a chunk of the statics), its land when captured (LandSignature) and its size.
 			RayTracingRT::BlasHandle terrainBlas = RayTracingRT::kInvalidBlas;
@@ -663,8 +671,8 @@ namespace RayTracingScene
 		void Settle(const RayTracingRT::Backend& a_backend, ObjectShape& a_shape, RayTracingSceneTable::Why a_away);
 		/// Settle for all of these, asking the game's 3D for each (SceneWalk.h AskDrawn).
 		void SettleAll(const RayTracingRT::Backend& a_backend, const std::vector<ObjectShape*>& a_shapes);
-		/// The same for the solids baked into a built cell's chunks. One the game hides makes the cell captured anew, without its reference: that one has
-		/// instances of its own from then on (ownStatics_), so it causes this once.
+		/// The same for the solids baked into a built cell's chunks. One the game hides makes the cell captured anew, without its reference: that one gets
+		/// instances of its own at once and for good (ownStatics_), so it causes this once.
 		void SettleBaked(Cell& a_cell, bool a_traced);
 		std::vector<ObjectShape*> settling_;  // scratch
 		/// (45j) Captures a reference, or the part of it that fits before a_deadline (at least one
@@ -791,7 +799,34 @@ namespace RayTracingScene
 			RayTracingSceneTable::Kind tableKind;
 		};
 
-		void UpdateObjects(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes);
+		// (stage)
+		std::vector<std::unique_ptr<Cell>> next_;           // cells being captured anew: seen by nothing but Gather, UpdateWind and Relieve
+		std::vector<std::unique_ptr<ObjectRef>> leaving_;  // statics' own instances a cell stands for now: not traced, released a few per frame
+		/// All its chunks can be traced. The one place that says so.
+		[[nodiscard]] static bool Built(const RayTracingRT::Backend& a_backend, const Cell& a_cell);
+		[[nodiscard]] static bool ShapeReady(const RayTracingRT::Backend& a_backend, const ObjectShape& a_shape);
+		/// Its references into trackedRefs_ (what the live captures have).
+		void Track(Cell& a_cell);
+		/// Every object's state in the game, then the references whose 3D the game set: before any capture of a cell, so that none delays them.
+		void TakeArrivals(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes);
+		/// The references of the cells that completed, and the check.
+		void TakeCellRefs(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes);
+		/// Everything a_live stands for now is ready in a_next or as an instance of its own.
+		[[nodiscard]] bool Relievable(const RayTracingRT::Backend& a_backend, const Cell& a_live, const Cell& a_next) const;
+		/// The game hid or showed a part of a static that is in a cell's chunks: it comes and goes, so it gets instances of its own at once and for good. With
+		/// other 3D than a_root by now it is a load event, and nothing is done here.
+		void ComesAndGoes(const RE::TESObjectREFR* a_ref, const RE::NiAVObject* a_root);
+		/// The captures that can take over do: the live one leaves the stage, both in this frame.
+		void Relieve(const RayTracingRT::Backend& a_backend);
+		/// This frame's state of a live cell: handed off once built, its chunks and its instances traced where the game draws them.
+		void SettleCell(const RayTracingRT::Backend& a_backend, Cell& a_cell);
+		void LeaveStage(Cell& a_cell);
+		/// After the cells: this frame's state of every object's instances; the late statics a cell stands for now go to leaving_.
+		void SettleObjects(const RayTracingRT::Backend& a_backend);
+		void ReleaseLeaving(RayTracingRT::Backend& a_backend, double a_budgetMs);
+		/// The shapes of an object that it does not have yet (all of a new one's; a part that shows now): what it has stays as it is.
+		void CaptureShapes(RayTracingRT::Backend& a_backend, ObjectRef& a_object, bool a_allowNewMeshes);
+		// (end of stage)
 		/// Takes a reference that is in a captured cell and not in the scene yet. False: nothing to take.
 		bool CaptureRef(RayTracingRT::Backend& a_backend, const RE::NiPointer<RE::TESObjectREFR>& a_ref, bool a_allowNewMeshes);
 		void CaptureObjectRef(RayTracingRT::Backend& a_backend, const RE::NiPointer<RE::TESObjectREFR>& a_ref, RE::NiAVObject* a_root, ObjectKind a_kind,
@@ -886,12 +921,10 @@ namespace RayTracingScene
 		struct OwnStatic
 		{
 			const RE::NiAVObject* root = nullptr;
-			const RE::TESObjectCELL* lateIn = nullptr;  // the cell whose next capture takes it; null: for good
+			bool late = false;  // its cell's next capture takes it; else for good
 		};
 		ankerl::unordered_dense::map<const RE::TESObjectREFR*, OwnStatic> ownStatics_;
 		std::unordered_map<const RE::TESObjectCELL*, RayTracingStaticMerge::State> merge_;  // per captured cell
-		/// Traced from this frame on: the late statics it holds now let go of their own instances (this frame both are traced).
-		void TakeOver(Cell& a_cell);
 		/// Counts the statics apart per cell, and says so when a cell stays that way.
 		void CountStatics();
 	};

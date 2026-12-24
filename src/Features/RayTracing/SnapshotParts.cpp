@@ -618,7 +618,7 @@ namespace RayTracingScene
 			for (const auto& g : c->geometries)
 				geometries.push_back(g ? json{ { "address", std::format("{:X}", reinterpret_cast<std::uintptr_t>(g.get())) }, { "name", g->name.c_str() } } : json());
 			cells.push_back(json{ { "formID", std::format("{:08X}", c->formID) }, { "x", c->x }, { "y", c->y }, { "interior", c->interior },
-				{ "shown", c->shown }, { "replaces", c->replaces }, { "replacing", c->replacing }, { "chunks", chunks }, { "alphaShapes", alpha }, { "geometries", geometries },
+				{ "shown", c->shown }, { "replacing", c->replacing }, { "chunks", chunks }, { "alphaShapes", alpha }, { "geometries", geometries },
 				{ "terrainBlas", c->terrainBlas }, { "materials", c->materials } });
 		}
 		json objects = json::array();

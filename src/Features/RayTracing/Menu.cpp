@@ -761,10 +761,12 @@ void RayTracing::DrawDiagnostics()
 		{
 			// Statics (StaticMerge.h) and the early step.
 			const auto& sc = scene.GetStats();
-			ImGui::TextDisabled("Static objects: %u merged, %u apart (%u waiting to be merged), %u merges; frame-start step ran in %.0f %% of the last frames", sc.staticsBaked,
-				sc.staticsApart, sc.staticsWaiting, sc.staticMerges, EarlyPrepShare() * 100.0f);
+			ImGui::TextDisabled("Static objects: %u merged, %u apart (%u waiting to be merged, %u stay apart, %u come and go or have moving parts), %u merges so far", sc.staticsBaked,
+				sc.staticsApart, sc.staticsWaiting, sc.staticsStaying, sc.staticsForGood, sc.staticMerges);
+			ImGui::TextDisabled("  Frame-start step ran in %.0f %% of the last frames%s", EarlyPrepShare() * 100.0f,
+				sc.reliefsForced ? std::format("; {} merges took over before everything was ready (should be 0)", sc.reliefsForced).c_str() : "");
 			if (sc.cellsApart > 0)
-				ImGui::TextColored({ 1.0f, 0.85f, 0.3f, 1.0f }, "%u cells keep most of their static objects apart (slower; the log names them).", sc.cellsApart);
+				ImGui::TextColored({ 1.0f, 0.85f, 0.3f, 1.0f }, "%u cells keep many of their static objects apart (slower; the log names them).", sc.cellsApart);
 			else if (sc.cellsEmpty > 0)
 				ImGui::TextDisabled("  %u cells have nothing merged yet.", sc.cellsEmpty);
 		}

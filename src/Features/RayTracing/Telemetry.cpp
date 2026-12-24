@@ -477,7 +477,7 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "mask_channels", maskChannelsWritten }, { "shadow_maps_skipped", skippedLastFrame }, { "shadow_maps_skipped_total", skippedTotal },
 			{ "fallback_frames", skipFallbackFrames }, { "off_reason", interiorOffReason } };
 		// Statics in the cells' chunks (references) and with instances of their own (StaticMerge.h); whether this frame's early step ran.
-		j["statics"] = { { "in_chunks", sc.staticsBaked }, { "apart", sc.staticsApart }, { "waiting", sc.staticsWaiting }, { "merges", sc.staticMerges },
+		j["statics"] = { { "in_chunks", sc.staticsBaked }, { "apart", sc.staticsApart }, { "waiting", sc.staticsWaiting }, { "staying", sc.staticsStaying }, { "for_good", sc.staticsForGood }, { "forced", sc.reliefsForced }, { "merges", sc.staticMerges },
 			{ "cells_apart", sc.cellsApart }, { "cells_empty", sc.cellsEmpty }, { "early_prep_share", EarlyPrepShare() } };
 		// (53am) Window Beams: Softness From the Opening: this frame's counts and every fit of the interior.
 		nlohmann::json fits = nlohmann::json::array();

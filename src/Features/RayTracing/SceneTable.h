@@ -650,6 +650,8 @@ namespace RayTracingSceneTable
 		/// The reason of a holder that does not trace it changed.
 		void Set(Id a_shape, Why a_why);
 		[[nodiscard]] Standing Find(Id a_shape) const;
+		/// How many holders trace it now.
+		[[nodiscard]] std::uint32_t Tracing(Id a_shape) const;
 		[[nodiscard]] std::size_t Size() const { return entries_.size(); }
 		[[nodiscard]] std::uint32_t TracedCount() const { return traced_; }
 		/// Calls a_visit(Id, Standing) for every shape.

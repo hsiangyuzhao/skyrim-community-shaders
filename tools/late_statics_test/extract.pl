@@ -7,18 +7,22 @@ my $fix = slurp("$t/src/EngineFixes/UpstreamEngineFixes.cpp");
 # a member function: from its first line to the closing brace at the same indent
 sub fn { my ($n, $optional) = @_; $cpp =~ /^(\t(?:[\w:<>&\*\[\] ,]+ )?\*?Scene::\Q$n\E\([^;{]*?\n?[^;{]*?\n\t\{\n.*?^\t\}\n)/ms or do { return "" if $optional; die "no Scene::$n" }; $1 }
 sub range { my ($s, $a, $b) = @_; my $i = index $s, $a; my $j = index $s, $b, $i; die "no range $a" if $i < 0 || $j < 0; substr $s, $i, $j - $i }
-my $new = $h =~ /StaticMerge\.h/;
 my ($statics) = $h =~ /(\t\t\/\/ Statics with instances of their own[^\n]*\n.*?)\t\};\n\}/s or die "no ownStatics_";
 my $clock = $h =~ /(\t\tstruct WindClock\n.*?windShareK_, windShareRate_;\n)/s ? "$1" : "";
+# what a newer scene has beside these: every line of the header between the marks "(stage)" and "(end of stage)"
+my $stage = $h =~ /\t\t\/\/ \(stage\)[^\n]*\n(.*?)\t\t\/\/ \(end of stage\)/s ? "$1" : "";
 put("types.inl", range($h, "\tstruct SkipCounts\n", "\tclass Scene\n"));
 put("cell.inl", range($h, "\t\t/// A hidden node a walk met, and whose 3D it is in.\n", "\t\tvoid Release(RayTracingRT::Backend& a_backend, Cell& a_cell);\n")
-	. range($h, "\t\tstruct ObjectRef\n", "\t\tvoid UpdateObjects(") . range($h, "\t\tstruct TrackedEntry\n", "\t\tvoid IndexGeometry(")
+	. range($h, "\t\tstruct ObjectRef\n", $stage ? "\t\t// (stage)" : "\t\tvoid UpdateObjects(") . range($h, "\t\tstruct TrackedEntry\n", "\t\tvoid IndexGeometry(")
 	. range($h, "\t\tstruct WindInstance\n", "\t\t// (S1.1a) Its plain state is SceneCore's ShapeState")
-	. "$statics$clock");
-my $frames = $cpp =~ /(\t\tconstexpr std::uint32_t kRecaptureFrames = [^\n]*\n)/ ? $1 : die;
-put("functions.inl", "namespace\n{\n" . ($cpp =~ /(\t\tconstexpr std::size_t kValidatePerFrame = [^\n]*\n)/)[0] . ($cpp =~ /(\t\tconstexpr std::uint32_t kSettleFrames = [^\n]*\n)/)[0] . $frames . "}\n"
-	. join("\n", (map { fn($_) } qw(Unhidden CaptureRef Settle SettleAll SettleBaked UpdateObjects Gather Update CapturedCellOf GetInteriorBounds GetInteriorRect GetLoadedRect Validate UpdateWindPoses)),
-		map { fn($_, 1) } qw(TakeOver CountStatics UpdateWindSharedRate)));
+	. range($h, "\t\tstruct HandOffCounts\n", "\t\t/// Every ready item is handed off now")
+	. "$statics$clock$stage");
+my $constants = join "", map { $cpp =~ /(\t\tconstexpr std::(?:size_t|uint32_t) $_ = [^\n]*\n)/ ? "$1" : "" } qw(kValidatePerFrame kSettleFrames kRecaptureFrames);
+put("functions.inl", "namespace\n{\n$constants}\n" . join("\n",
+	(map { fn($_) } qw(Unhidden CaptureRef Settle SettleAll SettleBaked Gather Update CapturedCellOf GetInteriorBounds GetInteriorRect GetLoadedRect Validate UpdateWindPoses
+		CaptureResumable CaptureLeaf Meet Leave Forget CaptureObjectRef CollectInstances AppendObjectInstances AppendShapeInstance HandOff HeldCounts EndFrame Bury)),
+	map { fn($_, 1) } qw(ComesAndGoes UpdateObjects TakeOver CountStatics UpdateWindSharedRate CaptureShapes TakeArrivals TakeCellRefs SettleObjects Built ShapeReady Track Relievable LeaveStage SettleCell Relieve ReleaseLeaving)));
 # When does the frame-start step run indoors, and is there an engine fix that keeps the trees moving on long frames?
 $rt =~ /const bool earlyIndoors = ([^;]+);/ or die "no earlyIndoors"; (my $early = $1) =~ s/interior && InteriorWanted\(\) && //;
-put("frame.inl", "#define EARLY_INDOORS(scene, interiorRect) ($early)\n#define TREES_ON_LONG_FRAMES " . ($fix =~ /void InstallTreeUpdate\(\)/ ? 1 : 0) . "\n#define MERGES " . ($new ? 1 : 0) . "\n");
+my $level = $h !~ /StaticMerge\.h/ ? 0 : $stage eq "" ? 1 : 2;
+put("frame.inl", "#define EARLY_INDOORS(scene, interiorRect) ($early)\n#define TREES_ON_LONG_FRAMES " . ($fix =~ /void InstallTreeUpdate\(\)/ ? 1 : 0) . "\n#define LEVEL $level  // 0: no merging, 1: bd54b98f0, 2: one stage\n");

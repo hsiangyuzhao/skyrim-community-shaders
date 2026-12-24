@@ -72,6 +72,12 @@ namespace RayTracingSceneTable
 		return it != entries_.end() ? NowOf(it->second) : Standing{};
 	}
 
+	std::uint32_t Roll::Tracing(Id a_shape) const
+	{
+		const auto it = entries_.find(a_shape);
+		return it != entries_.end() ? it->second.tracing : 0u;
+	}
+
 	void Roll::SetLampCutouts(bool a_on)
 	{
 		changed_ = changed_ || a_on != lampCutouts_;
