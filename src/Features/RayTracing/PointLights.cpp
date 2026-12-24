@@ -2,6 +2,7 @@
 
 #include "SelectorInput.h"  // (S3.1a C6) Select reads only its gathered inputs (FrameIn); the engine side is SelectorEngine.cpp
 #include "Utils/LightCensus.h"
+#include "Utils/SteadyLight.h"
 
 #include <DirectXPackedVector.h>
 #include <algorithm>
@@ -299,26 +300,9 @@ namespace RayTracingPointLights
 		// (46s) The steady position's average: 0.05 per frame; (50n) Steady Light Selection: the same as a time constant.
 		const double steadyAlpha = steadySelection ? 1.0 - std::exp(-selectDt / kSteadyPositionSeconds) : 0.05;
 
-		// (46s) Steady Flickering Lights: the light's rest point (its parent node) when its local offset is within the LIGH's flicker
-		// movement (2 x amplitude + 1); else an average of its position (EMA 0.05 per frame, snapping on a jump over 128 units).
+		// (46s) Steady Flickering Lights: the light's rest point, else an average of its position (Utils/SteadyLight.h).
 		const auto updateSteady = [a_frame, steadyAlpha](History& h, const LightRead& r, const Util::LightCensus::Traits& t) {
-			const double limit = 2.0 * static_cast<double>(t.moveAmplitude) + 1.0;
-			const double local2 = static_cast<double>(r.local[0]) * r.local[0] + static_cast<double>(r.local[1]) * r.local[1] +
-			                      static_cast<double>(r.local[2]) * r.local[2];
-			if (r.hasParent && local2 <= limit * limit) {
-				for (int k = 0; k < 3; ++k)
-					h.steady[k] = r.parentPos[k];
-				h.steadyParent = true;
-			} else {
-				const double raw[3] = { r.pos[0], r.pos[1], r.pos[2] };
-				if (!h.steadyValid || DistSq(raw, h.steady) > 128.0 * 128.0) {
-					std::copy_n(raw, 3, h.steady);
-				} else {
-					for (int k = 0; k < 3; ++k)
-						h.steady[k] += (raw[k] - h.steady[k]) * steadyAlpha;
-				}
-				h.steadyParent = false;
-			}
+			h.steadyParent = Util::SteadyLight::Follow(h.steady, h.steadyValid, r.pos, r.local, r.parentPos, r.hasParent, t.moveAmplitude, steadyAlpha);
 			h.steadyValid = true;
 			h.steadyFrame = a_frame;
 		};

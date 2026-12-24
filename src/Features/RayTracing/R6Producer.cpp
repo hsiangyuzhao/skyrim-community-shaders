@@ -6,6 +6,7 @@
 #include "Backend.h"
 #include "SelectorInput.h"
 #include "Utils/LightCensus.h"
+#include "Utils/SteadyLight.h"
 
 #include <DirectXPackedVector.h>
 #include <algorithm>
@@ -284,23 +285,10 @@ namespace RayTracingR6
 			L.raw[0] = r.pos[0];
 			L.raw[1] = r.pos[1];
 			L.raw[2] = r.pos[2];
-			// (46s) Steady Flickering Lights: the rest point (parent node) within the LIGH's flicker movement, else an average (snaps over 128 u).
+			// (46s) Steady Flickering Lights: the light's rest point, else an average of its position (Utils/SteadyLight.h).
 			L.staticWorld = !L.spot && !L.beam && L.kind == 0 && L.owner == 0 && SteadyCategory(category);
 			if (L.staticWorld) {
-				const double limit = 2.0 * static_cast<double>(traits.moveAmplitude) + 1.0;
-				const double local2 = static_cast<double>(r.local[0]) * r.local[0] + static_cast<double>(r.local[1]) * r.local[1] + static_cast<double>(r.local[2]) * r.local[2];
-				if (r.hasParent && local2 <= limit * limit) {
-					for (int k = 0; k < 3; ++k)
-						st.steady[k] = r.parentPos[k];
-					st.steadyParent = true;
-				} else {
-					if (!st.steadyValid || DistSq(L.raw, st.steady) > 128.0 * 128.0)
-						std::copy_n(L.raw, 3, st.steady);
-					else
-						for (int k = 0; k < 3; ++k)
-							st.steady[k] += (L.raw[k] - st.steady[k]) * steadyAlpha;
-					st.steadyParent = false;
-				}
+				st.steadyParent = Util::SteadyLight::Follow(st.steady, st.steadyValid, r.pos, r.local, r.parentPos, r.hasParent, traits.moveAmplitude, steadyAlpha);
 				st.steadyValid = true;
 				std::copy_n(st.steady, 3, L.pos);
 				stats.steadyParent += st.steadyParent ? 1 : 0;
