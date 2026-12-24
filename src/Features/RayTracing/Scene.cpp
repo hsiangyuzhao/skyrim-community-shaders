@@ -39,62 +39,27 @@ namespace RayTracingScene
 			return toMs;
 		}
 
-		enum class RefKind
-		{
-			Capture,  // baked into the cell's chunks (never moves)
-			Actor,
-			Movable,  // (45e) doors, activators, movable statics, lights: own instances, moved per frame
-			Item,     // (45e) loose items: own instances, moved per frame
-			Tree,     // (45e) trees and plants: own instances, opaque parts only
-			Other     // markers, sounds, hazards, projectiles, ...
-		};
+		using RayTracingSceneTable::Follow;
+		static_assert(static_cast<int>(RE::FormType::Scroll) == 0x17 && static_cast<int>(RE::FormType::Activator) == 0x18 && static_cast<int>(RE::FormType::Container) == 0x1C &&
+					  static_cast<int>(RE::FormType::Light) == 0x1F && static_cast<int>(RE::FormType::Static) == 0x22 && static_cast<int>(RE::FormType::MovableStatic) == 0x24 &&
+					  static_cast<int>(RE::FormType::Tree) == 0x26 && static_cast<int>(RE::FormType::Furniture) == 0x28 && static_cast<int>(RE::FormType::NPC) == 0x2B &&
+					  static_cast<int>(RE::FormType::AlchemyItem) == 0x2E && static_cast<int>(RE::FormType::Note) == 0x30 && static_cast<int>(RE::FormType::SoulGem) == 0x34);
 
-		RefKind Classify(RE::TESObjectREFR* a_ref)
+		/// How a reference's shapes follow it (RayTracingSceneTable::FollowOf).
+		Follow FollowOf(RE::TESObjectREFR* a_ref)
 		{
 			if (a_ref->GetFormType() == RE::FormType::ActorCharacter)
-				return RefKind::Actor;
+				return Follow::Actor;
 			auto* base = a_ref->GetBaseObject();
-			if (!base)
-				return RefKind::Other;
-			switch (base->GetFormType()) {
-			case RE::FormType::Static:
-			case RE::FormType::Furniture:
-			case RE::FormType::Container:
-				return RefKind::Capture;
-			case RE::FormType::NPC:
-				return RefKind::Actor;
-			case RE::FormType::Door:
-			case RE::FormType::Activator:
-			case RE::FormType::TalkingActivator:
-			case RE::FormType::MovableStatic:
-			case RE::FormType::Light:
-				return RefKind::Movable;
-			case RE::FormType::Tree:
-			case RE::FormType::Flora:
-				return RefKind::Tree;
-			case RE::FormType::Misc:
-			case RE::FormType::Weapon:
-			case RE::FormType::Armor:
-			case RE::FormType::Book:
-			case RE::FormType::AlchemyItem:
-			case RE::FormType::Ingredient:
-			case RE::FormType::KeyMaster:
-			case RE::FormType::Ammo:
-			case RE::FormType::SoulGem:
-			case RE::FormType::Scroll:
-			case RE::FormType::Note:
-			case RE::FormType::Apparatus:
-				return RefKind::Item;
-			default:
-				return RefKind::Other;
-			}
+			return base ? RayTracingSceneTable::FollowOf(static_cast<std::uint8_t>(base->GetFormType())) : Follow::None;
 		}
+		bool OwnInstances(Follow a_follow) { return a_follow == Follow::Movable || a_follow == Follow::Item || a_follow == Follow::Plant; }
 
 		bool LandscapeCaptured() { return kCaptureLandscape; }
 
-		ObjectKind ToObjectKind(RefKind a_kind)
+		ObjectKind ToObjectKind(Follow a_follow)
 		{
-			return a_kind == RefKind::Item ? ObjectKind::Item : (a_kind == RefKind::Tree ? ObjectKind::Tree : ObjectKind::Movable);
+			return a_follow == Follow::Item ? ObjectKind::Item : (a_follow == Follow::Plant ? ObjectKind::Tree : ObjectKind::Movable);
 		}
 
 		/// Copies engine-owned mesh memory; false instead of a crash if a mod left a bad pointer.
@@ -108,8 +73,10 @@ namespace RayTracingScene
 			}
 		}
 
-		bool IsEditorMarker(RE::NiAVObject* a_root)
+		bool LeftOutWhole(RE::NiAVObject* a_root)
 		{
+			if constexpr (!RayTracingSceneTable::kSkipEditorMarkers)
+				return false;
 			const auto* bsx = a_root->GetExtraData<RE::BSXFlags>("BSX");
 			return bsx && (static_cast<std::int32_t>(bsx->value) & static_cast<std::int32_t>(RE::BSXFlags::Flag::kEditorMarker));
 		}
@@ -1305,176 +1272,119 @@ namespace RayTracingScene
 		return RayTracingSceneCore::AcquireTerrain(a_backend, switches, layers, RayTracingSceneCore::TerrainTint(&a_land.colors[a_quad][0][0]), pad);
 	}
 
-	const char* Scene::ShapeRejectReason(RE::NiAVObject* a_object, bool a_allowTreeAnim, bool a_allowCutout, SkipCounts* o_counts,
-		MissReason* o_reason, std::uint8_t a_alphaKinds, bool* o_alpha, bool* o_foliage)
+	RayTracingSceneTable::Answer Scene::Judge(RE::BSGeometry* a_geometry, bool a_inPlant, const RayTracingSceneTable::Switches& a_switches)
 	{
-		SkipCounts ignored;
-		MissReason ignoredReason;
-		auto& skipped = o_counts ? *o_counts : ignored;
-		auto& reason = o_reason ? *o_reason : ignoredReason;
-		reason = MissReason::Other;
-		if (o_alpha)
-			*o_alpha = false;
-		if (o_foliage)
-			*o_foliage = false;
-		auto* geometry = a_object->AsGeometry();
-		if (!geometry)
-			return "not geometry";
-		if (geometry->GetType().get() != RE::BSGeometry::Type::kTriShape) {
-			++skipped.otherGeometry;
-			switch (geometry->GetType().get()) {
-			case RE::BSGeometry::Type::kDynamicTriShape:
-				return "not a plain BSTriShape (BSDynamicTriShape)";
-			case RE::BSGeometry::Type::kMeshLODTriShape:
-				return "not a plain BSTriShape (BSMeshLODTriShape)";
-			case RE::BSGeometry::Type::kMultiIndexTriShape:
-			case RE::BSGeometry::Type::kLODMultiIndexTriShape:
-				return "not a plain BSTriShape (multi-index, snow)";
-			case RE::BSGeometry::Type::kSubIndexTriShape:
-				return "not a plain BSTriShape (sub-index)";
-			case RE::BSGeometry::Type::kParticles:
-			case RE::BSGeometry::Type::kStripParticles:
-				return "not a plain BSTriShape (particles)";
-			default:
-				return "not a plain BSTriShape";
-			}
-		}
-		const auto& runtime = geometry->GetGeometryRuntimeData();
+		const auto& runtime = a_geometry->GetGeometryRuntimeData();
 		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
-		if (!lighting) {
-			++skipped.notLighting;
-			reason = MissReason::NotLighting;
-			return "not drawn with the Lighting shader";
+		auto* alpha = netimmerse_cast<RE::NiAlphaProperty*>(runtime.properties[RE::BSGeometry::States::kProperty].get());
+		RayTracingSceneTable::Facts facts;
+		facts.type = static_cast<std::uint8_t>(a_geometry->GetType().get());
+		facts.lighting = lighting != nullptr;
+		facts.shaderFlags = lighting ? static_cast<std::uint64_t>(lighting->flags.underlying()) : 0;
+		facts.skinned = runtime.skinInstance != nullptr;
+		if (alpha) {
+			facts.alphaTest = alpha->GetAlphaTesting();
+			facts.alphaBlend = alpha->GetAlphaBlending();
+			facts.alphaFunc = static_cast<std::uint8_t>(RayTracingSceneCore::AlphaTestFunction(alpha->alphaFlags));
+			facts.alphaThreshold = alpha->alphaThreshold;
 		}
-		using F = RE::BSShaderProperty::EShaderPropertyFlag;
-		const auto& flags = lighting->flags;
-		if (flags.any(F::kSkinned) || runtime.skinInstance) {
-			++skipped.skinned;
-			reason = MissReason::Skinned;
-			return "skinned";
-		}
-		if (flags.any(F::kDecal, F::kDynamicDecal)) {
-			++skipped.decals;
-			reason = MissReason::Decal;
-			return "decal";
-		}
-		// (47g) Invisible helper meshes (material alpha 0) are not traced as solid geometry.
-		if (MaterialAlphaZero(lighting)) {
-			++skipped.otherGeometry;
-			return "material alpha 0 (invisible helper)";
-		}
-		// (45h) Alpha-tested casters: a large enough alpha-tested shape whose cut-out can be traced
-		// (diffuse texture, texcoords, a "greater" test) goes in as a non-opaque shape. Tree-animated
-		// ones too (leaves; their wind sway is not followed). The other rules below still apply.
-		// (45j) Vegetation (leaves, bushes) follows the Foliage setting, other cut-outs (fences,
-		// banners) the Cut-outs setting; vegetation is never taken as an opaque occluder.
-		bool anyHit = false;
-		bool vegetation = false;
-		bool blendTraced = false;  // (47h)
-		auto* alphaTestProperty = netimmerse_cast<RE::NiAlphaProperty*>(runtime.properties[RE::BSGeometry::States::kProperty].get());
-		if (alphaTestProperty && !alphaTestProperty->GetAlphaTesting() && alphaTestProperty->GetAlphaBlending() && (a_alphaKinds & kAlphaCutouts) &&
-			!IsVegetation(geometry)) {
-			// (47h) Blend-only with a fully opaque material and an alpha channel (a trellis arch): traced as a cut-out (Cut-outs).
-			AlphaSource source;
-			blendTraced = std::isfinite(geometry->worldBound.radius) && geometry->worldBound.radius >= kAlphaMinRadius && GetAlphaSource(geometry, source, true);
-			anyHit = blendTraced;
-		}
-		if (alphaTestProperty && alphaTestProperty->GetAlphaTesting()) {
-			vegetation = IsVegetation(geometry);
-			if (o_foliage)
-				*o_foliage = vegetation;
-			// (46c) Interiors: Window Shadows Ultimate's window masks always with their cut-out (the window pattern).
-			const bool windowMask = !vegetation && (a_alphaKinds & kAlphaMasks) && IsWindowMask(geometry);
-			if ((a_alphaKinds & (vegetation ? kAlphaFoliage : kAlphaCutouts)) || windowMask) {
+		facts.radius = a_geometry->worldBound.radius;
+		facts.inPlant = a_inPlant;
+		struct Reads
+		{
+			RE::BSGeometry* geometry;
+			RE::BSLightingShaderProperty* lighting;
+			bool Invisible() const { return MaterialAlphaZero(lighting); }
+			bool Plant() const { return IsVegetation(geometry); }
+			bool WindowMask() const { return IsWindowMask(geometry); }
+			bool Readable() const
+			{
 				AlphaSource source;
-				anyHit = std::isfinite(geometry->worldBound.radius) && geometry->worldBound.radius >= kAlphaMinRadius &&
-				         GetAlphaSource(geometry, source);
+				return GetAlphaSource(geometry, source, true);
 			}
-		}
-		// Tree-animated (wind) shapes: only in trees / plants, whose opaque trunk and branch shapes
-		// are separate from the alpha-tested leaf cards (those are rejected just below).
-		if (flags.any(F::kTreeAnim) && !a_allowTreeAnim && !anyHit) {
-			++skipped.foliage;
-			return "tree-animated";
-		}
-		if (flags.any(F::kLODObjects, F::kLODLandscape)) {
-			++skipped.otherGeometry;
-			return "LOD shader flag";
-		}
-		if (flags.none(F::kCastShadows)) {
-			++skipped.noShadow;
-			return "does not cast shadows";
-		}
-		// (45g) Heat-haze planes of fires (refraction, usually under a billboard node): invisible.
-		if (flags.any(F::kRefraction)) {
-			++skipped.refraction;
-			return "refraction (heat haze)";
-		}
-		// (45g) A shape under a camera-facing billboard turns towards the MAIN camera every frame:
-		// its ray-traced shadow would move with the view. The shadow map renders it facing the
-		// light, so it keeps its shadow-map shadow.
-		for (auto* parent = geometry->parent; parent; parent = parent->parent) {
-			if (netimmerse_cast<RE::NiBillboardNode*>(parent)) {
-				++skipped.billboard;
-				reason = MissReason::Billboard;
-				return "under a camera-facing billboard node";
+			bool Billboard() const
+			{
+				for (auto* parent = geometry->parent; parent; parent = parent->parent)
+					if (netimmerse_cast<RE::NiBillboardNode*>(parent))
+						return true;
+				return false;
 			}
-		}
-		if (auto* alpha = netimmerse_cast<RE::NiAlphaProperty*>(runtime.properties[RE::BSGeometry::States::kProperty].get())) {
-			if (alpha->GetAlphaTesting() && anyHit) {
-				++skipped.alphaAnyHit;
-				if (o_alpha)
-					*o_alpha = true;
-			} else if (alpha->GetAlphaTesting()) {
-				if (a_alphaKinds & (vegetation ? kAlphaFoliage : kAlphaCutouts))
-					++skipped.alphaUnusable;
-				// (45g) CutoutAsOpaque: an alpha test that only trims edges (roof tiles, plank ends):
-				// one-sided (cloth banners, leaves and fences with holes are two-sided), a large
-				// shape, a "keep alpha above a low threshold" test and no blending on top.
-				const auto test = static_cast<RE::NiAlphaProperty::TestFunction>((alpha->alphaFlags >> 10) & 7);
-				const bool edgeOnly = (test == RE::NiAlphaProperty::TestFunction::kGreater || test == RE::NiAlphaProperty::TestFunction::kGreaterEqual) &&
-				                      alpha->alphaThreshold <= kCutoutMaxThreshold && !alpha->GetAlphaBlending() && flags.none(F::kTwoSided, F::kTreeAnim) &&
-				                      !vegetation &&
-				                      std::isfinite(geometry->worldBound.radius) && geometry->worldBound.radius >= kCutoutMinRadius;
-				if (a_allowCutout && edgeOnly) {
-					++skipped.cutoutAsOpaque;
-				} else {
-					++skipped.alphaTested;
-					reason = MissReason::AlphaTested;
-					if (vegetation)
-						return "alpha-tested (vegetation: leaves, bushes; follows the Foliage setting)";
-					if (!a_allowCutout)
-						return edgeOnly ? "alpha-tested (edge-only cutout; Treat Mostly-Opaque Alpha-Tested Shapes as Opaque is off)" : "alpha-tested";
-					return flags.any(F::kTwoSided) ? "alpha-tested (two-sided)" :
-					       !(geometry->worldBound.radius >= kCutoutMinRadius) ? "alpha-tested (small)" :
-					                                                          "alpha-tested (threshold / test function)";
-				}
-			} else if (alpha->GetAlphaBlending() && blendTraced) {
-				++skipped.alphaBlendedTraced;  // (47h) traced as a cut-out, not a skip
-				if (o_alpha)
-					*o_alpha = true;
-			} else if (alpha->GetAlphaBlending()) {
-				++skipped.alphaBlended;
-				return "alpha-blended";
-			}
-		}
-		if (!geometry->AsTriShape()) {
-			++skipped.otherGeometry;
-			return "not a BSTriShape";
-		}
-		return nullptr;
+			bool Hair() const { return false; }
+			bool Physics() const { return false; }
+			bool FacePart() const { return false; }
+		};
+		return RayTracingSceneTable::Classify(facts, a_switches, Reads{ a_geometry, lighting });
 	}
 
-	RE::BSTriShape* Scene::CheckShape(RE::NiAVObject* a_object, bool a_allowTreeAnim, bool a_allowCutout, std::uint8_t a_alphaKinds, bool* o_alpha,
-		bool* o_foliage)
+	MissReason BucketOf(RayTracingSceneTable::Class a_class)
 	{
-		if (o_alpha)
-			*o_alpha = false;
-		if (o_foliage)
-			*o_foliage = false;
-		if (!a_object->AsGeometry() || ShapeRejectReason(a_object, a_allowTreeAnim, a_allowCutout, &stats_.skipped, nullptr, a_alphaKinds, o_alpha, o_foliage))
-			return nullptr;
-		return a_object->AsGeometry()->AsTriShape();
+		using RayTracingSceneTable::Class;
+		switch (a_class) {
+		case Class::OtherShader:
+			return MissReason::NotLighting;
+		case Class::Skinned:
+			return MissReason::Skinned;
+		case Class::Decal:
+			return MissReason::Decal;
+		case Class::Billboard:
+			return MissReason::Billboard;
+		case Class::UntracedCutout:
+			return MissReason::AlphaTested;
+		default:
+			return MissReason::Other;
+		}
+	}
+
+	void Scene::Count(const RayTracingSceneTable::Answer& a_answer)
+	{
+		using RayTracingSceneTable::Class;
+		auto& skipped = stats_.skipped;
+		skipped.alphaUnusable += a_answer.cutoutUnread ? 1u : 0u;
+		switch (a_answer.cls) {
+		case Class::Solid:
+			break;
+		case Class::SolidEdges:
+			++skipped.cutoutAsOpaque;
+			break;
+		case Class::Cutout:
+		case Class::PlantCutout:
+		case Class::WindowMask:
+			++skipped.alphaAnyHit;
+			break;
+		case Class::BlendCutout:
+			++skipped.alphaBlendedTraced;
+			break;
+		case Class::OtherShader:
+			++skipped.notLighting;
+			break;
+		case Class::Skinned:
+			++skipped.skinned;
+			break;
+		case Class::Decal:
+			++skipped.decals;
+			break;
+		case Class::TreeAnimated:
+			++skipped.foliage;
+			break;
+		case Class::NoCastFlag:
+			++skipped.noShadow;
+			break;
+		case Class::Refraction:
+			++skipped.refraction;
+			break;
+		case Class::Billboard:
+			++skipped.billboard;
+			break;
+		case Class::Blended:
+			++skipped.alphaBlended;
+			break;
+		case Class::UntracedCutout:
+			++skipped.alphaTested;
+			break;
+		default:
+			++skipped.otherGeometry;
+			break;
+		}
 	}
 
 	bool Scene::HasPhysicsPart(RE::NiAVObject* a_object, int a_depth)
@@ -1490,15 +1400,6 @@ namespace RayTracingScene
 		return false;
 	}
 
-	bool Scene::VisitChildren(RE::NiNode* a_node)
-	{
-		if (netimmerse_cast<RE::NiBillboardNode*>(a_node)) {
-			++stats_.skipped.billboard;
-			return false;
-		}
-		return true;
-	}
-
 	namespace
 	{
 		/// (45g) The child of a NiSwitchNode the game draws; -1 = draw all (not a switch node / unknown).
@@ -1508,6 +1409,25 @@ namespace RayTracingScene
 				return -1;
 			// NiSwitchNode::index (0x12C SE/AE, 0x154 VR): CommonLib's member offset is not valid in the multi-runtime build.
 			return REL::RelocateMember<std::int32_t>(a_node, 0x12C, 0x154);
+		}
+
+		/// RayTracingSceneTable::NodeWhy for a walk over a reference's 3D: not entered (counted). a_inactive: a switch node's undrawn child.
+		bool Skips(RE::NiAVObject* a_object, bool a_inactive, bool a_ownInstances, SkipCounts& io_skipped)
+		{
+			auto* node = a_object->AsNode();
+			switch (RayTracingSceneTable::NodeWhy(a_object->GetFlags().any(RE::NiAVObject::Flag::kHidden), node && netimmerse_cast<RE::NiBillboardNode*>(node), a_inactive, a_ownInstances)) {
+			case RayTracingSceneTable::Why::None:
+				return false;
+			case RayTracingSceneTable::Why::Billboard:
+				++io_skipped.billboard;
+				return true;
+			case RayTracingSceneTable::Why::InactiveBranch:
+				++io_skipped.switchedOff;
+				return true;
+			default:
+				++io_skipped.hidden;
+				return true;
+			}
 		}
 	}
 
@@ -1535,21 +1455,14 @@ namespace RayTracingScene
 	{
 		if (!a_object || a_depth > 64 || gatherAborted_)
 			return;
-		if (a_object->GetFlags().any(RE::NiAVObject::Flag::kHidden)) {
-			++stats_.skipped.hidden;
+		if (Skips(a_object, false, false, stats_.skipped))
 			return;
-		}
 		if (auto* node = a_object->AsNode()) {
-			if (!VisitChildren(node))
-				return;
 			const std::int32_t active = ActiveSwitchChild(node);
 			std::int32_t index = 0;
 			for (auto& child : node->GetChildren()) {
-				if (active >= 0 && index++ != active) {
-					if (child)
-						++stats_.skipped.switchedOff;
+				if (const bool inactive = active >= 0 && index++ != active; inactive && (!child || Skips(child.get(), true, false, stats_.skipped)))
 					continue;
-				}
 				CaptureObject(a_cell, child.get(), a_depth + 1);
 			}
 			return;
@@ -1564,8 +1477,13 @@ namespace RayTracingScene
 			leafIndex_ = leaf;
 			return;
 		}
-		bool alpha = false, foliage = false;
-		if (auto* shape = CheckShape(a_object, false, config_.cutoutAsOpaque, AlphaKinds(), &alpha, &foliage)) {
+		auto* geometry = a_object->AsGeometry();
+		if (!geometry)
+			return;
+		const auto answer = Judge(geometry, false, TableSwitches(false));
+		Count(answer);
+		if (auto* shape = answer.Traced() ? geometry->AsTriShape() : nullptr) {
+			const bool alpha = answer.Cutout(), foliage = answer.plant;
 			if (alpha) {
 				// (45h) Its own non-opaque BLAS (shared per mesh) and instance, like an object.
 				// (S1.4a C3, fix SF2) A cut-out inside a cell stays on the render thread in S1.4b (its BLAS is shared per mesh through the mesh cache;
@@ -1591,11 +1509,11 @@ namespace RayTracingScene
 				}
 				cutoutLap.reset();
 				// Its cut-out cannot be traced: the 45g rules decide (opaque edge-only cut-out, or left out).
-				if (ShapeRejectReason(shape, false, config_.cutoutAsOpaque, nullptr))
+				if (!Judge(shape, false, TableSwitches(false, false)).Traced())
 					return;
 			}
 			// (45j) Buildings (opaque statics, edge-only cut-outs) only when that category is ray traced.
-			if (!config_.buildings)
+			if (!RayTracingSceneTable::KindOn(Follow::Baked, false, KindSwitchesOf()))
 				return;
 			AppendShape(a_cell, shape, false);
 		}
@@ -1609,7 +1527,7 @@ namespace RayTracingScene
 		// (S1.4a C3, fix SF2) Inside a capture session (RtLaps.h) the engine reads below count as Read; the rest stays in the caller's part
 		// (Commit for a cut-out inside a cell: CaptureObject).
 		std::optional<RayTracingRT::Laps::Scope> readLap(std::in_place, RayTracingRT::Laps::Read);
-		// (47h) true: a blend-only shape reaches here only through ShapeRejectReason under the Cut-outs setting.
+		// (47h) true: a blend-only shape reaches here only through the table (Class::BlendCutout) under the Cut-outs setting.
 		if (!GetAlphaSource(a_shape, source, true)) {
 			++alphaStats.failedTexture;
 			return false;
@@ -1701,26 +1619,29 @@ namespace RayTracingScene
 	// (45e) Objects: doors / activators / movable statics, items, opaque parts of trees and plants.
 	// ---------------------------------------------------------------------------------------------
 
-	void Scene::CollectObjectShapes(RE::NiAVObject* a_object, bool a_allowTreeAnim, bool a_allowCutout, int a_depth, std::vector<ObjectCandidate>& o_shapes)
+	void Scene::CollectObjectShapes(RE::NiAVObject* a_object, bool a_inPlant, const RayTracingSceneTable::Switches& a_switches, int a_depth, std::vector<ObjectCandidate>& o_shapes)
 	{
 		if (!a_object || a_depth > 64)
 			return;
-		if (a_object->GetFlags().any(RE::NiAVObject::Flag::kHidden)) {
-			++stats_.skipped.hidden;
+		if (Skips(a_object, false, true, stats_.skipped))
 			return;
-		}
 		if (auto* node = a_object->AsNode()) {
-			// (45g) Billboards turn towards the main camera (the fire's heat-haze plane gave a
-			// ray-traced shadow that moved with the view).
-			if (!VisitChildren(node))
-				return;
-			for (auto& child : node->GetChildren())
-				CollectObjectShapes(child.get(), a_allowTreeAnim, a_allowCutout, a_depth + 1, o_shapes);
+			const std::int32_t active = ActiveSwitchChild(node);
+			std::int32_t index = 0;
+			for (auto& child : node->GetChildren()) {
+				const bool inactive = active >= 0 && index++ != active;
+				if (child && !(inactive && Skips(child.get(), true, true, stats_.skipped)))
+					CollectObjectShapes(child.get(), a_inPlant, a_switches, a_depth + 1, o_shapes);
+			}
 			return;
 		}
-		bool alpha = false, foliage = false;
-		if (auto* shape = CheckShape(a_object, a_allowTreeAnim, a_allowCutout, AlphaKinds(), &alpha, &foliage))
-			o_shapes.push_back(ObjectCandidate{ shape, alpha, foliage });
+		auto* geometry = a_object->AsGeometry();
+		if (!geometry)
+			return;
+		const auto answer = Judge(geometry, a_inPlant, a_switches);
+		Count(answer);
+		if (auto* shape = answer.Traced() ? geometry->AsTriShape() : nullptr)
+			o_shapes.push_back(ObjectCandidate{ shape, answer.Cutout(), answer.plant });
 	}
 
 	void Scene::CaptureObjectRef(RayTracingRT::Backend& a_backend, const RE::NiPointer<RE::TESObjectREFR>& a_ref, RE::NiAVObject* a_root,
@@ -1733,11 +1654,9 @@ namespace RayTracingScene
 
 		static thread_local std::vector<ObjectCandidate> shapes;
 		shapes.clear();
-		const bool allowTreeAnim = a_kind == ObjectKind::Tree;
-		const bool allowCutout = a_kind != ObjectKind::Tree && config_.cutoutAsOpaque;
-		// (45j) Opaque shapes by category: tree trunks only with Trees, doors / items only with Objects.
-		const bool opaqueWanted = a_kind == ObjectKind::Tree ? config_.trees : config_.objects;
-		CollectObjectShapes(a_root, allowTreeAnim, allowCutout, 0, shapes);
+		const bool inPlant = a_kind == ObjectKind::Tree;
+		const bool solidWanted = RayTracingSceneTable::KindOn(inPlant ? Follow::Plant : Follow::Movable, false, KindSwitchesOf());
+		CollectObjectShapes(a_root, inPlant, TableSwitches(inPlant), 0, shapes);
 		const auto category = a_kind == ObjectKind::Item ? RayTracingRT::kCategoryItem : (a_kind == ObjectKind::Tree ? RayTracingRT::kCategoryTree : RayTracingRT::kCategoryMovable);
 
 		for (const auto& [shape, alpha, foliage] : shapes) {
@@ -1752,10 +1671,10 @@ namespace RayTracingScene
 					entry->shapes.push_back(std::move(alphaShape));
 					continue;
 				}
-				if (ShapeRejectReason(shape, allowTreeAnim, allowCutout, nullptr))
+				if (!Judge(shape, inPlant, TableSwitches(inPlant, false)).Traced())
 					continue;
 			}
-			if (!opaqueWanted)
+			if (!solidWanted)
 				continue;
 			auto* data = shape->GetGeometryRuntimeData().rendererData;
 			const auto& counts = shape->GetTrishapeRuntimeData();
@@ -1813,7 +1732,7 @@ namespace RayTracingScene
 				// cell: they are in the scene while the cell of their square is captured.
 				const bool inScene = CapturedCellOf(ref) != nullptr;
 				bool valid = inScene && !ref->IsDisabled() && !ref->IsDeleted() && ref->Get3D() == object->root;
-				if (valid && Classify(ref) == RefKind::Capture) {
+				if (valid && FollowOf(ref) == Follow::Baked) {
 					// (45g) A static with a Havok-driven part: only while its cell's capture says so.
 					const auto it = physicsRefs_.find(ref);
 					valid = it != physicsRefs_.end() && it->second == object->root;
@@ -1869,28 +1788,25 @@ namespace RayTracingScene
 			auto* ref = refPtr.get();
 			if (!ref || objectIndex_.contains(ref))
 				continue;
-			RefKind kind = Classify(ref);
-			if (kind == RefKind::Capture) {
+			const Follow follow = FollowOf(ref);
+			const bool movedStatic = follow == Follow::Baked;
+			if (movedStatic) {
 				// (45g) A static with a Havok-driven part, judged while its cell was captured.
 				const auto it = physicsRefs_.find(ref);
 				if (it == physicsRefs_.end() || it->second != ref->Get3D())
 					continue;
-				kind = RefKind::Movable;
-			}
-			if (kind != RefKind::Movable && kind != RefKind::Item && kind != RefKind::Tree)
+			} else if (!OwnInstances(follow))
 				continue;
-			// (45j) Categories: doors / items with Objects, trees with Trees or ray-traced Foliage,
-			// statics with a Havok-driven part with Buildings.
-			if (kind == RefKind::Tree ? !(config_.trees || config_.foliage != FoliageMode::ShadowMap) :
-			                            (Classify(ref) == RefKind::Capture ? !config_.buildings : !config_.objects))
+			// (45j) The user's switch for its kind; a plant also with ray-traced Foliage.
+			if (!RayTracingSceneTable::KindOn(follow, movedStatic, KindSwitchesOf()) && !(follow == Follow::Plant && config_.foliage != FoliageMode::ShadowMap))
 				continue;
 			if (ref->IsDisabled() || ref->IsDeleted())
 				continue;
 			auto* root = ref->Get3D();
-			if (!root || IsEditorMarker(root))
+			if (!root || LeftOutWhole(root))
 				continue;
 			const std::int64_t captureStart = Qpc();
-			CaptureObjectRef(a_backend, refPtr, root, ToObjectKind(kind), a_allowNewMeshes);
+			CaptureObjectRef(a_backend, refPtr, root, ToObjectKind(follow), a_allowNewMeshes);
 			times_.objectCapture += static_cast<float>(static_cast<double>(Qpc() - captureStart) * QpcMs());
 			++times_.objectsCaptured;
 			auto* parent = ref->GetParentCell();
@@ -1941,7 +1857,7 @@ namespace RayTracingScene
 	bool Scene::Gather(RayTracingRT::Backend& a_backend, Cell& a_cell, std::int64_t a_deadline)
 	{
 		gatherBackend_ = &a_backend;
-		gatherInterior_ = a_cell.interior;  // (46c) window masks with their cut-out (AlphaKinds)
+		gatherInterior_ = a_cell.interior;  // (46c) window masks with their cut-out (TableSwitches)
 		const std::int64_t start = Qpc();
 		auto& skipped = stats_.skipped;
 
@@ -1975,15 +1891,15 @@ namespace RayTracingScene
 			++a_cell.cursor;
 			if (!ref)
 				continue;
-			switch (Classify(ref)) {
-			case RefKind::Actor:
+			switch (FollowOf(ref)) {
+			case Follow::Actor:
 				++skipped.actors;
 				continue;
-			case RefKind::Movable:
-			case RefKind::Item:
-			case RefKind::Tree:
+			case Follow::Movable:
+			case Follow::Item:
+			case Follow::Plant:
 				continue;  // (45e) objects: own instances, captured by UpdateObjects' scan
-			case RefKind::Other:
+			case Follow::None:
 				++skipped.markers;
 				continue;
 			default:
@@ -2002,7 +1918,7 @@ namespace RayTracingScene
 				++skipped.disabled;
 				continue;
 			}
-			if (IsEditorMarker(root)) {
+			if (LeftOutWhole(root)) {
 				++skipped.hidden;
 				continue;
 			}
@@ -2015,7 +1931,7 @@ namespace RayTracingScene
 			}
 			physicsRefs_.erase(ref);
 			// (45j) Nothing of a static is wanted when Buildings and every cut-out kind are off.
-			if (!config_.buildings && AlphaKinds() == 0)
+			if (const auto on = TableSwitches(false); !config_.buildings && !on.foliage && !on.cutouts && !on.windowMasks)
 				continue;
 			if (!CaptureResumable(a_cell, ref, root, a_deadline)) {
 				--a_cell.cursor;  // resumed next frame at the shape that did not fit
@@ -2617,18 +2533,18 @@ namespace RayTracingScene
 					break;
 				}
 			}
-			const RefKind kind = ref ? Classify(ref) : RefKind::Other;
+			const Follow kind = ref ? FollowOf(ref) : Follow::None;
 			bool physics = false;
-			if (kind == RefKind::Capture) {
+			if (kind == Follow::Baked) {
 				const auto it = physicsRefs_.find(ref);
 				physics = it != physicsRefs_.end() && it->second == ref->Get3D();
 			}
-			const bool objectKind = kind == RefKind::Movable || kind == RefKind::Item || kind == RefKind::Tree || physics;
-			MissReason bucket = MissReason::Other;
-			const char* shapeReason = ShapeRejectReason(geometry, kind == RefKind::Tree, kind != RefKind::Tree && config_.cutoutAsOpaque, nullptr, &bucket, AlphaKinds());
+			const bool objectKind = OwnInstances(kind) || physics;
+			const auto answer = Judge(geometry, kind == Follow::Plant, TableSwitches(kind == Follow::Plant));
+			MissReason bucket = BucketOf(answer.cls);
+			const char* shapeReason = answer.Traced() ? nullptr : RayTracingSceneTable::Text(answer.why);
 			// (45j) Kinds left to the shadow map on purpose (Ray Tracing > Advanced).
-			const bool byChoice = (kind == RefKind::Tree && !config_.trees) || ((kind == RefKind::Movable || kind == RefKind::Item) && !config_.objects) ||
-			                      ((kind == RefKind::Capture || physics) && !config_.buildings);
+			const bool byChoice = (objectKind || kind == Follow::Baked) && !RayTracingSceneTable::KindOn(kind, physics, KindSwitchesOf());
 			auto* parent = ref ? ref->GetParentCell() : nullptr;
 			const bool persistentCell = parent && parent == sky;
 			const Cell* square = ref ? CapturedCellOf(ref) : nullptr;
@@ -2639,7 +2555,7 @@ namespace RayTracingScene
 				if (!shapeReason)
 					bucket = MissReason::NoOwner;
 				verdict = "no owning reference found (not part of a placed object)";
-			} else if (kind == RefKind::Actor) {
+			} else if (kind == Follow::Actor) {
 				bucket = MissReason::Character;
 				verdict = "character (not traced)";
 			} else if (byChoice && !shapeReason) {
@@ -2647,7 +2563,7 @@ namespace RayTracingScene
 				verdict = "left to the shadow map by Objects in Ray Tracing";
 			} else if (shapeReason) {
 				verdict = std::format("shape rejected: {}", shapeReason);
-			} else if (kind == RefKind::Other) {
+			} else if (kind == Follow::None) {
 				bucket = MissReason::Other;
 				verdict = "a reference type that is not traced (markers, hazards, ...)";
 			} else if (!square) {
@@ -2726,7 +2642,7 @@ namespace RayTracingScene
 
 			// The log: every distinct reference + shape once per session, except characters and the
 			// leaves of trees (expected), rate-limited through a short backlog.
-			if (bucket == MissReason::Character || bucket == MissReason::ByChoice || bucket == MissReason::AlphaTested || (kind == RefKind::Tree && shapeReason) || stats_.missedDescribed >= kMissedLogCap)
+			if (bucket == MissReason::Character || bucket == MissReason::ByChoice || bucket == MissReason::AlphaTested || (kind == Follow::Plant && shapeReason) || stats_.missedDescribed >= kMissedLogCap)
 				continue;
 			const std::string_view shapeName = geometry->name.c_str() ? std::string_view(geometry->name.c_str()) : std::string_view();
 			if (missedBacklog_.size() >= 64 || !missedLogged_.insert(MissKey(ref ? ref->GetFormID() : 0, shapeName)).second)

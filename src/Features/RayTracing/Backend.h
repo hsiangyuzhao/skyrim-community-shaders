@@ -242,7 +242,7 @@ namespace RayTracingRT
 		double x = 0.0, y = 0.0, z = 0.0;
 		std::uint32_t boneOffset = 0;
 		std::uint32_t alphaInfo = UINT32_MAX;  // alpha-tested parts: the record (CreateSkinAlphaInfo)
-		bool npc = false;    // (45l) not the player: instance mask kNpcMask
+		bool npc = false;    // (45l) not the player: instance mask RayTracingSceneTable::Mask::kNpc
 		std::uint32_t owner = 0;  // (46e) the character's key (InstanceContributionToHitGroupIndex, 24 bits): point lights it carries skip it
 		bool reuse = false;  // (45l) not skinned / refit this frame: last frame's BLAS (x / y / z = the origin it was skinned at)
 		// (46m) Merge Character Parts: the character's key (0 = a BLAS of its own). Every draw of one group has the same
@@ -634,7 +634,7 @@ namespace RayTracingRT
 		kCategoryTree,     // opaque parts of trees and plants
 		kCategoryAlpha,    // (45h) alpha-tested shapes traced with their cut-out (leaves, banners, fences)
 		kCategoryCharacter,  // (45i) skinned character shapes
-		kCategoryTerrain,    // (48a) landscape quadrants of a cell, for RT reflections only (instance mask kTerrainMask)
+		kCategoryTerrain,    // (48a) landscape quadrants of a cell, for RT reflections only (instance mask RayTracingSceneTable::Mask::kReflectionOnly)
 		kInstanceCategories
 	};
 	inline constexpr const char* kInstanceCategoryNames[kInstanceCategories] = { "cell chunk", "door/activator/movable", "item", "tree/plant",
@@ -1561,10 +1561,6 @@ namespace RayTracingRT
 			events.swap(skinEvents_);
 			return events;
 		}
-		/// Instance mask of character instances (TraceShadowsCS kCharacterMask); every other instance is 0xFF.
-		static constexpr std::uint32_t kCharacterMask = 0x02;
-		/// (45l) Instance mask of the other actors' parts (TraceShadowsCS kNpcMask): the player keeps kCharacterMask.
-		static constexpr std::uint32_t kNpcMask = 0x04;
 		/// VRAM for skinned characters (buffers + BLASes); shapes past it keep their shadow-map shadow.
 		static constexpr std::uint64_t kSkinBudgetBytes = 512ull << 20;
 		static constexpr std::uint64_t kCharSurfMaxRecords = CharacterNormalsLayout::kMaxRecords;   // (53v) character normals records (128 MB at most; past it: no records)
@@ -2007,15 +2003,7 @@ namespace RayTracingRT
 			RecScope rec(recorder_, RecOp::ResetTlasCheck);
 			check_ = {};
 		}
-		/// D3D12 instance mask of every scene (non-character) instance, and the flags of opaque ones.
-		/// (45j) 0x01, not 0xFF: 0xFF contained kCharacterMask, so the character ray (mask 0x02) of
-		/// the RT_CHARACTERS variants walked the whole static scene a second time per pixel (and the
-		/// coverage view marked every static surface as a character). The scene ray's mask
-		/// (0xFF without characters, 0x01 with them) still takes every scene instance.
-		static constexpr std::uint32_t kInstanceMask = 0x01;
-		/// (48a) Terrain instances (RT reflections only): the sun, point-light and RTAO rays never include this bit (their scene masks are
-		/// 0x01, or 0xF7 where they took 0xFF), so their results are the same with or without terrain in the TLAS.
-		static constexpr std::uint32_t kTerrainMask = 0x08;
+		/// The flags of an opaque instance the engine draws two-sided (one-sided: FORCE_OPAQUE alone). Its mask: RayTracingSceneTable::MaskOf.
 		static constexpr D3D12_RAYTRACING_INSTANCE_FLAGS kInstanceFlags =
 			D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE | D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE;
 		[[nodiscard]] std::string AdapterDescription() const { return adapterDescription_; }

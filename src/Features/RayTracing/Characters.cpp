@@ -353,7 +353,6 @@ namespace RayTracingCharacters
 			return false;
 		}
 
-		constexpr const char* kInvisibleHelperRule = "invisible helper (material alpha 0)";
 		/// (47g) True when the NIF material alpha (not the fade / property alpha, so actors fading in are unaffected) is
 		/// <= 1/255: an invisible helper such as an HDT-SMP collision shape (VirtualGroundBDO, colHeadBDO, colWig*BDO).
 		bool InvisibleHelper(RE::BSLightingShaderProperty* a_lighting)
@@ -366,30 +365,6 @@ namespace RayTracingCharacters
 			} __except (EXCEPTION_EXECUTE_HANDLER) {
 				return false;
 			}
-		}
-
-		/// The shader rules: Lighting shader, casts shadows, no decal / refraction / LOD, no invisible helper, not only blended. Null = the shape
-		/// passes; else which rule leaves it out (54k: named apart for the scene snapshot), in the order they are tested.
-		const char* ShaderRuleSkip(RE::BSLightingShaderProperty* a_lighting, const RE::NiAlphaProperty* a_alpha)
-		{
-			using F = RE::BSShaderProperty::EShaderPropertyFlag;
-			if (!a_lighting)
-				return "no Lighting shader";
-			if (a_lighting->flags.any(F::kDecal))
-				return "decal";
-			if (a_lighting->flags.any(F::kDynamicDecal))
-				return "dynamic decal";
-			if (a_lighting->flags.any(F::kRefraction))
-				return "refraction";
-			if (a_lighting->flags.any(F::kLODObjects))
-				return "LOD object";
-			if (a_lighting->flags.none(F::kCastShadows))
-				return "does not cast shadows";
-			if (InvisibleHelper(a_lighting))
-				return kInvisibleHelperRule;
-			if (a_alpha && !a_alpha->GetAlphaTesting() && a_alpha->GetAlphaBlending())
-				return "alpha-blended only";
-			return nullptr;
 		}
 
 		/// (S1.1b) The diffuse texture's name as the legacy hair rule reads it (RayTracingShapeClass::LegacyHairKind; "" when unreadable). SEH: no
@@ -614,14 +589,6 @@ namespace RayTracingCharacters
 		std::vector<const void*> g_equipQueue;
 		constexpr std::size_t kEquipQueueMax = 256;
 
-		enum class Reject
-		{
-			None,
-			Shader,
-			GeometryType,
-			PhysicsOff,
-			AlphaOff,
-		};
 	}
 
 	Characters::~Characters()
@@ -785,43 +752,15 @@ namespace RayTracingCharacters
 
 	namespace
 	{
-		// (S1.1 review SF7) The four skips the legacy class rules decide (HairKind / IsPhysicsPart / the alpha test / TinyFacePart), by SkipReason's text.
-		bool LegacyDropReason(const std::string& a_why)
+		// (S1.1 review SF7) The four skips the legacy class rules decide (HairKind / IsPhysicsPart / the alpha test / TinyFacePart).
+		bool LegacyDropReason(RayTracingSceneTable::Why a_why)
 		{
-			return a_why == "hair with Hair on the shadow map" || a_why == "physics part (HDT) with physics parts off" ||
-			       a_why == "alpha-tested with alpha-tested casters off" || a_why == "tiny face part (eyes, brows, mouth)";
-		}
-
-		// (53p) The skip counter Capture raised (the reason a shape was left out), for the per-shape list.
-		const char* SkipReason(const Stats& a_before, const Stats& a_after)
-		{
-			if (a_after.skipShader != a_before.skipShader)
-				return "shader rule (no Lighting shader, decal / refraction / LOD, does not cast shadows, alpha-blended only, or invisible helper)";
-			if (a_after.skipHairOff != a_before.skipHairOff)
-				return "hair with Hair on the shadow map";
-			if (a_after.skipPhysicsOff != a_before.skipPhysicsOff)
-				return "physics part (HDT) with physics parts off";
-			if (a_after.skipAlphaOff != a_before.skipAlphaOff)
-				return "alpha-tested with alpha-tested casters off";
-			if (a_after.skipTinyFace != a_before.skipTinyFace)
-				return "tiny face part (eyes, brows, mouth)";
-			if (a_after.skipNoCpuData != a_before.skipNoCpuData)
-				return "no CPU copy of its vertices / indices";
-			if (a_after.skipGeometryType != a_before.skipGeometryType)
-				return "geometry type not supported";
-			if (a_after.skipBadData != a_before.skipBadData)
-				return "bad data (index / bone out of range, unknown vertex layout)";
-			if (a_after.skipPlacement != a_before.skipPlacement)
-				return "placement (skinned vertices outside the game's bounds)";
-			if (a_after.skipBackend != a_before.skipBackend)
-				return "refused by the backend (VRAM budget, size)";
-			if (a_after.skipAlphaFailed != a_before.skipAlphaFailed)
-				return "alpha texture / record failed";
-			return "not capturable (other)";
+			using RayTracingSceneTable::Why;
+			return a_why == Why::HairOff || a_why == Why::PhysicsOff || a_why == Why::CharacterCutoutsOff || a_why == Why::FacePart;
 		}
 	}
 
-	void Characters::NoteSkipped(const Actor& a_actor, const RE::BSGeometry* a_geometry, const char* a_why)
+	void Characters::NoteSkipped(const Actor& a_actor, const RE::BSGeometry* a_geometry, RayTracingSceneTable::Why a_why, const std::string& a_detail)
 	{
 		if (!a_geometry || (shapeNotes_.size() >= kShapeNotesMax && !shapeNotes_.contains(a_geometry)))
 			return;
@@ -829,11 +768,10 @@ namespace RayTracingCharacters
 		note.formID = a_actor.ref ? a_actor.ref->GetFormID() : 0u;
 		note.shape = a_geometry->name.c_str() ? a_geometry->name.c_str() : "";
 		note.why = a_why;
+		note.detail = a_detail;
 		const auto& runtime = a_geometry->GetGeometryRuntimeData();
 		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
 		auto* alpha = netimmerse_cast<RE::NiAlphaProperty*>(runtime.properties[RE::BSGeometry::States::kProperty].get());
-		const char* rule = ShaderRuleSkip(lighting, alpha);
-		note.shaderRule = rule ? rule : "";
 		note.lighting = lighting != nullptr;
 		note.shaderFlags = lighting ? lighting->flags.underlying() : 0;
 		note.materialAlpha = ReadMaterialAlpha(lighting);
@@ -992,7 +930,7 @@ namespace RayTracingCharacters
 				if (shape->record.dataClass == RayTracingShapeClass::DataClass::Undetermined)
 					++undetermined[RayTracingShapeClass::RuleName(shape->record.dataRule)];
 		for (const auto& [geometry, note] : shapeNotes_)
-			++dropped[std::string(LegacyDropReason(note.why) ? "legacy rule: " : "other: ") + note.why];
+			++dropped[std::string(LegacyDropReason(note.why) ? "legacy rule: " : "other: ") + RayTracingSceneTable::Text(note.why)];
 		for (const auto& [rule, count] : undetermined)
 			logger::info("[RayTracing] Shape records (characters): undetermined by missing input {}: {}", rule, count);
 		for (const auto& [why, count] : dropped)
@@ -1040,7 +978,7 @@ namespace RayTracingCharacters
 					continue;
 				if (std::any_of(actor->shapes.begin(), actor->shapes.end(), [&](const std::unique_ptr<Shape>& a_shape) { return a_shape->geometry.get() == geometry; }))
 					continue;
-				lines.push_back(std::format("    {} | NOT TRACED: {}", note.shape, note.why));
+				lines.push_back(std::format("    {} | NOT TRACED: {}{}", note.shape, RayTracingSceneTable::Text(note.why), note.detail));
 			}
 		}
 		if (lines.empty())
@@ -1096,11 +1034,11 @@ namespace RayTracingCharacters
 				continue;
 			// Hidden subtrees are not drawn (nor cast) by the game. The player's third-person root
 			// is taken in first person too: the game casts the player's shadow with that model.
-			if (object->GetFlags().any(RE::NiAVObject::Flag::kHidden) && !(a_actor.player && object == a_actor.root.get()))
+			auto* node = object->AsNode();
+			if (RayTracingSceneTable::NodeWhy(object->GetFlags().any(RE::NiAVObject::Flag::kHidden) && !(a_actor.player && object == a_actor.root.get()),
+					node && netimmerse_cast<RE::NiBillboardNode*>(node), false, true) != RayTracingSceneTable::Why::None)
 				continue;
-			if (auto* node = object->AsNode()) {
-				if (netimmerse_cast<RE::NiBillboardNode*>(node))
-					continue;
+			if (node) {
 				for (auto& child : node->GetChildren())
 					if (child)
 						stack.emplace_back(child.get(), depth + 1);
@@ -1168,7 +1106,7 @@ namespace RayTracingCharacters
 			const char* baseName = base.geometry->name.c_str() ? base.geometry->name.c_str() : "";
 			const char* tag = OverlayName(layer.geometry->name.c_str()) ? ", RaceMenu overlay name" : "";
 			if ((layer.parts.partition != 0 && layer.parts.partition == base.parts.partition) || (layer.parts.renderer != 0 && layer.parts.renderer == base.parts.renderer)) {
-				o_why = std::format("class: overlay (not traced) -- shares the vertex data of '{}' ({} vertices{})", baseName, layer.parts.vertexCount, tag);
+				o_why = std::format(" -- shares the vertex data of '{}' ({} vertices{})", baseName, layer.parts.vertexCount, tag);
 				return true;
 			}
 			if (!layerRead) {
@@ -1184,7 +1122,7 @@ namespace RayTracingCharacters
 			for (std::uint32_t k = 0; k < kContentSamples * 3 && same; ++k)
 				same = std::abs(layerSamples[k] - baseSamples[k]) <= kOverlayEpsilon;
 			if (same) {
-				o_why = std::format("class: overlay (not traced) -- coincident with '{}' ({} vertices, {} sampled positions equal{})", baseName,
+				o_why = std::format(" -- coincident with '{}' ({} vertices, {} sampled positions equal{})", baseName,
 					layer.parts.vertexCount, kContentSamples, tag);
 				return true;
 			}
@@ -1427,7 +1365,7 @@ namespace RayTracingCharacters
 	}
 
 	std::unique_ptr<Characters::Shape> Characters::Capture(RayTracingRT::Backend& a_backend, Actor& a_actor, RE::BSGeometry* a_geometry,
-		std::uint64_t a_signature, const Shape* a_inherit)
+		std::uint64_t a_signature, const Shape* a_inherit, RayTracingSceneTable::Why& o_why)
 	{
 		auto logOther = [&](const char* a_what) {
 			if (loggedOther_ < kLogLimit) {
@@ -1445,12 +1383,6 @@ namespace RayTracingCharacters
 		const auto& runtime = a_geometry->GetGeometryRuntimeData();
 		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
 		auto* alphaProperty = netimmerse_cast<RE::NiAlphaProperty*>(runtime.properties[RE::BSGeometry::States::kProperty].get());
-		if (const char* rule = ShaderRuleSkip(lighting, alphaProperty)) {
-			++stats_.skipShader;
-			if (rule == kInvisibleHelperRule)
-				logOther("shader: material alpha 0 (invisible helper)");
-			return nullptr;
-		}
 		const bool alphaTested = alphaProperty && alphaProperty->GetAlphaTesting();
 		// (45j) Hair is its own category (its cards are not a solid surface: the hair shader's own
 		// shadowing looks better), the other physics parts (capes, skirts) another one.
@@ -1464,50 +1396,69 @@ namespace RayTracingCharacters
 		const char* rawName = a_geometry->name.c_str();
 		classFacts.name = rawName ? rawName : "";
 		classFacts.materialFeature = static_cast<int>(MaterialFeature(lighting));
-		if (!RayTracingShapeClass::IsHairMaterial(classFacts.materialFeature) && !RayTracingShapeClass::ContainsHair(classFacts.name.c_str())) {
-			classFacts.invisibleHelper = InvisibleHelper(lighting);
-			if (!classFacts.invisibleHelper) {
+		int hairKind = 0;
+		bool physics = false, walked = false, tinyChecked = false, tiny = false;
+		struct Reads
+		{
+			std::function<bool()> invisible, hair, physics, facePart;
+			bool Invisible() const { return invisible(); }
+			bool Hair() const { return hair(); }
+			bool Physics() const { return physics(); }
+			bool FacePart() const { return facePart(); }
+			bool Plant() const { return false; }
+			bool WindowMask() const { return false; }
+			bool Readable() const { return false; }
+			bool Billboard() const { return false; }
+		} reads;
+		reads.invisible = [&] { return classFacts.invisibleHelper = InvisibleHelper(lighting); };
+		reads.hair = [&] {
+			if (!RayTracingShapeClass::IsHairMaterial(classFacts.materialFeature) && !RayTracingShapeClass::ContainsHair(classFacts.name.c_str())) {
 				char path[512];
 				ReadHairDiffusePath(lighting, path);
 				classFacts.diffusePath = path;
 			}
-		}
-		const int hairKind = RayTracingShapeClass::LegacyHairKind(classFacts);
-		const bool hair = hairKind != 0;
-		if (!hair)
-			classFacts.physics = IsPhysicsPart(a_geometry, a_actor.root.get());
-		const bool physics = !hair && classFacts.physics;
-		if (hair && !hair_) {
-			++stats_.skipHairOff;
-			return nullptr;
-		}
-		if (physics && !physics_) {
-			++stats_.skipPhysicsOff;
-			return nullptr;
-		}
-		if (hair)
-			++(hairKind == 1 ? stats_.hairByTint : stats_.hairByName);
-		if (hair && !alphaTested)
-			logAlpha("hair-class shape without an alpha test (no NiAlphaProperty test): traced as a SOLID surface in the merged character BLAS");  // (53az)
-		if (alphaTested && (!alpha_ || !a_backend.SkinAlphaAvailable())) {
-			++stats_.skipAlphaOff;
-			return nullptr;
-		}
-		// (47p) Tiny face parts that cast nothing visible (eyes, brows, mouth): not skinned or built at all.
-		bool walked = false, tinyChecked = false, tiny = false;
-		if (dropTiny_ && !hair) {
+			hairKind = RayTracingShapeClass::LegacyHairKind(classFacts);
+			return hairKind != 0;
+		};
+		reads.physics = [&] { return physics = classFacts.physics = IsPhysicsPart(a_geometry, a_actor.root.get()); };
+		// (47p) Tiny face parts (eyes, brows, mouth).
+		reads.facePart = [&] {
 			classFacts.boundRadius = a_geometry->worldBound.radius;
 			if (classFacts.boundRadius > 0.0f && classFacts.boundRadius <= 8.0f) {
 				classFacts.underFaceGen = UnderFaceGen(a_geometry);
 				walked = true;
 			}
-			tiny = RayTracingShapeClass::LegacyTinyFace(classFacts, strictAlpha_);
 			tinyChecked = true;
-			if (tiny) {
-				++stats_.skipTinyFace;
-				return nullptr;
-			}
+			return tiny = RayTracingShapeClass::LegacyTinyFace(classFacts, strictAlpha_);
+		};
+		RayTracingSceneTable::Facts tableFacts;
+		tableFacts.character = true;
+		tableFacts.type = static_cast<std::uint8_t>(a_geometry->GetType().get());
+		tableFacts.lighting = lighting != nullptr;
+		tableFacts.shaderFlags = lighting ? static_cast<std::uint64_t>(lighting->flags.underlying()) : 0;
+		tableFacts.skinned = runtime.skinInstance != nullptr;
+		tableFacts.alphaTest = alphaTested;
+		tableFacts.alphaBlend = alphaProperty && alphaProperty->GetAlphaBlending();
+		RayTracingSceneTable::Switches switches;
+		switches.hair = hair_;
+		switches.physics = physics_;
+		switches.characterCutouts = alpha_ && a_backend.SkinAlphaAvailable();
+		switches.dropFaceParts = dropTiny_;
+		const auto answer = RayTracingSceneTable::Classify(tableFacts, switches, reads);
+		if (!answer.Traced()) {
+			using RayTracingSceneTable::Why;
+			o_why = answer.why;
+			++(o_why == Why::HairOff ? stats_.skipHairOff : o_why == Why::PhysicsOff ? stats_.skipPhysicsOff : o_why == Why::CharacterCutoutsOff ? stats_.skipAlphaOff :
+				o_why == Why::FacePart ? stats_.skipTinyFace : stats_.skipShader);
+			if (o_why == Why::Invisible)
+				logOther("shader: material alpha 0 (invisible helper)");
+			return nullptr;
 		}
+		const bool hair = hairKind != 0;
+		if (hair)
+			++(hairKind == 1 ? stats_.hairByTint : stats_.hairByName);
+		if (hair && !alphaTested)
+			logAlpha("hair-class shape without an alpha test (no NiAlphaProperty test): traced as a SOLID surface in the merged character BLAS");  // (53az)
 		// (53z) PartClassOf's reads for the kept shape, only where it made them (S1.2 review S2): hair and physics parts returned before
 		// either; the FaceGen walk only when the head-part type is not one of its switch's cases (and not already walked above). The record's
 		// facts are read at completion (ReadClassFacts).
@@ -1590,6 +1541,7 @@ namespace RayTracingCharacters
 			log, out);
 		processLap.reset();
 		RayTracingRT::Laps::Scope commitLap(RayTracingRT::Laps::Commit);  // (S1.4a C3, fix SF2) the shape from the build: commit (spec-s14 §8.2)
+		o_why = out.why;
 		if (result == RayTracingCharacterCore::SkinResult::Skipped)
 			return nullptr;
 		shape->handle = out.handle;
@@ -1775,11 +1727,10 @@ namespace RayTracingCharacters
 				return;
 			const float d2 = eye.GetSquaredDistance(position);
 			const bool tracked = std::any_of(actors_.begin(), actors_.end(), [&](const std::unique_ptr<Actor>& a_entry) { return a_entry->ref.get() == a_actor; });
-			const float limit = tracked ? kLeaveDistance : kEnterDistance;
-			if (!std::isfinite(d2) || d2 > limit * limit)
+			if (!RayTracingSceneTable::CharacterInRange(d2, tracked))
 				return;
-			// (50p) F4: a tracked actor ranks at kRankHysteresis x its distance (squared here). Off: the distance (50o).
-			candidates.emplace_back(rankHysteresis_ && tracked ? d2 * (kRankHysteresis * kRankHysteresis) : d2, a_actor);
+			// (50p) F4: a tracked actor ranks at RayTracingSceneTable::kRankHysteresis x its distance (squared here). Off: the distance (50o).
+			candidates.emplace_back(rankHysteresis_ && tracked ? d2 * (RayTracingSceneTable::kRankHysteresis * RayTracingSceneTable::kRankHysteresis) : d2, a_actor);
 		};
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		consider(player);
@@ -1793,9 +1744,9 @@ namespace RayTracingCharacters
 		std::sort(candidates.begin(), candidates.end(), [](const auto& a_lhs, const auto& a_rhs) { return a_lhs.first < a_rhs.first; });
 		stats_.inRange = static_cast<std::uint32_t>(candidates.size());
 		ranked_.clear();
-		if (candidates.size() > kMaxActors) {
+		if (candidates.size() > RayTracingSceneTable::kMaxActors) {
 			ranked_ = candidates;  // (50p) D2: who the cap cut
-			candidates.resize(kMaxActors);
+			candidates.resize(RayTracingSceneTable::kMaxActors);
 		}
 
 		// 2. Actors that left (or got new 3D) retire: traced this frame with their last matrices.
@@ -1813,7 +1764,7 @@ namespace RayTracingCharacters
 					if (it != ranked_.end()) {
 						const float d = std::sqrt(std::max(eye.GetSquaredDistance(ref->GetPosition()), 0.0f));
 						events_.push_back(std::format("Character {} left the ray-traced scene: cut by the {}-character cap (rank {} of {} in range, {:.1f} m)",
-							ActorName(ref), kMaxActors, (it - ranked_.begin()) + 1, ranked_.size(), d / 70.0f));
+							ActorName(ref), RayTracingSceneTable::kMaxActors, (it - ranked_.begin()) + 1, ranked_.size(), d / 70.0f));
 					}
 				} else if (wanted && !same3D && events_.size() < 64) {
 					events_.push_back(std::format("Character {} got new 3D: re-captured as a new entry (its ray-traced shapes are built again)", ActorName(ref)));
@@ -1863,10 +1814,7 @@ namespace RayTracingCharacters
 			const float d = std::sqrt(eye.GetSquaredDistance(actor->ref->GetPosition()));
 			if (!std::isfinite(d))
 				continue;
-			if (!actor->bodyOnly && d > bodyOnlyDistance_ + kBodyOnlyHysteresis)
-				actor->bodyOnly = true;
-			else if (actor->bodyOnly && d < bodyOnlyDistance_ - kBodyOnlyHysteresis)
-				actor->bodyOnly = false;
+			actor->bodyOnly = RayTracingSceneTable::BodyOnly(actor->bodyOnly, d, bodyOnlyDistance_);
 			stats_.bodyOnlyActors += actor->bodyOnly ? 1 : 0;
 		}
 		// (54m) Sync Faces Every Frame: which faces the read lanes read whole this frame. The band is the NPC rule's (the player, and NPCs that
@@ -1878,7 +1826,7 @@ namespace RayTracingCharacters
 		stats_.faceReadMs = stats_.faceApplyMs = 0.0f;
 		for (auto& actor : actors_) {
 			const float d = std::sqrt(eye.GetSquaredDistance(actor->ref->GetPosition()));
-			actor->distance = std::isfinite(d) ? d : kLeaveDistance;
+			actor->distance = std::isfinite(d) ? d : RayTracingSceneTable::kLeaveDistance;
 			actor->faceReadMs = 0.0;
 			const bool band = faceSync_ && inPlace_ && refreshShapes_ && !actor->bodyOnly && (actor->player || actor->outsideFrames < kCullAfterFrames);
 			for (auto& shape : actor->shapes) {
@@ -2049,15 +1997,16 @@ namespace RayTracingCharacters
 				if (std::string why; OverlayOf(found, fi, why)) {
 					++stats_.skipOverlay;
 					actor->refused.insert(entry.signature);
-					logger::info("[RayTracing] Characters: '{}' of {} not traced: {}", entry.geometry->name.c_str() ? entry.geometry->name.c_str() : "",
-						ActorName(actor->ref.get()), why);
-					NoteSkipped(*actor, entry.geometry, why.c_str());
+					const auto overlay = RayTracingSceneTable::OverlayAnswer();
+					logger::info("[RayTracing] Characters: '{}' of {} not traced: {}{}", entry.geometry->name.c_str() ? entry.geometry->name.c_str() : "",
+						ActorName(actor->ref.get()), RayTracingSceneTable::Text(overlay.why), why);
+					NoteSkipped(*actor, entry.geometry, overlay.why, why);
 					continue;
 				}
-				if (actor->shapes.size() >= kMaxShapesPerActor) {
+				if (actor->shapes.size() >= RayTracingSceneTable::kMaxShapesPerActor) {
 					++stats_.skipShapeCap;
 					actor->refused.insert(entry.signature);
-					NoteSkipped(*actor, entry.geometry, "past the shape cap per actor");  // (53p)
+					NoteSkipped(*actor, entry.geometry, RayTracingSceneTable::Why::ShapeCap);  // (53p)
 					continue;
 				}
 				if (captures >= a_maxCaptures || (captures > 0 && Qpc() >= deadline)) {
@@ -2071,8 +2020,8 @@ namespace RayTracingCharacters
 				for (auto& old : actor->retiringShapes)
 					if (old->geometry.get() == entry.geometry)
 						replaced = old.get();
-				const Stats skipsBefore = stats_;  // (53p) which skip counter Capture raises: the per-shape list's reason
-				auto shape = Capture(a_backend, *actor, entry.geometry, entry.signature, replaced && keepMaterials_ ? replaced : nullptr);
+				auto why = RayTracingSceneTable::Why::None;
+				auto shape = Capture(a_backend, *actor, entry.geometry, entry.signature, replaced && keepMaterials_ ? replaced : nullptr, why);
 				if (shape) {
 					// (49m) Refresh Changed Character Shapes: the vertex sample it was captured with ((53k) and its decoded positions).
 					shape->content = refreshShapes_ ? ContentHash(entry.geometry, shape->samples, &shape->face) : 0;
@@ -2086,7 +2035,7 @@ namespace RayTracingCharacters
 				}
 				else {
 					actor->refused.insert(entry.signature);  // judged once (a changed shape has a new signature)
-					NoteSkipped(*actor, entry.geometry, SkipReason(skipsBefore, stats_));  // (53p)
+					NoteSkipped(*actor, entry.geometry, why);  // (53p)
 				}
 			}
 			// (S1.1b) Capture-time hair twins: only when the actor's shape set changed (never per frame).

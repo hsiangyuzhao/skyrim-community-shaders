@@ -2,6 +2,7 @@
 
 #include "Utils/D3D.h"
 #include "Utils/Dred.h"  // (53af) E.
+#include "SceneTable.h"  // the instance masks
 #include "SheetPairing.h"  // (fix54m F2) PairWorldSheets
 #include "WorldSurfaceLayout.h"  // (fix54m F4) BuildBlock
 
@@ -6155,7 +6156,7 @@ namespace RayTracingRT
 			desc.Transform[0][3] = static_cast<float>(instance.x - a_input.cameraX);
 			desc.Transform[1][3] = static_cast<float>(instance.y - a_input.cameraY);
 			desc.Transform[2][3] = static_cast<float>(instance.z - a_input.cameraZ);
-			desc.InstanceMask = kInstanceMask;
+			desc.InstanceMask = RayTracingSceneTable::MaskOf(category == kCategoryTerrain ? RayTracingSceneTable::Class::Land : RayTracingSceneTable::Class::Solid);
 			desc.InstanceContributionToHitGroupIndex = instance.moving ? kMovingInstanceKey : 0u;  // (47n) TraceAOCS dynamic-occluder flag
 			desc.Flags = instance.twoSided ? kInstanceFlags : D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE;  // (46g)
 			// (48a) RT reflections: object instances carry kObjectInstanceKey (the reflection hit-type view; no other ray compares it with
@@ -6165,7 +6166,6 @@ namespace RayTracingRT
 				(category == kCategoryMovable || category == kCategoryItem || category == kCategoryTree))
 				desc.InstanceContributionToHitGroupIndex = kObjectInstanceKey;
 			if (category == kCategoryTerrain) {
-				desc.InstanceMask = kTerrainMask;
 				desc.InstanceContributionToHitGroupIndex = kTerrainInstanceKey;
 				desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE;
 			}
@@ -6215,7 +6215,7 @@ namespace RayTracingRT
 			descs[instanceCount++] = desc;
 		}
 		// (45i) Skinned characters: identity rotation (the skinning put the vertices in world axes),
-		// translated to their origin, instance mask kCharacterMask (the player) or kNpcMask (45l, the
+		// translated to their origin, instance mask by the table (RayTracingSceneTable::MaskOf: the player, the
 		// other actors): the scene ray skips them.
 		std::uint32_t characterInstances = 0;
 		// A frame with alpha-tested scene instances needs the character + alpha variant.
@@ -6249,7 +6249,7 @@ namespace RayTracingRT
 			desc.Transform[0][3] = static_cast<float>(draw.x - a_input.cameraX);
 			desc.Transform[1][3] = static_cast<float>(draw.y - a_input.cameraY);
 			desc.Transform[2][3] = static_cast<float>(draw.z - a_input.cameraZ);
-			desc.InstanceMask = draw.npc ? kNpcMask : kCharacterMask;
+			desc.InstanceMask = RayTracingSceneTable::MaskOf(alpha ? RayTracingSceneTable::Class::BodyCutout : RayTracingSceneTable::Class::Body, draw.npc);
 			// (46e) Inline ray queries have no hit groups: the field carries the character's key (TracePointLightsCS).
 			desc.InstanceContributionToHitGroupIndex = draw.owner & 0xFFFFFFu;
 			desc.Flags = kInstanceFlags;
@@ -6296,7 +6296,7 @@ namespace RayTracingRT
 			desc.Transform[0][3] = static_cast<float>(group.x - a_input.cameraX);
 			desc.Transform[1][3] = static_cast<float>(group.y - a_input.cameraY);
 			desc.Transform[2][3] = static_cast<float>(group.z - a_input.cameraZ);
-			desc.InstanceMask = group.npc ? kNpcMask : kCharacterMask;
+			desc.InstanceMask = RayTracingSceneTable::MaskOf(RayTracingSceneTable::Class::Body, group.npc);
 			desc.InstanceContributionToHitGroupIndex = group.owner & 0xFFFFFFu;
 			desc.Flags = kInstanceFlags;
 			desc.AccelerationStructure = group.blas;

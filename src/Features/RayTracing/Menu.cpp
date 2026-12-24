@@ -1594,8 +1594,8 @@ void RayTracing::DrawVisibilityStatus()
 	{
 		const auto& ch = characters.GetStats();
 		if (activeThisFrame && settings.Characters)
-			ImGui::TextWrapped("Characters left out of the ray-traced scene by the %u-character cap: running: %u (of %u in range).", RayTracingCharacters::kMaxActors,
-				ch.inRange > RayTracingCharacters::kMaxActors ? ch.inRange - RayTracingCharacters::kMaxActors : 0u, ch.inRange);
+			ImGui::TextWrapped("Characters left out of the ray-traced scene by the %u-character cap: running: %u (of %u in range).", RayTracingSceneTable::kMaxActors,
+				ch.inRange > RayTracingSceneTable::kMaxActors ? ch.inRange - RayTracingSceneTable::kMaxActors : 0u, ch.inRange);
 		else
 			ImGui::TextWrapped("Characters left out by the cap: not running (%s).", !activeThisFrame ? "Ray Tracing is not running" : "characters are not ray traced");
 	}

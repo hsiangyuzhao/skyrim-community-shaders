@@ -68,13 +68,7 @@ namespace RayTracingScene
 	/// (45f) Landscape is not an RT occluder (user decision): it stays a shadow receiver and keeps
 	/// casting through the shadow map / Terrain Shadows. The capture path stays behind this switch.
 	inline constexpr bool kCaptureLandscape = false;
-	/// (45g) CutoutAsOpaque criteria: alpha test "greater (or equal) than" at most this threshold
-	/// (0-255; roof tiles use 80, plank cut-outs 128) on a one-sided shape at least this large.
-	inline constexpr std::uint8_t kCutoutMaxThreshold = 128;
-	inline constexpr float kCutoutMinRadius = 128.0f;
-	/// (45h) Alpha-tested casters: shapes smaller than this keep their shadow-map shadow (tiny
-	/// cut-outs are many instances for little shadow), and one mesh's BLAS is capped.
-	inline constexpr float kAlphaMinRadius = 24.0f;
+	/// (45h) One alpha-tested mesh's BLAS is capped.
 	inline constexpr std::uint32_t kAlphaMaxTriangles = 131072;
 
 	struct SkipCounts
@@ -191,6 +185,7 @@ namespace RayTracingScene
 		"persistent, no captured square", "alpha-tested", "decal", "skinned", "not Lighting shader", "billboard", "character",
 		"no owning reference", "left to the shadow map (Objects in Ray Tracing)", "other shape rule" };
 	static_assert(std::size(kMissReasonNames) == static_cast<std::size_t>(MissReason::Count));
+	MissReason BucketOf(RayTracingSceneTable::Class a_class);
 
 	/// (45e) Objects with their own TLAS instances, moved every frame.
 	enum class ObjectKind : std::uint8_t
@@ -245,7 +240,7 @@ namespace RayTracingScene
 		std::uint32_t missedRecaptures = 0;        // recaptures the self-check requested (total)
 		AlphaSceneStats alpha{};                   // (45h)
 		// (48a) Terrain for RT reflections only (SetTerrain): one BLAS per captured exterior cell (its 4 quadrants), instance mask
-		// Backend::kTerrainMask (only reflection rays include it); never registered in the caster filter.
+		// RayTracingSceneTable::Mask::kReflectionOnly (only reflection rays include it); never registered in the caster filter.
 		std::uint32_t terrainCells = 0;            // cells with a terrain BLAS (built or building)
 		std::uint32_t terrainBuilt = 0;            // ... of which built
 		std::uint64_t terrainTriangles = 0;
@@ -679,20 +674,10 @@ namespace RayTracingScene
 		static constexpr float kWindRadiusMargin = 256.0f;
 		static constexpr float kWindReleaseScale = 1.15f;  // a wind BLAS is given back beyond radius x this + kWindRadiusMargin (hysteresis)
 		bool ReadMesh(RE::BSTriShape* a_shape, bool a_landscape, RawMesh& o_mesh);
-		/// The shape if it may go into the scene (Lighting shader, opaque, casts shadows, ...); the
-		/// reason is counted otherwise.
-		RE::BSTriShape* CheckShape(RE::NiAVObject* a_object, bool a_allowTreeAnim, bool a_allowCutout, std::uint8_t a_alphaKinds = 0,
-			bool* o_alpha = nullptr, bool* o_foliage = nullptr);
-		/// (45f) CheckShape's verdict without counting: nullptr = accepted, else the reason.
-		/// (45g) a_allowCutout: alpha-tested shapes passing CutoutAsOpaque's criteria are accepted;
-		/// o_reason (optional) receives the reason's MissReason bucket.
-		/// (45h) a_alphaKinds (45j: kAlphaFoliage / kAlphaCutouts): alpha-tested shapes whose cut-out can
-		/// be traced (texture, texcoords, a "greater" test) are accepted as alpha shapes (*o_alpha = true),
-		/// tree-animated ones too; *o_foliage tells vegetation (leaves, bushes) from other cut-outs.
-		static const char* ShapeRejectReason(RE::NiAVObject* a_object, bool a_allowTreeAnim, bool a_allowCutout, SkipCounts* o_counts,
-			MissReason* o_reason = nullptr, std::uint8_t a_alphaKinds = 0, bool* o_alpha = nullptr, bool* o_foliage = nullptr);
-		static constexpr std::uint8_t kAlphaFoliage = 1, kAlphaCutouts = 2;
-		static constexpr std::uint8_t kAlphaMasks = 4;  // (46c) Window Shadows Ultimate window masks (interiors)
+		/// RayTracingSceneTable's answer for a shape (SceneTable.h Classify): the facts read here, the cut-out ones only when a rule asks.
+		/// a_inPlant: of a tree's or plant's reference.
+		static RayTracingSceneTable::Answer Judge(RE::BSGeometry* a_geometry, bool a_inPlant, const RayTracingSceneTable::Switches& a_switches);
+		void Count(const RayTracingSceneTable::Answer& a_answer);
 		/// (46c) A Window Shadows Ultimate window mask: its diffuse texture is under textures\masks\.
 		static bool IsWindowMask(RE::BSGeometry* a_geometry);
 		/// (45j) Vegetation (leaves, bushes, plants): tree-animated, owned by a tree / flora / grass
@@ -716,11 +701,17 @@ namespace RayTracingScene
 		void DropRecord(const RE::BSGeometry* a_geometry);
 		/// (46g) The engine draws it two-sided (BSLightingShaderProperty kTwoSided).
 		static bool IsTwoSided(const RE::BSGeometry* a_geometry);
-		[[nodiscard]] std::uint8_t AlphaKinds() const
+		/// The user's switches as the table reads them. a_plantRef: a tree's or plant's reference; a_cutouts false: no shape traced as a cut-out.
+		[[nodiscard]] RayTracingSceneTable::Switches TableSwitches(bool a_plantRef, bool a_cutouts = true) const
 		{
-			return static_cast<std::uint8_t>((config_.foliage != FoliageMode::ShadowMap ? kAlphaFoliage : 0) | (config_.cutouts ? kAlphaCutouts : 0) |
-											 (config_.windowMasks && gatherInterior_ ? kAlphaMasks : 0));
+			RayTracingSceneTable::Switches on;
+			on.foliage = a_cutouts && config_.foliage != FoliageMode::ShadowMap;
+			on.cutouts = a_cutouts && config_.cutouts;
+			on.windowMasks = a_cutouts && config_.windowMasks && gatherInterior_;
+			on.edgesAsSolid = !a_plantRef && config_.cutoutAsOpaque;
+			return on;
 		}
+		[[nodiscard]] RayTracingSceneTable::KindSwitches KindSwitchesOf() const { return { config_.buildings, config_.objects, config_.trees }; }
 		bool gatherInterior_ = false;  // (46c) the cell being captured is an interior
 		bool interiorEnabled_ = false;  // (46c)
 		bool terrain_ = false;          // (48a)
@@ -755,9 +746,6 @@ namespace RayTracingScene
 		/// (45g) Statics with a Havok-driven part (a node below the root with its own collision
 		/// object: hinged signs and the like) move: they get per-frame object instances.
 		static bool HasPhysicsPart(RE::NiAVObject* a_object, int a_depth);
-		/// (45g) Children of a node that the game draws (NiSwitchNode: the active one only); false
-		/// for camera-facing billboard nodes (their transform follows the main camera).
-		bool VisitChildren(RE::NiNode* a_node);
 		/// (45f) The grid cell's references plus the persistent-cell references standing in its square.
 		void CollectCellRefs(RE::TESObjectCELL* a_cell, std::int32_t a_x, std::int32_t a_y, std::vector<RE::NiPointer<RE::TESObjectREFR>>& o_refs,
 			std::uint32_t* o_persistent) const;
@@ -780,7 +768,7 @@ namespace RayTracingScene
 			bool alpha;    // taken as an alpha shape (45h)
 			bool foliage;  // a vegetation cut-out (45j)
 		};
-		void CollectObjectShapes(RE::NiAVObject* a_object, bool a_allowTreeAnim, bool a_allowCutout, int a_depth, std::vector<ObjectCandidate>& o_shapes);
+		void CollectObjectShapes(RE::NiAVObject* a_object, bool a_inPlant, const RayTracingSceneTable::Switches& a_switches, int a_depth, std::vector<ObjectCandidate>& o_shapes);
 		void CaptureObjectRef(RayTracingRT::Backend& a_backend, const RE::NiPointer<RE::TESObjectREFR>& a_ref, RE::NiAVObject* a_root,
 			ObjectKind a_kind, bool a_allowNewMeshes);
 		void ReleaseObject(RayTracingRT::Backend& a_backend, ObjectRef& a_object);

@@ -3714,7 +3714,7 @@ void RayTracing::PublishCpuSplit()
 			detail.skinDispatches = sk.dispatchesLastFrame;
 			detail.skinMergedDispatches = sk.mergedDispatchesLastFrame;  // (S1.4a fix SF3)
 			detail.fogDepthWait = fogDepthWait;  // (S2.1f)
-			detail.visOvercapCharacters = ch.inRange > RayTracingCharacters::kMaxActors ? static_cast<int64_t>(ch.inRange - RayTracingCharacters::kMaxActors) : 0;  // (S3.1a C3) N13
+			detail.visOvercapCharacters = ch.inRange > RayTracingSceneTable::kMaxActors ? static_cast<int64_t>(ch.inRange - RayTracingSceneTable::kMaxActors) : 0;  // (S3.1a C3) N13
 			detail.chRefreshFace = static_cast<int>(ch.refreshFaceNow);  // (53k)
 			detail.chRefreshBody = static_cast<int>(ch.refreshBodyNow);
 			detail.chRefreshSig = static_cast<int>(ch.refreshSigNow);
@@ -4443,7 +4443,7 @@ void RayTracing::RunFrame()
 					 "engine's bounds (cell chunks {}, objects {}; {} in total); missed casters in this area {} ({}; {} re-checked later while pending, "
 					 "{} recaptures requested); alpha-tested shapes taken as opaque {}, traced with their cut-out {}; persistent references taken: {} statics, {} objects",
 			check.written[RayTracingRT::kCategoryCell], check.written[RayTracingRT::kCategoryMovable], check.written[RayTracingRT::kCategoryItem],
-			check.written[RayTracingRT::kCategoryTree], check.written[RayTracingRT::kCategoryAlpha], notBuilt, RayTracingRT::Backend::kInstanceMask,
+			check.written[RayTracingRT::kCategoryTree], check.written[RayTracingRT::kCategoryAlpha], notBuilt, RayTracingSceneTable::MaskOf(RayTracingSceneTable::Class::Solid),
 			static_cast<std::uint32_t>(RayTracingRT::Backend::kInstanceFlags), mismatched, check.checked, check.mismatched[RayTracingRT::kCategoryCell],
 			mismatched - check.mismatched[RayTracingRT::kCategoryCell], check.mismatchedTotal, sc.missedConfirmed, reasons.empty() ? "none" : reasons,
 			sc.missedPending, sc.missedRecaptures, sc.skipped.cutoutAsOpaque, sc.alpha.registered, sc.persistentRefs, sc.persistentObjects);

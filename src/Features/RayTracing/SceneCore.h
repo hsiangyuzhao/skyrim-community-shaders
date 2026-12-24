@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Backend.h"
+#include "SceneTable.h"
 
 #include <functional>
 #include <memory>
@@ -51,24 +52,7 @@ namespace RayTracingSceneCore
 		}
 	}
 
-	/// BSShaderProperty::EShaderPropertyFlag bits the capture reads.
-	namespace ShaderFlag
-	{
-		inline constexpr std::uint64_t kSkinned = 1ull << 1;
-		inline constexpr std::uint64_t kCastShadows = 1ull << 9;
-		inline constexpr std::uint64_t kRefraction = 1ull << 15;
-		inline constexpr std::uint64_t kOwnEmit = 1ull << 22;
-		inline constexpr std::uint64_t kDecal = 1ull << 26;
-		inline constexpr std::uint64_t kDynamicDecal = 1ull << 27;
-		inline constexpr std::uint64_t kExternalEmittance = 1ull << 29;
-		inline constexpr std::uint64_t kLODLandscape = 1ull << 33;
-		inline constexpr std::uint64_t kLODObjects = 1ull << 34;
-		inline constexpr std::uint64_t kTwoSided = 1ull << 36;
-		inline constexpr std::uint64_t kVertexColors = 1ull << 37;
-		inline constexpr std::uint64_t kVertexLighting = 1ull << 42;
-		inline constexpr std::uint64_t kTreeAnim = 1ull << 61;
-		inline constexpr std::uint64_t kHDLODObjects = 1ull << 63;
-	}
+	namespace ShaderFlag = RayTracingSceneTable::ShaderFlag;
 
 	/// BSGraphics::VertexDesc (CommonLib VertexDesc.h): attribute offsets and the flag word.
 	namespace Vertex
@@ -189,8 +173,8 @@ namespace RayTracingSceneCore
 	bool AlphaBlending(std::uint16_t a_alphaFlags);
 	/// NiAlphaProperty::TestFunction: 4 = greater, 6 = greater or equal.
 	inline std::uint32_t AlphaTestFunction(std::uint16_t a_alphaFlags) { return (a_alphaFlags >> 10) & 7; }
-	inline constexpr std::uint32_t kTestGreater = 4;
-	inline constexpr std::uint32_t kTestGreaterEqual = 6;
+	using RayTracingSceneTable::kTestGreater;
+	using RayTracingSceneTable::kTestGreaterEqual;
 	/// (47h) The format keeps an alpha channel (BC1 counts as none).
 	bool FormatHasAlpha(DXGI_FORMAT a_format);
 	bool AlphaSourceFrom(const AlphaFacts& a_facts, bool a_allowBlend, bool a_strictStatic, AlphaSource& o_source);

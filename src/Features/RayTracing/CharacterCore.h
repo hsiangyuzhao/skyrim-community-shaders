@@ -151,11 +151,12 @@ namespace RayTracingCharacterCore
 	enum class SkinResult : std::uint8_t
 	{
 		Captured,
-		Skipped,           // left out (counted); nothing held
+		Skipped,           // left out (SkinOut::why); nothing held
 		AlphaRecordFailed  // the shape was created but its texture / record failed: the caller releases o_out's handles (ReleaseShape)
 	};
 	struct SkinOut
 	{
+		RayTracingSceneTable::Why why = RayTracingSceneTable::Why::None;  // Skipped / AlphaRecordFailed: the reason
 		RayTracingRT::SkinHandle handle = RayTracingRT::kInvalidSkin;
 		std::uint16_t material = RayTracingRT::kNoMaterial;
 		bool alpha = false;

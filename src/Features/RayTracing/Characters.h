@@ -2,6 +2,7 @@
 
 #include "Backend.h"
 #include "Relevance.h"  // (47u)
+#include "SceneTable.h"
 #include "ShapeClassify.h"  // (S1.1b)
 
 #include <atomic>
@@ -60,10 +61,6 @@ namespace RayTracingCharacterCore
 
 namespace RayTracingCharacters
 {
-	inline constexpr std::uint32_t kMaxActors = 16;
-	inline constexpr float kEnterDistance = 2840.0f;  // 40 m
-	inline constexpr float kLeaveDistance = 3200.0f;
-	inline constexpr std::uint32_t kMaxShapesPerActor = 64;
 	// (46m) Character Scan Cache: every other actor's 3D is scanned in full every kRescanFrames frames (staggered; the
 	// player every frame), and for kEquipScanFrames frames after it equipped / unequipped something.
 	inline constexpr std::uint32_t kRescanFrames = 8;
@@ -77,8 +74,6 @@ namespace RayTracingCharacters
 	// uploaded in place that frame (refit with its actor's merged BLAS, as for deforming meshes in production RT). At most this many face
 	// vertices per frame, nearest first (a face that waited is moved up): no spike when many NPCs talk; the rest follow next frame.
 	inline constexpr std::uint32_t kFaceSyncVertexBudget = 64 * 1024;
-	// (47q) The NPC rule: an NPC turns body-only beyond the distance + this, back to all its parts within the distance - this.
-	inline constexpr float kBodyOnlyHysteresis = 105.0f;  // 1.5 m
 
 	/// (53k) What went into a shape's signature (the refresh log names the part that changed).
 	struct SigParts
@@ -292,14 +287,10 @@ namespace RayTracingCharacters
 		[[nodiscard]] bool CulledReachable(const RayTracingRelevance::Region& a_exact) const;
 		/// (47u) NPCs culled by the last Update.
 		[[nodiscard]] std::uint32_t CulledLastUpdate() const { return culledActors_; }
-		/// (50p) F4 "Characters: Keep Shadows While Rebuilding": over kMaxActors in range, an actor already tracked ranks at kRankHysteresis x its
+		/// (50p) F4 "Characters: Keep Shadows While Rebuilding": over kMaxActors in range, an actor already tracked ranks at RayTracingSceneTable::kRankHysteresis x its
 		/// distance, so rank 16 / 17 actors at about the same distance do not swap (a returning actor is a new entry: a full re-capture and a
 		/// first build). Off: the 50o order (distance only).
 		void SetRankHysteresis(bool a_on) { rankHysteresis_ = a_on; }
-		/// 0.85: a tracked actor keeps its place until an untracked one is 15 % nearer -- a little wider than the enter / leave distance
-		/// band (kEnterDistance / kLeaveDistance = 0.89), so two NPCs walking side by side near the cut no longer trade places every few frames,
-		/// while a clearly nearer newcomer (at 20 m: 3 m nearer) still takes the slot.
-		static constexpr float kRankHysteresis = 0.85f;
 		/// (50p) D2: this Update's / EndFrame's events (an actor cut by the cap within the leave distance, new 3D, a stale skeleton for 2 frames,
 		/// shapes replaced and whether the new ones were built when the old ones went), as log text. Render thread.
 		std::vector<std::string> TakeEvents()
@@ -488,10 +479,10 @@ namespace RayTracingCharacters
 		/// (46m) One actor's reads (any read lane; touches nothing but this actor's entry): its shapes (a full scan, or a
 		/// check of the known ones: still attached under the root, not hidden, signature), its known shapes' bone matrices.
 		static void ReadActor(Actor& a_actor, bool a_scan, bool a_content);
-		/// Reads, checks and hands a shape to the backend; nullptr when it is not taken (counted).
+		/// Reads, checks and hands a shape to the backend; nullptr when it is not taken (o_why; counted).
 		/// (53k) a_inherit: a content-only re-capture of this (retiring) shape: its material and attribute range are kept (Keep Materials).
 		std::unique_ptr<Shape> Capture(RayTracingRT::Backend& a_backend, Actor& a_actor, RE::BSGeometry* a_geometry, std::uint64_t a_signature,
-			const Shape* a_inherit = nullptr);
+			const Shape* a_inherit, RayTracingSceneTable::Why& o_why);
 		/// (S1.1a) What Capture reads of a shape for CharacterCore::CaptureSkin (vertex data, partitions, bones, bounds, material); fills
 		/// io_shape.skin and io_shape.bones.
 		static void ReadSkinFacts(const Actor& a_actor, RE::BSGeometry* a_geometry, RE::BSLightingShaderProperty* a_lighting, RE::NiAlphaProperty* a_alpha, Shape& io_shape,
@@ -550,9 +541,9 @@ namespace RayTracingCharacters
 		{
 			std::uint32_t formID = 0;
 			std::string shape;
-			std::string why;
-			// (54k) For the scene snapshot: which shader rule ("" = another reason) and what it read, when the shape was judged.
-			std::string shaderRule;
+			RayTracingSceneTable::Why why = RayTracingSceneTable::Why::None;
+			std::string detail;  // an overlay's base part
+			// (54k) For the scene snapshot: what the class rules read when the shape was judged.
 			bool lighting = false, hasAlphaProperty = false;
 			std::uint64_t shaderFlags = 0;
 			std::uint16_t alphaFlags = 0;
@@ -561,7 +552,7 @@ namespace RayTracingCharacters
 		};
 		ankerl::unordered_dense::map<const void*, ShapeNote> shapeNotes_;
 		static constexpr std::size_t kShapeNotesMax = 1024;
-		void NoteSkipped(const Actor& a_actor, const RE::BSGeometry* a_geometry, const char* a_why);
+		void NoteSkipped(const Actor& a_actor, const RE::BSGeometry* a_geometry, RayTracingSceneTable::Why a_why, const std::string& a_detail = std::string());
 		Stats stats_{};
 	};
 }

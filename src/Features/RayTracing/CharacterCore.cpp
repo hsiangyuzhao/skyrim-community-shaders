@@ -68,6 +68,7 @@ namespace RayTracingCharacterCore
 		};
 		constexpr std::uint32_t kMaxPartitions = 64;
 		o_out = SkinOut{};
+		using RayTracingSceneTable::Why;
 
 		// --- Vertex data: the skin partition's (skinned) or the shape's own CPU copy (rigid).
 		const bool skin = f.skinned;
@@ -76,33 +77,39 @@ namespace RayTracingCharacterCore
 		if (skin) {
 			if (!f.refsRead || f.partitionCount == 0 || f.partitionCount > kMaxPartitions) {
 				++a_stats.skipNoCpuData;
+				o_out.why = Why::NoCpuCopy;
 				logOther("no skin data / partitions");
 				return SkinResult::Skipped;
 			}
 			if (f.boneCount == 0 || f.boneCount > 256) {
 				++a_stats.skipBadData;
+				o_out.why = Why::BadData;
 				logOther("bone count out of range");
 				return SkinResult::Skipped;
 			}
 			if (!f.partitionsRead) {
 				++a_stats.skipNoCpuData;
+				o_out.why = Why::NoCpuCopy;
 				logOther("skin partitions unreadable");
 				return SkinResult::Skipped;
 			}
 			if (!f.buffer0Read) {
 				++a_stats.skipNoCpuData;
+				o_out.why = Why::NoCpuCopy;
 				return SkinResult::Skipped;
 			}
 			vertexCount = f.vertexCount;
 		} else {
 			if (dynamic || !f.hasRendererData) {
 				++a_stats.skipGeometryType;
+				o_out.why = Why::GeometryUnread;
 				return SkinResult::Skipped;
 			}
 			vertexCount = f.vertexCount;
 		}
 		if (vertexCount == 0 || vertexCount > 65535) {
 			++a_stats.skipBadData;
+			o_out.why = Why::BadData;
 			logOther("vertex count out of range");
 			return SkinResult::Skipped;
 		}
@@ -113,11 +120,13 @@ namespace RayTracingCharacterCore
 		const bool rawVertices = f.hasRawVertices;
 		if (stride == 0 || (!rawVertices && !dynamic)) {
 			++a_stats.skipNoCpuData;
+			o_out.why = Why::NoCpuCopy;
 			logOther("no CPU vertex copy");
 			return SkinResult::Skipped;
 		}
 		if (rawVertices && !f.vertexCopyRead) {
 			++a_stats.skipBadData;
+			o_out.why = Why::BadData;
 			logOther("vertex copy unreadable");
 			return SkinResult::Skipped;
 		}
@@ -149,6 +158,7 @@ namespace RayTracingCharacterCore
 		if (!havePositions) {
 			if (!(flags & V::VF_VERTEX) || !rawVertices) {
 				++a_stats.skipNoCpuData;
+				o_out.why = Why::NoCpuCopy;
 				logOther("no vertex positions");
 				return SkinResult::Skipped;
 			}
@@ -156,6 +166,7 @@ namespace RayTracingCharacterCore
 			const bool full = blockSize(V::kPosition) >= 12;
 			if (offset + (full ? 12u : 6u) > stride) {
 				++a_stats.skipBadData;
+				o_out.why = Why::BadData;
 				logOther("unknown vertex layout");
 				return SkinResult::Skipped;
 			}
@@ -174,6 +185,7 @@ namespace RayTracingCharacterCore
 		for (const float value : positions) {
 			if (!std::isfinite(value) || std::abs(value) > 1.0e6f) {
 				++a_stats.skipBadData;
+				o_out.why = Why::BadData;
 				logOther("non-finite vertex positions");
 				return SkinResult::Skipped;
 			}
@@ -192,16 +204,19 @@ namespace RayTracingCharacterCore
 					continue;
 				if (!partition.bufferRead) {
 					++a_stats.skipNoCpuData;
+					o_out.why = Why::NoCpuCopy;
 					logOther("no CPU index copy");
 					return SkinResult::Skipped;
 				}
 				if (!partition.indicesRead) {
 					++a_stats.skipBadData;
+					o_out.why = Why::BadData;
 					return SkinResult::Skipped;
 				}
 				for (const auto index : partition.indices) {
 					if (index >= vertexCount) {
 						++a_stats.skipBadData;
+						o_out.why = Why::BadData;
 						logOther("index out of range");
 						return SkinResult::Skipped;
 					}
@@ -213,15 +228,18 @@ namespace RayTracingCharacterCore
 		} else {
 			if (f.rigidTriangles == 0 || !f.rigidHasIndexData) {
 				++a_stats.skipNoCpuData;
+				o_out.why = Why::NoCpuCopy;
 				return SkinResult::Skipped;
 			}
 			if (!f.rigidIndicesRead) {
 				++a_stats.skipBadData;
+				o_out.why = Why::BadData;
 				return SkinResult::Skipped;
 			}
 			for (const auto index : f.rigidIndices) {
 				if (index >= vertexCount) {
 					++a_stats.skipBadData;
+					o_out.why = Why::BadData;
 					logOther("index out of range");
 					return SkinResult::Skipped;
 				}
@@ -230,6 +248,7 @@ namespace RayTracingCharacterCore
 		}
 		if (indices.empty() || indices.size() / 3 > 131072) {
 			++a_stats.skipBadData;
+			o_out.why = Why::BadData;
 			return SkinResult::Skipped;
 		}
 
@@ -237,12 +256,14 @@ namespace RayTracingCharacterCore
 		if (skin) {
 			if (!f.boneListRead) {
 				++a_stats.skipBadData;
+				o_out.why = Why::BadData;
 				logOther("bone list unreadable");
 				return SkinResult::Skipped;
 			}
 			for (const auto& bone : f.bones) {
 				if (!bone.present) {
 					++a_stats.skipBadData;
+					o_out.why = Why::BadData;
 					logOther("a bone is missing");
 					return SkinResult::Skipped;
 				}
@@ -259,12 +280,14 @@ namespace RayTracingCharacterCore
 		if (skin) {
 			if (!(flags & V::VF_SKINNED) || !rawVertices) {
 				++a_stats.skipBadData;
+				o_out.why = Why::BadData;
 				logOther("skinned shape without skinning data");
 				return SkinResult::Skipped;
 			}
 			const std::uint32_t offset = V::Offset(descBits, V::kSkinning);
 			if (offset + 12 > stride) {
 				++a_stats.skipBadData;
+				o_out.why = Why::BadData;
 				logOther("unknown skinning layout");
 				return SkinResult::Skipped;
 			}
@@ -317,6 +340,7 @@ namespace RayTracingCharacterCore
 		std::vector<float> matrices;
 		if (f.bones.empty() || (matrices.resize(f.bones.size() * 12), !BoneMatrices(f.bones.data(), f.bones.size(), origin, matrices.data()))) {
 			++a_stats.skipBadData;
+			o_out.why = Why::BadData;
 			logOther("bone transforms unreadable");
 			return SkinResult::Skipped;
 		}
@@ -403,6 +427,7 @@ namespace RayTracingCharacterCore
 		}
 		if (mode < 0) {
 			++a_stats.skipPlacement;
+			o_out.why = Why::Placement;
 			if (a_log.placement) {
 				PlacementFailure failure;
 				failure.bones = boneCount;
@@ -524,6 +549,7 @@ namespace RayTracingCharacterCore
 				         !rawVertices                                  ? std::string("no CPU vertex copy: not traced") :
 				                                                         std::string("diffuse texture / material alpha unreadable (ReadAlpha): not traced"));  // (53az)
 				++a_stats.skipAlphaFailed;
+				o_out.why = Why::CutoutRecord;
 				if (o_out.material != RayTracingRT::kNoMaterial)
 					a_backend.ReleaseMaterial(o_out.material);  // (48g)
 				o_out.material = RayTracingRT::kNoMaterial;
@@ -592,6 +618,7 @@ namespace RayTracingCharacterCore
 		o_out.handle = a_backend.CreateSkinShape(std::move(geometry));
 		if (o_out.handle == RayTracingRT::kInvalidSkin) {
 			++a_stats.skipBackend;
+			o_out.why = Why::Budget;
 			if (o_out.material != RayTracingRT::kNoMaterial)
 				a_backend.ReleaseMaterial(o_out.material);  // (48g)
 			o_out.material = RayTracingRT::kNoMaterial;
@@ -606,6 +633,7 @@ namespace RayTracingCharacterCore
 				logAlpha(o_out.texture == RayTracingRT::kInvalidAlphaTexture ? "the alpha texture could not be acquired (format / size / slots): not traced" :
 				                                                               "no cut-out record could be made (records full or no texcoords): not traced");  // (53az)
 				++a_stats.skipAlphaFailed;
+				o_out.why = Why::CutoutRecord;
 				return SkinResult::AlphaRecordFailed;
 			}
 		}

@@ -110,7 +110,6 @@ namespace RayTracingScene
 		std::unordered_set<const RE::BSGeometry*> walked;  // (S1.1 v4) the unreachable_from_3d cross-check
 		std::map<std::string, std::uint32_t> skipped;
 		const std::size_t meshesBefore = a_context.meshes.size();
-		const std::uint8_t alphaKinds = AlphaKinds();
 		for (const auto& entry : refs) {
 			RE::NiAVObject* root = entry.ref->Get3D();
 			if (!root) {
@@ -118,29 +117,29 @@ namespace RayTracingScene
 				a_context.folder->WriteLine("geometry/refs_without_3d.jsonl", json{ { "refFormID", Hex(entry.ref->GetFormID()) }, { "kind", entry.kind } });
 				continue;
 			}
-			const bool allowTreeAnim = entry.kind == static_cast<int>(ObjectKind::Tree);
-			const bool allowCutout = entry.kind != static_cast<int>(ObjectKind::Tree) && config_.cutoutAsOpaque;
+			const bool inPlant = entry.kind == static_cast<int>(ObjectKind::Tree);
 			// Depth-first walk with the reasons a whole subtree is left out (as CaptureObject / CollectObjectShapes do).
 			struct Item
 			{
 				RE::NiAVObject* object;
 				int depth;
-				const char* inherited;
+				RayTracingSceneTable::Why inherited;
+				bool inactive;    // the undrawn child of a switch node
 				bool offSwitch;   // (S1.1 v4) under a switch node branch that is not the active one (the "drawn" predicate inputs)
 				bool appCulled;   // (S1.1 v4) an ancestor (or itself, for a node) is AppCulled
 			};
-			std::vector<Item> stack{ { root, 0, nullptr , false, false } };
+			std::vector<Item> stack{ { root, 0, RayTracingSceneTable::Why::None, false, false, false } };
 			while (!stack.empty()) {
 				const Item item = stack.back();
 				stack.pop_back();
 				if (!item.object || item.depth > 64)
 					continue;
 				const bool hidden = item.object->GetFlags().any(RE::NiAVObject::Flag::kHidden);
-				const char* inherited = item.inherited ? item.inherited : (hidden ? "hidden node" : nullptr);
-				if (auto* node = item.object->AsNode()) {
-					const char* childReason = inherited;
-					if (!childReason && netimmerse_cast<RE::NiBillboardNode*>(node))
-						childReason = "under a camera-facing billboard node";
+				auto* node = item.object->AsNode();
+				using RayTracingSceneTable::Why;
+				const Why inherited = item.inherited != Why::None ? item.inherited :
+				                                                    RayTracingSceneTable::NodeWhy(hidden, node && netimmerse_cast<RE::NiBillboardNode*>(node), item.inactive, false);
+				if (node) {
 					const std::int32_t active = ActiveSwitchChild(node);
 					auto& children = node->GetChildren();
 					// (S1.1 v4) The full slot range (capacity), as production iterates (range-for over begin() .. end()): after a DetachChild the array
@@ -158,10 +157,7 @@ namespace RayTracingScene
 							continue;
 						}
 						const bool offSwitch = active >= 0 && i != active;
-						const char* reason = childReason;
-						if (!reason && offSwitch)
-							reason = "inactive child of a switch node";
-						stack.push_back({ child, item.depth + 1, reason, item.offSwitch || offSwitch, appCulled });
+						stack.push_back({ child, item.depth + 1, inherited, offSwitch, item.offSwitch || offSwitch, appCulled });
 					}
 					a_context.folder->WriteLine("geometry/nodes.jsonl", json{ { "refFormID", Hex(entry.ref->GetFormID()) }, { "node", Address(node) }, { "name", node->name.c_str() },
 						{ "depth", item.depth }, { "capacity", capacity }, { "freeIdx", freeIdx }, { "size", children.size() }, { "nullSlots", nulls }, { "activeSwitchChild", active } });
@@ -172,11 +168,12 @@ namespace RayTracingScene
 					continue;
 				++shapes;
 				walked.insert(geometry);
-				MissReason bucket = MissReason::Other;
-				bool alpha = false, foliage = false;
-				const char* reason = inherited;
-				if (!reason)
-					reason = ShapeRejectReason(geometry, allowTreeAnim, allowCutout, nullptr, &bucket, alphaKinds, &alpha, &foliage);
+				RayTracingSceneTable::Answer answer;
+				if (inherited != Why::None)
+					answer.why = inherited;
+				else
+					answer = Judge(geometry, inPlant, TableSwitches(inPlant));
+				const char* reason = answer.Traced() ? nullptr : RayTracingSceneTable::Text(answer.why);
 				const bool inRt = capturedGeometries_.contains(geometry);
 				captured += inRt ? 1u : 0u;
 				json s = ShapeRecord(a_context, geometry, entry.ref, true);
@@ -184,12 +181,12 @@ namespace RayTracingScene
 				s["accepted"] = reason == nullptr;
 				if (reason) {
 					s["skipReason"] = reason;
-					s["skipBucket"] = kMissReasonNames[static_cast<int>(bucket)];
+					s["skipBucket"] = kMissReasonNames[static_cast<int>(BucketOf(answer.cls))];
 					++skipped[reason];
 				} else {
 					++accepted;
-					s["asAlpha"] = alpha;
-					s["foliage"] = foliage;
+					s["asAlpha"] = answer.Cutout();
+					s["foliage"] = answer.plant;
 				}
 				s["twoSided"] = IsTwoSided(geometry);
 				s["vegetation"] = IsVegetation(geometry);
@@ -507,9 +504,9 @@ namespace RayTracingCharacters
 		std::uint32_t skippedCount = 0;
 		for (const auto& [geometry, note] : shapeNotes_) {
 			++skippedCount;
-			a_context.folder->WriteLine("characters/skipped.jsonl", json{ { "geometry", Address(geometry) }, { "refFormID", Hex(note.formID) }, { "shape", note.shape }, { "why", note.why },
+			a_context.folder->WriteLine("characters/skipped.jsonl", json{ { "geometry", Address(geometry) }, { "refFormID", Hex(note.formID) }, { "shape", note.shape }, { "why", RayTracingSceneTable::Text(note.why) + note.detail },
 				// (54k minor 5) The sub-rule of "shader rule ..." ("" = another reason) and what it read.
-				{ "shaderRule", note.shaderRule }, { "lighting", note.lighting }, { "shaderFlags", Hex(note.shaderFlags) },
+				{ "shaderRule", note.why < RayTracingSceneTable::Why::FacePart ? RayTracingSceneTable::Text(note.why) : "" }, { "lighting", note.lighting }, { "shaderFlags", Hex(note.shaderFlags) },
 				{ "depthWrite", (note.shaderFlags & (static_cast<std::uint64_t>(RE::BSShaderProperty::EShaderPropertyFlag::kZBufferWrite))) != 0 },
 				{ "castShadows", (note.shaderFlags & (static_cast<std::uint64_t>(RE::BSShaderProperty::EShaderPropertyFlag::kCastShadows))) != 0 },
 				{ "materialAlpha", note.materialAlpha }, { "alphaProperty", note.hasAlphaProperty }, { "alphaFlags", note.alphaFlags }, { "alphaThreshold", note.alphaThreshold } });
