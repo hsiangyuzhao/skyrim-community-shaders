@@ -462,6 +462,8 @@ namespace Batch39Engine
 
 	uint32_t SmallCastersCulledLastFrame() { return g_smallCulledLast; }
 
+	bool PassHookInstalled() { return g_passHookInstalled; }
+
 	// =====================================================================================
 	// Hooks
 	// =====================================================================================

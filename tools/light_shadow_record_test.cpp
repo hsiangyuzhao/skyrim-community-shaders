@@ -3,15 +3,20 @@
 //  A  every field that decides how an object looks, changed one at a time: the map of that very frame equals a map drawn from scratch
 //  B  long random sequences (move, hide, attach, detach, replace, reparent, reorder, flicker, light moves, buffer rewrites): the same, in every frame
 //  C  footprints: no texel of a shape inside a sphere lies outside the sphere's footprint, for spot, hemisphere and both halves of an omni map
-//  D  a scene at rest draws no still object again; what keeps moving does not make the kept map be drawn again and again
+//  D  a scene at rest draws no still object again; whatever has moved, however often, is back in the kept map within a second of rest
 //  E  the marks (which light lights which shape) equal the engine's in every frame
 //  F  the self-check's probes find an image that is wrong
 //  G  SteadyLight: rest point, average, held radius
+//  H  footprints follow the view in use; no plan outlives its record; MakeView
+//  I  another thread changes the scene between the comparison, the walk and the draws: the next frame is right again
+//  J  nodes that hand over what is not among their children (decals), nodes whose walk goes through the children in either order
+//  K  the reasons for the game's way are the true ones
 // Build (x64 Native Tools prompt, in the repo): cl /std:c++20 /EHsc /O2 /W4 /WX /nologo /I src tools\light_shadow_record_test.cpp && light_shadow_record_test.exe
 #include "Utils/LightShadowRecord.h"
 #include "Utils/SteadyLight.h"
 
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
 #include <random>
@@ -41,6 +46,10 @@ namespace
 		// node
 		int kindFlags = 0;
 		int active = -1;   // switch node: the child the walk goes to
+		bool turns = false;                 // the walk goes through the children in either order (NiBSPNode)
+		bool ownWalk = false;               // the walk goes through `effects`, not through the children (BGSDecalNode)
+		bool known = true;                  // ... and the scene says so
+		std::vector<const Thing*> effects;
 		float fade = 1.0f; // 0: the walk turns back
 		// shape: the look
 		int mesh = 0, texture = 0, flags = 0, alpha = 0, lod = 0;
@@ -75,7 +84,7 @@ namespace
 		/// In the engine the fields of one kind are not there in the other.
 		static void Kind(Object a_object, bool a_shape) { Check(a_object->shape == a_shape, "an object is read as what it is"); }
 		static bool IsShape(Object a_object) { return a_object->shape; }
-		static bool AlwaysLive(Object a_object) { return a_object->shape && a_object->skinned; }
+		static std::uint8_t Unkept(Object a_object) { return a_object->shape && a_object->skinned ? std::uint8_t{ 2 } : a_object->ownWalk && a_object->known ? kOwnWalk : kMayBeStill; }
 		static bool Hidden(Object a_object) { return a_object->hidden; }
 		static std::span<const Object> Kids(Object a_object) { Kind(a_object, false); return { a_object->kids.data(), a_object->kids.size() }; }
 		static Sphere BoundOf(Object a_object) { return a_object->bound; }
@@ -112,6 +121,8 @@ namespace
 			for (const auto* kid : a->kids)
 				if (kid)
 					Hash(kid, h);
+			for (const auto* effect : a->effects)
+				Hash(effect, h);
 		}
 		static void Mark(Object a, std::uint32_t a_bit)
 		{
@@ -228,6 +239,8 @@ namespace
 	}
 
 	using Rec = Record<Model>;
+	bool g_turned = false;  // which way `turns` nodes are walked in this frame
+	std::function<void(const Thing*)> g_inWalk;  // another thread, while the walk is at an object
 
 	/// The engine's walk (BSCullingProcess::Process1, NiNode::OnVisible): a hidden child is not come to; a_rec answers in front of every other.
 	void Walk(const Thing* a_thing, const Light& a_light, Rec* a_rec, std::vector<const Thing*>& o_shapes)
@@ -236,15 +249,24 @@ namespace
 		step.forward = true;
 		if (a_rec)
 			step = a_rec->Enter(a_thing);
+		if (g_inWalk)
+			g_inWalk(a_thing);
 		if (step.forward && Reaches(a_light, a_thing->bound)) {
 			if (a_thing->shape) {
 				o_shapes.push_back(a_thing);
 				if (a_rec)
 					a_rec->Append(a_thing);
+			} else if (a_thing->ownWalk) {
+				for (const auto* effect : a_thing->effects)
+					if (!effect->hidden)
+						Walk(effect, a_light, a_rec, o_shapes);
 			} else if (a_thing->fade > 0.0f) {
-				for (int i = 0; i < static_cast<int>(a_thing->kids.size()); ++i)
+				const int count = static_cast<int>(a_thing->kids.size());
+				for (int n = 0; n < count; ++n) {
+					const int i = a_thing->turns && g_turned ? count - 1 - n : n;
 					if (a_thing->kids[i] && !a_thing->kids[i]->hidden && (a_thing->active < 0 || a_thing->active == i))
 						Walk(a_thing->kids[i], a_light, a_rec, o_shapes);
+				}
 			}
 		}
 		if (a_rec)
@@ -256,6 +278,7 @@ namespace
 		float eye[3];
 		float radius;
 		int kind;
+		std::uint64_t rooms;
 	};
 	using Cache = LightCache<Model, Key>;
 
@@ -274,16 +297,19 @@ namespace
 		bool probesOn = false;
 		bool probeMismatch = false;
 		Totals totals;
+		std::uint64_t rooms = 0;
+		std::function<void()> beforeWalk, beforeDraws;  // another thread of the game
+		bool mayBegin = true;
 
-		/// Returns the light's map of this frame; o_marks: the shapes marked.
+		/// Returns the light's map of this frame.
 		Image Frame(const Thing* a_root, const Light& a_light, std::uint32_t a_frame, double a_now)
 		{
 			Key key;
 			std::memset(&key, 0, sizeof(key));
 			std::copy_n(a_light.eye, 3, key.eye);
-			key.radius = a_light.radius, key.kind = a_light.kind;
+			key.radius = a_light.radius, key.kind = a_light.kind, key.rooms = rooms;
 			const Map map = MakeMap(a_light);
-			auto& plan = cache.Begin(key, a_root, a_frame, a_now, 1u, true);
+			auto& plan = cache.Begin(key, a_root, a_frame, a_now, 1u, mayBegin);
 			auto& rec = cache.record;
 			const bool quiet = plan.kept && !plan.paintAll && plan.clear.empty();
 			bool probesLeft = true;
@@ -295,6 +321,8 @@ namespace
 				}
 				probesLeft = rec.SelectProbes(cursor, 7);
 			}
+			if (beforeWalk)
+				beforeWalk();
 			std::vector<const Thing*> shapes;
 			Walk(a_root, a_light, plan.walk == Cache::Walk::kPlain ? nullptr : &rec, shapes);
 			if (!cache.EndWalk()) {
@@ -311,13 +339,18 @@ namespace
 				const_cast<Thing*>(shape)->mark |= 1u;  // the engine marks what it is handed
 			cache.SetMap(map);
 			++totals.frames;
+			std::vector<char> registered;  // the engine decides whether to draw at the end of the walk
+			for (const auto* shape : shapes)
+				registered.push_back(shape->casts && shape->material >= 1.0f);
+			if (beforeDraws)
+				beforeDraws();
 			Image image(kSize * kSize, 0xFFFF);
 			if (!plan.kept) {
 				for (const auto* shape : shapes)
 					DrawShape(*shape, a_light, map, image);
 				return image;
 			}
-			Check(rec.Missed() == 0, "nothing comes that Verify did not see");
+			Check(rec.Missed() == 0 || beforeWalk || g_inWalk, "nothing comes that Verify did not see");
 			++totals.keptFrames;
 			totals.paintAll += plan.paintAll;
 			totals.parts += static_cast<int>(plan.clear.size());
@@ -328,10 +361,14 @@ namespace
 					std::fill_n(kept.begin() + static_cast<std::ptrdiff_t>(y) * kSize + rect.x0, rect.x1 - rect.x0, std::uint16_t{ 0xFFFF });
 			const bool some = rec.PrepareDraws();
 			const bool painted = plan.paintAll || !plan.clear.empty() || rec.Paints();
-			for (const auto* shape : shapes) {
-				if (!shape->casts || shape->material < 1.0f)
+			for (std::size_t i = 0; i < shapes.size(); ++i) {
+				const auto* shape = shapes[i];
+				if (!registered[i])
 					continue;  // the engine makes no draw
-				switch (some ? rec.OnDraw(shape) : Rec::Target::kFrame) {
+				const auto target = some ? rec.OnDraw(shape) : Rec::Target::kFrame;
+				if (target != Rec::Target::kFrame)
+					rec.Drawn();
+				switch (target) {
 				case Rec::Target::kKept:
 					DrawShape(*shape, a_light, map, kept);
 					++totals.stillDraws;
@@ -346,10 +383,9 @@ namespace
 					++totals.liveDraws;
 				}
 			}
-			std::vector<std::uint32_t> wrong;
-			rec.FinishDraws(&wrong);
-			probeMismatch |= !wrong.empty();
-			if (painted) {
+			Rec::Finish finish;
+			rec.FinishDraws(finish);
+			if (painted || finish.changed || !finish.wrong.empty()) {
 				probing = false;
 			} else if (probesOn && !probesLeft) {
 				++totals.probeRounds;
@@ -440,6 +476,20 @@ namespace
 			refs.push_back(n);
 			return n;
 		}
+		/// A decal node as the game builds it: it hands over the shape of its effect, which hangs below another node of its own.
+		Thing* AddDecal(bool a_known)
+		{
+			auto* decals = New(false);
+			decals->ownWalk = true, decals->known = a_known;
+			auto* holder = New(false);
+			Attach(decals, holder);
+			auto* shape = NewShape(F(-40, 40), F(-40, 40), F(20, 80));
+			shape->skinned = false, shape->casts = true;
+			Attach(holder, shape);
+			decals->effects.push_back(shape);
+			Attach(rooms[I(3)], decals);
+			return decals;
+		}
 		void Build(int a_refs)
 		{
 			root = New(false);
@@ -452,6 +502,7 @@ namespace
 				auto* ref = NewRef();
 				Attach(rooms[I(3)], ref);
 				ref->hidden = I(10) == 0;
+				ref->turns = I(6) == 0;
 			}
 			Bounds(root);
 		}
@@ -635,6 +686,7 @@ namespace
 					light.eye[world.I(3)] += world.F(-5, 5);
 				if (world.I(900) == 0)
 					light.radius = world.F(60, 140);
+				g_turned = world.I(2) == 0;
 				CheckFrame(world, rig, light, frame, now, "B a random frame");
 			}
 			Check(!rig.probeMismatch, "B the self-check agrees");
@@ -702,20 +754,238 @@ namespace
 			CheckFrame(world, rig, light, ++frame, now += 0.02, "D at rest");
 		Check(rig.totals.stillDraws == before.stillDraws && rig.totals.liveDraws == before.liveDraws && rig.totals.paintAll == 1, "D at rest nothing is drawn");
 		Check(before.paintAll == 1, "D the kept map is drawn once");
-		// Something that moves for a second and rests for two, for ten minutes: ever fewer returns to the kept map.
-		Thing* mover = world.rooms[0]->kids[0] ? const_cast<Thing*>(world.rooms[0]->kids[0]) : world.refs[0];
+		// Something that moves for a second and rests for two, 200 times. A second after every stop it is in the kept map again.
+		Thing* mover = const_cast<Thing*>(world.rooms[0]->kids[0]);
 		mover->hidden = false;
-		int parts = rig.totals.parts;
+		World::Bounds(world.root);
+		int parts = rig.totals.parts, late = 0;
+		const int still = rig.totals.stillDraws;
 		for (int i = 0; i < 30000; ++i) {
 			if (i % 150 < 50) {
-				World::Move(mover, 0.05f, 0.0f, 0.0f);
+				World::Move(mover, i % 300 < 150 ? 0.05f : -0.05f, 0.0f, 0.0f);
 				World::Bounds(world.root);
 			}
+			const Totals was = rig.totals;
 			CheckFrame(world, rig, light, ++frame, now += 0.02, "D a mover");
+			late += i % 150 >= 100 && (rig.totals.liveDraws != was.liveDraws || rig.totals.stillDraws != was.stillDraws);
 		}
 		parts = rig.totals.parts - parts;
-		Check(parts <= 30, "D a regular mover stays out of the kept map");
-		std::printf("D a regular mover: %d parts drawn again in 30000 frames (200 moves)\n", parts);
+		Check(late == 0, "D a second after it stops nothing is drawn");
+		Check(parts <= 200, "D while it moves it is not in the kept map");
+		// Something that moves every other frame does not go back and forth.
+		const int partsBefore = rig.totals.parts;
+		for (int i = 0; i < 1000; ++i) {
+			if (i % 2) {
+				World::Move(mover, i % 4 == 1 ? 0.5f : -0.5f, 0.0f, 0.0f);
+				World::Bounds(world.root);
+			}
+			CheckFrame(world, rig, light, ++frame, now += 0.02, "D a trembling thing");
+		}
+		Check(rig.totals.parts - partsBefore <= 1, "D what trembles stays out of the kept map");
+		std::printf("D 200 stops and starts: %d parts drawn again, %d still draws, %d frames with draws more than a second after a stop\n", parts, rig.totals.stillDraws - still, late);
+	}
+
+	/// Another thread changes the scene inside a frame; it may change it back before the next one.
+	void Races()
+	{
+		int races = 0, wrongInside = 0;
+		for (std::uint32_t seed = 0; seed < 30; ++seed) {
+			World world(seed + 500);
+			world.Build(80);
+			Rig rig;
+			rig.probesOn = seed % 2 == 1;
+			const Light light = AnyLight(static_cast<int>(seed % 3));
+			double now = 1.0;
+			std::uint32_t frame = 1;
+			for (; frame < 1500; ++frame, now += 0.02) {
+				if (world.I(6) == 0) {  // so that something is drawn again
+					world.Change(world.I(18));
+					World::Bounds(world.root);
+				}
+				if (world.I(4) != 0) {
+					CheckFrame(world, rig, light, frame, now, "I a frame without a race, whatever the last one was");
+					continue;
+				}
+				++races;
+				std::vector<std::pair<Thing*, Thing>> before;
+				const auto change = [&] {
+					for (int n = 1 + world.I(3); n > 0; --n) {
+						auto* thing = world.I(3) ? world.AnyShape() : world.AnyRef(true);
+						if (!thing)
+							continue;
+						before.emplace_back(thing, *thing);
+						switch (world.I(6)) {
+						case 0: thing->material = thing->material < 1.0f ? 1.0f : 0.5f; break;
+						case 1: thing->fade = thing->fade > 0.0f ? 0.0f : 1.0f; break;
+						case 2: thing->lod ^= 1; break;
+						case 3: if (thing->shape) thing->bound.x += world.F(-50, 50); break;
+						case 4: if (!thing->shape) thing->active = thing->active < 0 ? 0 : -1; break;
+						case 5: thing->uv = world.F(0, 1); break;
+						}
+					}
+				};
+				const auto back = [&] {
+					for (auto it = before.rbegin(); it != before.rend(); ++it)
+						*it->first = it->second;
+				};
+				const int when = world.I(4);
+				if (when == 0)
+					rig.beforeDraws = change;
+				else if (when == 1)
+					rig.beforeWalk = change;
+				else if (when == 2)
+					rig.beforeWalk = change, rig.beforeDraws = back;  // there and back while the engine made up its mind
+				else
+					g_inWalk = [&](const Thing*) {
+						if (world.I(40) == 0)
+							change();
+					};
+				ClearMarks(world);
+				const Image got = rig.Frame(world.root, light, frame, now);
+				rig.beforeWalk = rig.beforeDraws = nullptr;
+				g_inWalk = nullptr;
+				wrongInside += got != FromScratch(world.root, light);
+				g_written.clear();
+				if (when == 3 || world.I(2))  // back again, before anybody has compared
+					back();
+				World::Bounds(world.root);
+			}
+			Check(!rig.probeMismatch, "I a change by another thread is not a failed self-check");
+		}
+		// The same while the light is recorded and its kept map is drawn whole: what fails to come then is not lost.
+		for (std::uint32_t seed = 0; seed < 60; ++seed) {
+			World world(seed + 700);
+			world.Build(60);
+			Rig rig;
+			const Light light = AnyLight(static_cast<int>(seed % 3));
+			double now = 1.0;
+			for (std::uint32_t frame = 1; frame < 120; ++frame, now += 0.02) {
+				std::vector<std::pair<Thing*, float>> before;
+				if (!rig.totals.keptFrames && seed % 2)
+					g_inWalk = [&](const Thing* a_thing) {  // the walk is at it, and has not looked at its fade yet
+						if (rig.cache.ThisFrame().walk != Cache::Walk::kPlain && !a_thing->shape && a_thing != world.root && world.I(3) == 0)
+							before.emplace_back(const_cast<Thing*>(a_thing), std::exchange(const_cast<Thing*>(a_thing)->fade, 0.0f));
+					};
+				else if (!rig.totals.keptFrames)
+					rig.beforeWalk = [&] {
+						if (rig.cache.ThisFrame().walk == Cache::Walk::kPlain)
+							return;
+						for (auto* ref : world.refs)
+							if (world.I(3) == 0)
+								before.emplace_back(ref, std::exchange(ref->fade, 0.0f));
+					};
+				if (frame < 110 && (rig.beforeWalk || g_inWalk || rig.totals.keptFrames < 3)) {
+					rig.Frame(world.root, light, frame, now);
+				} else {
+					CheckFrame(world, rig, light, frame, now, "I after races at the beginning");
+				}
+				rig.beforeWalk = nullptr;
+				g_inWalk = nullptr;
+				for (auto it = before.rbegin(); it != before.rend(); ++it)
+					it->first->fade = it->second;
+			}
+		}
+		Check(races > 5000 && wrongInside > 100, "I there were races that showed");
+		std::printf("I %d frames with a change inside, %d of them not as if drawn after it; the frames after them: all right\n", races, wrongInside);
+	}
+
+	void OwnWalks()
+	{
+		for (const bool known : { true, false })
+			for (int later = 0; later < 2; ++later) {
+				World world(77);
+				world.Build(60);
+				Thing* decals = later ? nullptr : world.AddDecal(known);
+				World::Bounds(world.root);
+				Rig rig;
+				const Light light = AnyLight(2);
+				double now = 1.0;
+				std::uint32_t frame = 1;
+				for (; frame < 3000; ++frame, now += 0.02) {
+					if (later && frame == 500)
+						decals = world.AddDecal(known);
+					if (frame > 1000 && frame % 200 == 0) {  // one more mark, hanging as the first
+						auto* shape = world.NewShape(world.F(-40, 40), world.F(-40, 40), 40.0f);
+						shape->skinned = false;
+						World::Attach(const_cast<Thing*>(decals->kids[0]), shape);
+						decals->effects.push_back(shape);
+					}
+					if (decals)
+						World::Bounds(world.root);
+					CheckFrame(world, rig, light, frame, now, "J a frame with decals");
+				}
+				Check(rig.totals.keptFrames > 2950 && rig.totals.again == 0, "J the light keeps its map");
+				Check(rig.totals.parts == 0 && rig.totals.paintAll == 1, "J and nothing of a decal gets into it");
+				Image casts(kSize * kSize, 0xFFFF);
+				for (std::uint32_t v = 0; v < 2; ++v)
+					DrawShape(*decals->effects[0], light, MakeMap(light), casts);
+				Check(casts != Image(kSize * kSize, 0xFFFF), "J the decal can be seen");
+				std::printf("J decals, %s, %s: %d of %d frames with a kept map, walked twice %d times\n", known ? "named by the scene" : "found out by the walk",
+					later ? "later" : "from the start", rig.totals.keptFrames, rig.totals.frames, rig.totals.again);
+			}
+	}
+
+	void Reasons()
+	{
+		World world(5);
+		world.Build(40);
+		Rig rig;
+		Light light = AnyLight(0);
+		std::uint32_t frame = 0;
+		double now = 1.0;
+		const auto step = [&] { rig.Frame(world.root, light, ++frame, now += 0.02); };
+		const auto until = [&](Reason a_why, const char* a_what) {
+			step();
+			Check(!rig.cache.ThisFrame().kept && rig.cache.Why() == a_why, a_what);
+			for (int i = 0; i < 20; ++i, step())
+				Check(rig.cache.Why() == a_why, a_what);
+			for (int i = 0; i < 60; ++i, step())
+				if (rig.cache.ThisFrame().kept)
+					return;
+			Check(false, "K the light gets its kept map");
+		};
+		until(Reason::kNewLight, "K a new light");
+		light.eye[0] += 1.0f;
+		until(Reason::kViewChanges, "K the light moved");
+		++rig.rooms;
+		until(Reason::kRoomsChange, "K a door opened");
+		world.root->kindFlags ^= 1;
+		until(Reason::kSceneChanges, "K another scene");
+		rig.cache.Restart(now, frame, Reason::kNotDrawn);
+		until(Reason::kNotDrawn, "K the caller's reason");
+		rig.cache.Restart(now, frame, Reason::kNewLight);
+		rig.mayBegin = false;
+		for (int i = 0; i < 100; ++i)
+			step();
+		Check(rig.cache.Why() == Reason::kWaitsTurn && rig.cache.Now() == Cache::State::kPlain, "K waits to be recorded");
+		rig.mayBegin = true;
+		step();
+		Check(rig.cache.Why() == Reason::kWatching && rig.cache.Begins(), "K recorded");
+		rig.mayBegin = false;
+		for (int i = 0; i < 100; ++i)
+			step();
+		Check(rig.cache.Why() == Reason::kWaitsTurn && rig.cache.Now() == Cache::State::kWatching, "K waits for its kept map");
+		rig.mayBegin = true;
+		step();
+		Check(rig.cache.ThisFrame().kept && rig.cache.Begins(), "K its kept map is drawn");
+	}
+
+	/// MakeView takes what a footprint can be worked out from, and nothing else.
+	void Views()
+	{
+		float viewProj[4][4] = { { 0.0f, 0.5f, 0.0f, 0.0f }, { -0.5f, 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.5f, 0.0f }, { 3.0f, 4.0f, 5.0f, 1.0f } };  // turned, scaled, moved
+		const float eye[3] = { 1, 2, 3 }, viewport[4] = { 0, 32, 64, 32 };
+		View view;
+		Check(MakeView(viewProj, eye, viewport, -1.0f, view) && view.side == -1.0f && view.kind == View::Kind::kParaboloid, "H a rigid view");
+		Check(view.matrix[0][1] == -1.0f && view.matrix[1][0] == 1.0f && view.matrix[2][2] == 1.0f && view.matrix[0][3] == 6.0f, "H its scale is taken out");
+		Check(view.viewport[1] == 32.0f && view.eye[2] == 3.0f, "H viewport and eye");
+		viewProj[3][3] = 2.0f;
+		Check(!MakeView(viewProj, eye, viewport, 1.0f, view) && view.viewport[3] == 32.0f, "H w is not 1");
+		viewProj[3][3] = 1.0f, viewProj[0][1] = 0.6f;
+		Check(!MakeView(viewProj, eye, viewport, 1.0f, view), "H scaled unevenly");
+		viewProj[0][1] = 0.5f, viewProj[0][0] = 0.3f, viewProj[1][0] = -0.4f;
+		Check(!MakeView(viewProj, eye, viewport, 1.0f, view), "H skewed");
+		Check(MakeView(viewProj, eye, viewport, 0.0f, view) && view.kind == View::Kind::kPerspective && view.matrix[1][0] == 0.5f && view.matrix[0][3] == 3.0f, "H any perspective view");
 	}
 
 	/// The same objects through another view: footprints follow it.
@@ -742,7 +1012,7 @@ namespace
 			Check(same, "H footprints are those of the view in use");
 		});
 		// A plan does not outlive its record.
-		cache.Restart(3.0, 100);
+		cache.Restart(3.0, 100, Reason::kOff);
 		Check(!cache.ThisFrame().kept && !cache.ThisFrame().paintAll && cache.ThisFrame().clear.empty() && cache.ThisFrame().walk == Cache::Walk::kPlain, "H no plan without a record");
 	}
 
@@ -812,6 +1082,10 @@ int main()
 	Footprints();
 	SingleChanges();
 	AtRest();
+	Races();
+	OwnWalks();
+	Reasons();
+	Views();
 	NewView();
 	ProbesFindErrors();
 	RandomSequences();

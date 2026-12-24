@@ -1,0 +1,638 @@
+#pragma once
+
+#include "Utils/LightShadowRecord.h"
+
+#include <d3d11.h>
+#include <intrin.h>
+#include <winrt/base.h>
+
+#include <array>
+#include <atomic>
+#include <bit>
+#include <format>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+/**
+ * @brief The game's scene as LightShadow::Record reads it: SkyrimSE.exe 1.5.97, by offset.
+ *
+ * No engine headers: tools/light_shadow_engine_test.cpp runs this file on objects laid out in plain memory. LightShadowCache.cpp fills in
+ * EngineClasses and checks the offsets against the engine headers where those name them.
+ */
+namespace LightShadow
+{
+	template <class T>
+	T At(const void* a_base, std::size_t a_offset)
+	{
+		T value;
+		std::memcpy(&value, static_cast<const std::uint8_t*>(a_base) + a_offset, sizeof(T));
+		return value;
+	}
+
+	/**
+	 * @brief Meshes and textures rewritten in place: their address stays, so the fields do not tell.
+	 *
+	 * What is in a kept map is watched (one bit per hash, only ever cleared as a whole). A write to something watched is noted, on whatever
+	 * thread it happens; Take() hands the notes to the render thread, where they count for this frame and the next.
+	 */
+	class RewrittenResources
+	{
+	public:
+		static void Watch(const void* a_resource)
+		{
+			const std::size_t bit = Bit(a_resource);
+			bits[bit >> 6].fetch_or(1ull << (bit & 63), std::memory_order_relaxed);
+			watching.store(true, std::memory_order_relaxed);
+		}
+		/// Any thread.
+		static void Note(const void* a_resource)
+		{
+			if (!watching.load(std::memory_order_relaxed))
+				return;
+			const std::size_t bit = Bit(a_resource);
+			if (!(bits[bit >> 6].load(std::memory_order_relaxed) >> (bit & 63) & 1))
+				return;
+			const std::scoped_lock hold(lock);
+			if (std::find(noted.begin(), noted.end(), a_resource) == noted.end())
+				noted.push_back(a_resource);
+			anyNoted.store(true, std::memory_order_release);
+		}
+		static void Take()
+		{
+			if (!anyNoted.load(std::memory_order_acquire))
+				return;
+			const std::scoped_lock hold(lock);
+			now.insert(now.end(), noted.begin(), noted.end());
+			noted.clear();
+			anyNoted.store(false, std::memory_order_relaxed);
+		}
+		/// True: there were writes before the frame that ends here.
+		static bool NextFrame()
+		{
+			const bool missed = !before.empty();
+			before.swap(now);
+			now.clear();
+			Take();
+			return missed;
+		}
+		static void Forget()
+		{
+			if (!watching.load(std::memory_order_relaxed))
+				return;
+			watching.store(false, std::memory_order_relaxed);
+			for (auto& word : bits)
+				word.store(0, std::memory_order_relaxed);
+			Take();
+			now.clear();
+			before.clear();
+		}
+		[[nodiscard]] static bool Any() { return !now.empty() || !before.empty(); }
+		[[nodiscard]] static bool Has(const void* a_resource)
+		{
+			return a_resource && (std::find(now.begin(), now.end(), a_resource) != now.end() || std::find(before.begin(), before.end(), a_resource) != before.end());
+		}
+
+	private:
+		static std::size_t Bit(const void* a_resource) { return static_cast<std::size_t>((reinterpret_cast<std::uintptr_t>(a_resource) >> 4) * 0x9E3779B97F4A7C15ull >> 48); }
+
+		static inline std::array<std::atomic<std::uint64_t>, 1024> bits{};
+		static inline std::atomic<bool> watching{ false }, anyNoted{ false };
+		static inline std::mutex lock;
+		static inline std::vector<const void*> noted;        // guarded by lock
+		static inline std::vector<const void*> now, before;  // render thread
+	};
+
+	/// Addresses in the game.
+	struct EngineClasses
+	{
+		/// The walks (OnVisible, vfunc 0x34) that hand over a node's children and nothing else, whose conditions NodeState holds.
+		std::array<std::uintptr_t, 12> nodeWalks{};
+		std::uintptr_t billboardWalk = 0;  ///< the children, turned towards the camera by the main view's walk on another thread
+		std::uintptr_t shapeWalk = 0, segmentsWalk = 0, meshLodWalk = 0, lodPartsWalk = 0;
+		const void* lightingRtti = nullptr;  ///< NiRTTI of BSLightingShaderProperty
+	};
+
+	/// What is compared is what decides, in the engine's code, whether a light's scene walk goes to an object (BSCullingProcess::Process1
+	/// 140D50C80, BSParabolicCullingProcess::Process1 14132C2B0, the objects' OnVisible), whether a shadow draw is made of it (1412CA9C0,
+	/// BSLightingShaderProperty 1412C7220) and what is drawn (1413088C0, 141307160 by shape type, Utility.hlsl).
+	struct EngineScene
+	{
+		/// NiAVObject
+		using Object = const void*;
+
+		static inline EngineClasses classes;
+
+		/// The light's walk asks for the pre-processed answer of an object (flags 12 and 20: 140D50CC0). Hemisphere and omni lights never do.
+		bool preprocess = true;
+
+		// ---- what cannot be still ------------------------------------------------------------------------------------------------------------
+
+		enum Why : std::uint8_t
+		{
+			kStill = LightShadow::kMayBeStill,
+			kOwnWalk = LightShadow::kOwnWalk,  ///< a class with a walk of its own (decals, ShadowSceneNode, another plugin's)
+			kBillboard,
+			kCharacter,
+			kSkinned,
+			kParticles,     ///< shape types 1, 2
+			kDynamicMesh,   ///< 4, 11: vertices written every frame
+			kLandLod,       ///< 9: its segments' textures come from elsewhere (1413076DA)
+			kInstances,     ///< 10: draws the groups the last walk of any light or the main view found visible (140D47012)
+			kLines,         ///< 12, 13
+			kOtherType,
+			kShaderMoves,   ///< the vertex shader moves it with time or with the player
+			kNoMesh,
+			kRewritable,    ///< a mesh in memory that can be written without being noticed
+			kDrawnTexture,  ///< the GPU may draw on its alpha texture
+			kForeignFade,   ///< its fade node is not above it, so nothing says that it still exists
+			kWhyCount
+		};
+		static constexpr std::array<const char*, kWhyCount> kWhyNames = { "", "own_walk", "billboard", "character", "skinned", "particles", "dynamic_mesh", "land_lod", "instances",
+			"lines", "other_type", "shader_moves", "no_mesh", "rewritable_mesh", "drawn_texture", "foreign_fade" };
+
+		// ---- what is compared -----------------------------------------------------------------------------------------------------------------
+
+		// NiAVObject flags that matter: hidden (0), always draw (11), pre-processed and its answer (12, 20), ignore fade (15), mesh LOD (27).
+		static constexpr std::uint32_t kPreprocessFlags = 1u << 12 | 1u << 20;
+		static constexpr std::uint32_t kNodeFlags = 1u << 0 | 1u << 11 | 1u << 15;
+		static constexpr std::uint32_t kShapeFlags = kNodeFlags | 1u << 27;
+
+		struct NodeState
+		{
+			const void* table = nullptr;
+			const void* multiBound = nullptr;
+			std::array<float, 8> multiBoundBox{};  ///< centre and size
+			std::uint32_t multiBoundMode = 0;
+			std::uint32_t flags = 0;
+			std::int32_t active = 0;       ///< NiSwitchNode
+			std::uint8_t upToDate = 1;     ///< NiSwitchNode: the walk does not have to update the active child first (140C63B24)
+			std::uint8_t shown = 1;        ///< BSFadeNode: the walk goes on below it
+			std::uint8_t isSwitch = 0, isFade = 0, isMultiBound = 0;
+
+			bool operator==(const NodeState&) const = default;
+		};
+
+		struct Look
+		{
+			const void* table;
+			const void* alpha;
+			const void* property;
+			const void* mesh;
+			const void* vertices;
+			const void* indices;
+			const void* material;
+			const void* fadeNode;
+			const void* effect;
+			const void* texture;      ///< alpha tested only, with the next two and clamp
+			const void* textureData;
+			const void* partsData;    ///< types 6 to 8: +0x160
+			float uv[8];
+			std::uint64_t vertexDesc;
+			std::uint64_t propertyFlags;
+			std::uint64_t segments;   ///< type 8: a hash of the list
+			std::uint32_t parts[8];   ///< types 5 to 8: triangle counts
+			std::int32_t clamp;
+			std::uint32_t alphaFlags;  ///< and the threshold
+			float world[13];
+			Sphere bound;
+			std::uint32_t triangles;  ///< and vertices
+			std::uint32_t flags;
+			std::uint8_t type;
+			std::uint8_t drawFlags;   ///< +0x109: another way to draw it (1413084EF)
+			std::uint8_t lod;
+			std::uint8_t solid;       ///< not faded: only then does it cast
+			std::uint8_t effectOn;
+			std::uint8_t lighting;    ///< a BSLightingShaderProperty (nothing else casts in a light's map)
+		};
+		static_assert(std::is_trivially_copyable_v<Look>);
+		struct ShapeState
+		{
+			Look look{};
+			// Held, so that no other mesh or texture can come to the same address while it is compared by address. (The scene's objects
+			// themselves are not held.)
+			winrt::com_ptr<ID3D11Buffer> vertices, indices;
+			winrt::com_ptr<ID3D11Resource> texture;
+		};
+
+		// ---- Record's questions --------------------------------------------------------------------------------------------------------------
+
+		static bool IsShape(Object a_object) { return Ask(a_object, 7) != nullptr; }  // AsGeometry
+		static bool Hidden(Object a_object) { return At<std::uint32_t>(a_object, 0xF4) & 1u; }
+		static std::span<const Object> Kids(Object a_object)
+		{
+			// NiNode::children (+0x110): the array and the count its OnVisible goes through (140C58C70).
+			auto* const data = At<const Object*>(a_object, 0x118);
+			return { data, data ? At<std::uint16_t>(a_object, 0x122) : std::size_t{ 0 } };
+		}
+		static Sphere BoundOf(Object a_object) { return At<Sphere>(a_object, 0xE4); }
+		static Sphere BoundOf(const ShapeState& a_state) { return a_state.look.bound; }
+		/// The space a shape is taken to fill: its bound, with room for one that is too tight. A shape whose bound was never made (radius 0:
+		/// under a switch node that was not on it) may be anywhere.
+		static Sphere Reach(Sphere a_bound)
+		{
+			a_bound.r = a_bound.r > 0.0f ? a_bound.r * 1.1f + 16.0f : 1e30f;
+			return a_bound;
+		}
+
+		std::uint8_t Unkept(Object a_object) const { return IsShape(a_object) ? UnkeptShape(a_object) : UnkeptNode(a_object); }
+
+		void Read(Object a_object, NodeState& o_state) const
+		{
+			o_state = {};
+			o_state.isSwitch = Ask(a_object, 4) != nullptr;
+			o_state.isFade = Ask(a_object, 5) != nullptr;
+			o_state.isMultiBound = Ask(a_object, 6) != nullptr;
+			ReadNode(a_object, o_state);
+		}
+		bool Same(Object a_object, const NodeState& a_state) const
+		{
+			if (At<const void*>(a_object, 0) != a_state.table)
+				return false;  // another class: what follows would not be its fields
+			NodeState now;
+			now.isSwitch = a_state.isSwitch, now.isFade = a_state.isFade, now.isMultiBound = a_state.isMultiBound;
+			ReadNode(a_object, now);
+			return now == a_state;
+		}
+		/// Of a shape Unkept() has nothing against.
+		void Read(Object a_object, ShapeState& o_state) const
+		{
+			ReadLook(a_object, FadeNodeOf(a_object), o_state.look);
+			o_state.vertices.copy_from(static_cast<ID3D11Buffer*>(const_cast<void*>(o_state.look.vertices)));
+			o_state.indices.copy_from(static_cast<ID3D11Buffer*>(const_cast<void*>(o_state.look.indices)));
+			o_state.texture.copy_from(static_cast<ID3D11Resource*>(const_cast<void*>(o_state.look.textureData)));
+			for (const void* resource : { o_state.look.vertices, o_state.look.indices, o_state.look.textureData })
+				if (resource)
+					RewrittenResources::Watch(resource);
+		}
+		bool Same(Object a_object, const ShapeState& a_state) const
+		{
+			if (At<const void*>(a_object, 0) != a_state.look.table)
+				return false;  // another class: what follows would not be its fields
+			Look now;
+			ReadLook(a_object, a_state.look.fadeNode, now);
+			if (std::memcmp(&now, &a_state.look, sizeof(Look)) != 0)
+				return false;
+			return !RewrittenResources::Any() || !Rewritten(now);
+		}
+		/// The state of a live node and everything below it that can become still.
+		std::uint64_t Signature(Object a_object) const
+		{
+			std::uint64_t hash = 0;
+			Sign(a_object, hash, 0);
+			return hash | 1;
+		}
+		/// What 1412CA1E8 does for every shape the walk hands to the light.
+		static void Mark(Object a_object, std::uint32_t a_bit)
+		{
+			const void* property = At<const void*>(a_object, 0x128);
+			auto* const lit = property ? static_cast<std::uint8_t*>(At<void*>(property, 0x70)) : nullptr;
+			if (!lit)
+				return;
+			auto& bits = *reinterpret_cast<std::uint32_t*>(lit + 0x1C);
+			if ((bits & a_bit) != a_bit)
+				bits |= a_bit;
+		}
+
+		static void PrefetchNode(Object a_object)
+		{
+			Fetch(a_object, 0xE4);
+			Fetch(a_object, 0x118);
+		}
+		static void PrefetchShape(Object a_object, const ShapeState& a_state)
+		{
+			for (const std::size_t offset : { std::size_t{ 0x7C }, std::size_t{ 0xE4 }, std::size_t{ 0x120 }, std::size_t{ 0x158 } })
+				Fetch(a_object, offset);
+			Fetch(a_state.look.property, 0x38);
+			Fetch(a_state.look.property, 0x70);
+			Fetch(a_state.look.material, 0x48);
+			Fetch(a_state.look.fadeNode, 0x130);
+		}
+
+		// ---- the report of a self-check that failed ------------------------------------------------------------------------------------------
+
+		/// A shape's memory: address, shape, property, material, alpha property, mesh.
+		using Raw = std::array<std::uint32_t, 144>;
+		struct RawPart
+		{
+			const char* name;
+			std::size_t from, size;
+		};
+		static constexpr RawPart kRawParts[] = { { "object", 0x00, 0x08 }, { "shape", 0x30, 0x128 }, { "property", 0x30, 0x58 }, { "material", 0x08, 0x90 }, { "alpha", 0x30, 0x08 },
+			{ "mesh", 0x00, 0x20 } };
+		static_assert(0x08 + 0x128 + 0x58 + 0x90 + 0x08 + 0x20 == sizeof(Raw));
+		static Raw ReadRaw(Object a_object)
+		{
+			Raw raw{};
+			const void* const property = At<const void*>(a_object, 0x128);
+			const void* const bases[] = { &a_object, a_object, property, property ? At<const void*>(property, 0x78) : nullptr, At<const void*>(a_object, 0x120), At<const void*>(a_object, 0x138) };
+			auto* to = reinterpret_cast<std::uint8_t*>(raw.data());
+			for (std::size_t i = 0; i < std::size(kRawParts); ++i) {
+				if (bases[i])
+					std::memcpy(to, static_cast<const std::uint8_t*>(bases[i]) + kRawParts[i].from, kRawParts[i].size);
+				to += kRawParts[i].size;
+			}
+			return raw;
+		}
+		static std::string DescribeRaw(const Raw& a_before, const Raw& a_now)
+		{
+			if (a_before[0] != a_now[0] || a_before[1] != a_now[1])
+				return " (not there at the last good check)";
+			std::string text;
+			std::size_t word = 0;
+			int changed = 0;
+			for (const auto& part : kRawParts)
+				for (std::size_t offset = 0; offset < part.size; offset += 4, ++word)
+					if (a_before[word] != a_now[word] && ++changed <= 12)
+						text += std::format(" {}+{:03X}: {:08X} -> {:08X}", part.name, part.from + offset, a_before[word], a_now[word]);
+			if (!changed)
+				return " no field changed since the last good check: the mesh or texture itself did, or something outside these objects";
+			if (changed > 12)
+				text += std::format(" and {} more", changed - 12);
+			return text;
+		}
+		static std::string Describe(Object a_object)
+		{
+			const auto name = [](Object a_named) {
+				const char* const text = At<const char*>(a_named, 0x10);
+				return text ? text : "";
+			};
+			std::string text = std::format("'{}'", name(a_object));
+			std::uint32_t reference = 0;
+			int level = 0;
+			for (Object node = Parent(a_object); node && level < 64; node = Parent(node), ++level) {
+				if (level < 3)
+					text += std::format(" < '{}'", name(node));
+				if (const void* owner = At<const void*>(node, 0xF8); owner && !reference)
+					reference = At<std::uint32_t>(owner, 0x14);
+			}
+			return text + std::format(", reference {:08X}", reference);
+		}
+
+	private:
+		static void Fetch(const void* a_base, std::size_t a_offset) { _mm_prefetch(static_cast<const char*>(a_base) + a_offset, _MM_HINT_T0); }
+		static Object Parent(Object a_object) { return At<Object>(a_object, 0x30); }
+		/// NiObject's casts: virtual functions without arguments that answer the object or null.
+		static const void* Ask(Object a_object, std::size_t a_slot)
+		{
+			return reinterpret_cast<const void* (*)(const void*)>(At<const std::uintptr_t*>(a_object, 0)[a_slot])(a_object);
+		}
+		static std::uintptr_t WalkOf(Object a_object) { return At<const std::uintptr_t*>(a_object, 0)[0x34]; }
+
+		static std::uint8_t UnkeptNode(Object a_object)
+		{
+			if (const std::uintptr_t walk = WalkOf(a_object); std::find(classes.nodeWalks.begin(), classes.nodeWalks.end(), walk) == classes.nodeWalks.end())
+				return walk == classes.billboardWalk ? kBillboard : kOwnWalk;
+			// NiAVObject::userData: the reference this is the 3D of. TESForm::formType 62: a character.
+			const void* const reference = At<const void*>(a_object, 0xF8);
+			return reference && At<std::uint8_t>(reference, 0x1A) == 62 ? kCharacter : kStill;
+		}
+		static std::uint8_t UnkeptShape(Object a_object)
+		{
+			std::uintptr_t walk = classes.shapeWalk;
+			switch (At<std::uint8_t>(a_object, 0x150)) {
+			case 3:  // BSTriShape
+			case 7:  // BSMultiIndexTriShape: its second index list is for passes of kind 12, which 1412C7220 never makes for a shadow map
+				break;
+			case 5:  // BSMeshLODTriShape
+				walk = classes.meshLodWalk;
+				break;
+			case 6:  // BSLODMultiIndexTriShape
+				walk = classes.lodPartsWalk;
+				break;
+			case 8:  // BSSubIndexTriShape
+				walk = classes.segmentsWalk;
+				break;
+			case 1:
+			case 2:
+				return kParticles;
+			case 4:
+			case 11:
+				return kDynamicMesh;
+			case 9:
+				return kLandLod;
+			case 10:
+				return kInstances;
+			case 12:
+			case 13:
+				return kLines;
+			default:
+				return kOtherType;
+			}
+			if (WalkOf(a_object) != walk)
+				return kOwnWalk;
+			if (At<const void*>(a_object, 0x130))
+				return kSkinned;
+			const void* const property = At<const void*>(a_object, 0x128);
+			if (!property)
+				return kStill;  // the walk does not hand it to the light
+			const void* const mesh = At<const void*>(a_object, 0x138);
+			if (!mesh || !At<const void*>(mesh, 0x00))
+				return kNoMesh;
+			for (const std::size_t offset : { std::size_t{ 0x00 }, std::size_t{ 0x08 } })
+				if (auto* const buffer = At<ID3D11Buffer*>(mesh, offset)) {
+					D3D11_BUFFER_DESC desc{};
+					buffer->GetDesc(&desc);
+					if (desc.Usage == D3D11_USAGE_DYNAMIC || desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS)
+						return kRewritable;
+				}
+			const auto flags = At<std::uint64_t>(property, 0x38);
+			if (flags & 1ull << 1)  // kSkinned
+				return kSkinned;
+			if (flags & (1ull << 33 | 1ull << 45 | 1ull << 61))  // kLODLandscape, kBillboard, kTreeAnim
+				return kShaderMoves;
+			if (IsLighting(property)) {
+				const void* const fadeNode = At<const void*>(property, 0x60);
+				if (fadeNode && !IsAbove(fadeNode, a_object))
+					return kForeignFade;
+				if (const void* const texture = AlphaTexture(a_object, property))
+					if (const void* const data = At<const void*>(texture, 0x48); data && At<const void*>(data, 0x00)) {
+						D3D11_TEXTURE2D_DESC desc{};
+						At<ID3D11Texture2D*>(data, 0x00)->GetDesc(&desc);
+						if (desc.BindFlags & (D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS))
+							return kDrawnTexture;
+					}
+			}
+			return kStill;
+		}
+		static bool IsAbove(Object a_node, Object a_object)
+		{
+			int level = 0;
+			for (Object node = Parent(a_object); node && level < 256; node = Parent(node), ++level)
+				if (node == a_node)
+					return true;
+			return false;
+		}
+		static const void* FadeNodeOf(Object a_object)
+		{
+			const void* const property = At<const void*>(a_object, 0x128);
+			return property ? At<const void*>(property, 0x60) : nullptr;
+		}
+		/// The diffuse texture (NiSourceTexture) if the shape is alpha tested.
+		static const void* AlphaTexture(Object a_object, const void* a_property)
+		{
+			const void* const alpha = At<const void*>(a_object, 0x120);
+			const void* const material = At<const void*>(a_property, 0x78);
+			return alpha && material && At<std::uint16_t>(alpha, 0x30) & 0x200 ? At<const void*>(material, 0x48) : nullptr;
+		}
+		static bool IsLighting(const void* a_property)
+		{
+			// The answer belongs to the class, and there are few.
+			static std::vector<std::pair<const void*, bool>> known;
+			const void* const table = At<const void*>(a_property, 0);
+			for (const auto& [seen, lighting] : known)
+				if (seen == table)
+					return lighting;
+			bool lighting = false;
+			for (const void* rtti = Ask(a_property, 2); rtti && !lighting; rtti = At<const void*>(rtti, 0x08))
+				lighting = rtti == classes.lightingRtti;
+			known.emplace_back(table, lighting);
+			return lighting;
+		}
+
+		void ReadNode(Object a_object, NodeState& io_state) const
+		{
+			io_state.table = At<const void*>(a_object, 0);
+			io_state.flags = At<std::uint32_t>(a_object, 0xF4) & (kNodeFlags | (preprocess ? kPreprocessFlags : 0u));
+			if (io_state.isSwitch) {
+				io_state.active = At<std::int32_t>(a_object, 0x12C);
+				const auto kids = Kids(a_object);
+				const auto* const revisions = At<const std::int32_t*>(a_object, 0x140);
+				if (io_state.active >= 0 && static_cast<std::size_t>(io_state.active) < kids.size() && kids[io_state.active] && revisions)
+					io_state.upToDate = revisions[io_state.active] == At<std::int32_t>(a_object, 0x134);
+			}
+			if (io_state.isFade)
+				io_state.shown = At<float>(a_object, 0x130) > 0.0f && At<float>(a_object, 0x100) != 0.0f;
+			if (io_state.isMultiBound) {
+				io_state.multiBound = At<const void*>(a_object, 0x128);
+				io_state.multiBoundMode = At<std::uint32_t>(a_object, 0x130);
+				if (const void* const shape = io_state.multiBound ? At<const void*>(io_state.multiBound, 0x18) : nullptr)
+					io_state.multiBoundBox = At<std::array<float, 8>>(shape, 0x1C);
+			}
+		}
+		/// a_fadeNode: the one that is known to exist; another one is not looked into.
+		void ReadLook(Object a_object, const void* a_fadeNode, Look& o_look) const
+		{
+			std::memset(&o_look, 0, sizeof(o_look));
+			o_look.table = At<const void*>(a_object, 0);
+			o_look.flags = At<std::uint32_t>(a_object, 0xF4) & (kShapeFlags | (preprocess ? kPreprocessFlags : 0u));
+			std::memcpy(o_look.world, static_cast<const std::uint8_t*>(a_object) + 0x7C, sizeof(o_look.world));
+			o_look.bound = BoundOf(a_object);
+			o_look.drawFlags = At<std::uint8_t>(a_object, 0x109);
+			o_look.type = At<std::uint8_t>(a_object, 0x150);
+			o_look.vertexDesc = At<std::uint64_t>(a_object, 0x148);
+			o_look.triangles = At<std::uint32_t>(a_object, 0x158);
+			ReadParts(a_object, o_look);
+			o_look.mesh = At<const void*>(a_object, 0x138);
+			if (o_look.mesh) {
+				o_look.vertices = At<const void*>(o_look.mesh, 0x00);
+				o_look.indices = At<const void*>(o_look.mesh, 0x08);
+			}
+			o_look.alpha = At<const void*>(a_object, 0x120);
+			if (o_look.alpha)
+				o_look.alphaFlags = At<std::uint32_t>(o_look.alpha, 0x30) & 0x00FFFFFFu;
+			const void* const property = At<const void*>(a_object, 0x128);
+			o_look.property = property;
+			if (!property)
+				return;
+			o_look.propertyFlags = At<std::uint64_t>(property, 0x38);
+			o_look.lighting = IsLighting(property);
+			if (!o_look.lighting)
+				return;
+			o_look.effect = At<const void*>(property, 0x68);
+			o_look.effectOn = o_look.effect && At<const void*>(o_look.effect, 0x20) != nullptr;
+			o_look.fadeNode = At<const void*>(property, 0x60);
+			o_look.material = At<const void*>(property, 0x78);
+			float opacity = 1.0f;
+			if (o_look.fadeNode && o_look.fadeNode == a_fadeNode) {
+				opacity = At<float>(a_fadeNode, 0x130);
+				const auto level = At<std::uint8_t>(a_fadeNode, 0x152), state = At<std::uint8_t>(a_fadeNode, 0x153);
+				if (o_look.type == 5 || o_look.type == 6)  // their walks and draws (1413302C0, 141330760, 141330240, 1413308F0)
+					o_look.lod = static_cast<std::uint8_t>((level & 0x0F) | (state & 0x80) | ((state & 0x70) == 0x20 ? 0x10 : 0));
+				else if (o_look.flags & 1u << 27)
+					o_look.lod = static_cast<std::uint8_t>((level & 0x0F) | (state & 0x80));
+			}
+			if (o_look.material) {
+				opacity *= At<float>(o_look.material, 0x80);
+				if (o_look.alphaFlags & 0x200) {
+					std::memcpy(o_look.uv, static_cast<const std::uint8_t*>(o_look.material) + 0x0C, sizeof(o_look.uv));
+					o_look.clamp = At<std::int32_t>(o_look.material, 0x70);
+					o_look.texture = At<const void*>(o_look.material, 0x48);
+					if (const void* const data = o_look.texture ? At<const void*>(o_look.texture, 0x48) : nullptr)
+						o_look.textureData = At<const void*>(data, 0x00);
+				}
+			}
+			o_look.solid = opacity >= 1.0f;
+		}
+		static void ReadParts(Object a_object, Look& o_look)
+		{
+			switch (o_look.type) {
+			case 5:
+				std::memcpy(o_look.parts, static_cast<const std::uint8_t*>(a_object) + 0x160, 4 * sizeof(std::uint32_t));
+				break;
+			case 6:
+				o_look.partsData = At<const void*>(a_object, 0x160);
+				std::memcpy(o_look.parts, static_cast<const std::uint8_t*>(a_object) + 0x1D8, 8 * sizeof(std::uint32_t));
+				break;
+			case 7:
+				o_look.partsData = At<const void*>(a_object, 0x160);
+				o_look.parts[0] = At<std::uint32_t>(a_object, 0x168);
+				break;
+			case 8:
+				o_look.partsData = At<const void*>(a_object, 0x160);
+				o_look.parts[0] = At<std::uint32_t>(a_object, 0x168);
+				o_look.parts[1] = At<std::uint32_t>(a_object, 0x16C);
+				o_look.parts[2] = At<std::uint16_t>(a_object, 0x170);
+				if (o_look.partsData)
+					for (std::uint32_t i = 0; i < std::min(o_look.parts[0], 4096u); ++i) {  // start, triangles, on, drawn, visible
+						Mix(o_look.segments, static_cast<const std::uint8_t*>(o_look.partsData) + i * std::size_t{ 0x14 }, 0x11);
+					}
+				break;
+			default:
+				break;
+			}
+		}
+		static bool Rewritten(const Look& a_look) { return RewrittenResources::Has(a_look.vertices) || RewrittenResources::Has(a_look.indices) || RewrittenResources::Has(a_look.textureData); }
+
+		static void Mix(std::uint64_t& io_hash, const void* a_data, std::size_t a_size)
+		{
+			const auto* bytes = static_cast<const std::uint8_t*>(a_data);
+			for (; a_size >= 8; bytes += 8, a_size -= 8)
+				io_hash = std::rotl(io_hash ^ At<std::uint64_t>(bytes, 0) * 0x9E3779B97F4A7C15ull, 31) * 0xC2B2AE3D27D4EB4Full;
+			if (a_size) {
+				std::uint64_t rest = 0;
+				std::memcpy(&rest, bytes, a_size);
+				io_hash = std::rotl(io_hash ^ rest * 0x9E3779B97F4A7C15ull, 31) * 0xC2B2AE3D27D4EB4Full;
+			}
+		}
+		void Sign(Object a_object, std::uint64_t& io_hash, int a_depth) const
+		{
+			Mix(io_hash, &a_object, sizeof(a_object));
+			const std::uint32_t flags = At<std::uint32_t>(a_object, 0xF4) & (kShapeFlags | (preprocess ? kPreprocessFlags : 0u));
+			Mix(io_hash, &flags, sizeof(flags));
+			if (a_depth > 64 || Hidden(a_object) || (a_depth && Unkept(a_object)))
+				return;  // nothing below it is looked at while it is hidden: the walk does not go there either
+			if (IsShape(a_object)) {
+				Look look;
+				ReadLook(a_object, FadeNodeOf(a_object), look);
+				Mix(io_hash, &look, sizeof(look));
+				const bool written = RewrittenResources::Any() && Rewritten(look);
+				Mix(io_hash, &written, sizeof(written));
+				return;
+			}
+			NodeState state;
+			Read(a_object, state);
+			Mix(io_hash, &state.table, sizeof(state.table));
+			Mix(io_hash, &state.multiBound, sizeof(state.multiBound));
+			Mix(io_hash, state.multiBoundBox.data(), sizeof(state.multiBoundBox));
+			const std::uint32_t numbers[4] = { state.multiBoundMode, state.upToDate, static_cast<std::uint32_t>(state.active), state.shown };
+			Mix(io_hash, numbers, sizeof(numbers));
+			const Sphere bound = BoundOf(a_object);
+			Mix(io_hash, &bound, sizeof(bound));
+			for (const Object kid : Kids(a_object))
+				if (kid)
+					Sign(kid, io_hash, a_depth + 1);
+		}
+	};
+}

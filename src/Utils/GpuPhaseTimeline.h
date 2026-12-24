@@ -109,7 +109,7 @@ namespace Util
 		OpaqueObjectsProjected,    // ProjectedUV flag (directional snow / moss cover), plain technique
 
 		// The scene walk that finds the casters of a light's shadow maps (CPU only, before ShadowLocalLights draws them), and LightShadowCache's
-		// two parts: comparing the kept maps with the scene, copying / clearing / joining them.
+		// two parts: comparing the kept maps with the scene; copying, clearing, joining and checking them.
 		ShadowCollect,
 		ShadowCheck,
 		ShadowCopy,

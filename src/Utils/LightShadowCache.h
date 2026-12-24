@@ -1,6 +1,5 @@
 #pragma once
 
-#include <atomic>
 #include <cstdint>
 #include <nlohmann/json_fwd.hpp>
 #include <string>
@@ -24,15 +23,21 @@ namespace RE
  *    the light (BSShaderPropertyLightData +0x1C, read by the main view's light selection); for objects it passes by, the check sets the mark.
  *  - The draws that come (RenderPassImmediately, OnPass) are of what moves; they go to the light's map as ever. The kept map is copied under
  *    them. If something in it changed, the area is cleared and drawn again in this same frame, together with everything else that touches it.
- * Nothing is spread over frames or refreshed by age: the light's map is the one the game would have drawn, texel for texel.
+ * Nothing is spread over frames or refreshed by age: the light's map is the one the game would draw from the same position with the same
+ * radius, texel for texel. What another thread of the game changes between the comparison and the draw is caught up with in the next frame.
+ *
+ * A flickering light's map is drawn from its rest point and with a held radius (SteadyLight.h), so the flicker does not change its view. The
+ * game decides with the light as it is whether to draw it, and how bright it is.
  *
  * Lights whose view changes all the time (a carried torch) are drawn the game's way, as is everything when something is not as expected; the
- * reasons are counted (ToJson, the log line). A flickering light's map is drawn from its rest point and with a held radius (SteadyLight.h), so
- * the flicker does not change its view.
+ * reasons are counted (LightShadow::Reason).
  *
  * Self-check: without being asked, still objects are drawn once more, a few per frame, into a map of their own, which is then compared with the
- * kept one. A difference is an error: it is logged with the objects and the fields that changed, and the light is drawn the game's way until
- * the scene changes.
+ * kept one; so is the light's map after the copy, and a tile of every map the kept one joined. A difference is an error: it is logged with the
+ * objects and the fields that changed, and the light is drawn the game's way until the player is somewhere else.
+ *
+ * Parts: LightShadowRecord.h (what stands still, what to draw again), LightShadowScene.h (reading the game's scene), LightShadowGpu.h (the
+ * maps), LightShadowFlow.h (the lights through a frame, the self-check). This file and its .cpp: the hooks, the lights' views, the report.
  *
  * Render thread only, but for OnResourceWritten.
  */
@@ -62,6 +67,8 @@ namespace LightShadowCache
 	public:
 		explicit SteadyScope(RE::BSShadowLight* a_light = nullptr);
 		~SteadyScope();
+		/// The light, or one of them, was not standing there already.
+		[[nodiscard]] bool Changes() const;
 		SteadyScope(const SteadyScope&) = delete;
 		SteadyScope& operator=(const SteadyScope&) = delete;
 
@@ -72,10 +79,8 @@ namespace LightShadowCache
 	namespace detail
 	{
 		inline bool sorting = false;   // this light's draws go to different maps
-		inline std::atomic<bool> watching{ false };  // there are buffers whose contents are in a kept map
 		void SortPass(const RE::BSRenderPass* a_pass);
 		void BindTarget(ID3D11DeviceContext* a_context);
-		void NoteWrite(const ID3D11Resource* a_resource);
 	}
 	/// BSBatchRenderer::RenderPassImmediately, before the pass is drawn.
 	inline void OnPass(const RE::BSRenderPass* a_pass)
@@ -90,11 +95,7 @@ namespace LightShadowCache
 			detail::BindTarget(a_context);
 	}
 	/// UpdateSubresource / CopyResource / CopySubresourceRegion on the immediate context: a mesh or texture rewritten in place. Any thread.
-	inline void OnResourceWritten(const ID3D11Resource* a_resource)
-	{
-		if (detail::watching.load(std::memory_order_relaxed))
-			detail::NoteWrite(a_resource);
-	}
+	void OnResourceWritten(const ID3D11Resource* a_resource);
 
 	/// What happened since the last call, for the log line that ends a LightShadowWindow; empty if there is nothing to say.
 	[[nodiscard]] std::string TakeWindowText();

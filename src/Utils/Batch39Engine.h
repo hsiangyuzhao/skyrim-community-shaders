@@ -133,6 +133,8 @@ namespace Batch39Engine
 	inline constexpr float kSmallCasterSlope = 0.03f;
 	/// Passes left out by that rule during the last completed frame.
 	uint32_t SmallCastersCulledLastFrame();
+	/// Every render pass of the game goes through this file's hook (BSBatchRenderer::RenderPassImmediately).
+	bool PassHookInstalled();
 
 	// ---- 1. reflection cubemap -------------------------------------------------------------
 	/// @brief Decides which faces this RenderCubemap call draws. Returns the face mask to pass on.

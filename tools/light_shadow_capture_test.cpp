@@ -1,11 +1,12 @@
 // src/Utils/LightShadowRecord.h against real scenes: the shapes, meshes, world bounds and shadow lights of fidelity captures (read only).
-//  1  every vertex of a shape lies inside the space the record takes it to fill (EngineScene::Reach of its world bound, repeated here)
+//  1  every vertex of a shape lies inside the space the record takes it to fill (EngineScene::Reach of its world bound)
 //  2  for each shadow light of the capture: shapes leave its map a few at a time; clearing their footprints and drawing again what touches them
 //     gives the map drawn from scratch, texel for texel. Omni and hemisphere lights as the game projects them; spot lights with a cone of 90
 //     degrees. A capture does not hold the lights' directions: each light is tried in several.
 // Build (x64 Native Tools prompt, in the repo): cl /std:c++20 /EHsc /O2 /W4 /WX /nologo /I src /external:I <nlohmann include> /external:W0
 //   tools\light_shadow_capture_test.cpp && light_shadow_capture_test.exe <capture folders>
-#include "Utils/LightShadowRecord.h"
+#define NOMINMAX
+#include "Utils/LightShadowScene.h"
 
 #include <nlohmann/json.hpp>
 
@@ -23,11 +24,7 @@ namespace
 	int g_failures = 0;
 	constexpr int kSize = 512;
 
-	Sphere Reach(Sphere a_bound)
-	{
-		a_bound.r = a_bound.r > 0.0f ? a_bound.r * 1.1f + 16.0f : 1e30f;
-		return a_bound;
-	}
+	const auto Reach = EngineScene::Reach;
 
 	struct Mesh
 	{
