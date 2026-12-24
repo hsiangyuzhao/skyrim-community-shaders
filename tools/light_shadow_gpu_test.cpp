@@ -121,7 +121,7 @@ namespace
 			gpu.SetEngine(slices.Get(), targets, 4);
 			kept = gpu.Make();
 			redrawn = gpu.Make();
-			Check(kept && redrawn && gpu.Fits(*kept) && gpu.HasSlice(3) && !gpu.HasSlice(4) && gpu.Width() == size, "maps are made");
+			Check(kept && redrawn && gpu.Fits(*kept) && gpu.Width() == size, "maps are made");
 
 			CD3D11_DEPTH_STENCIL_DESC depth(D3D11_DEFAULT);
 			depth.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;

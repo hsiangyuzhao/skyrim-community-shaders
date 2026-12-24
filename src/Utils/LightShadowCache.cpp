@@ -1,5 +1,7 @@
 #include "Utils/LightShadowCache.h"
 
+#include "Features/RayTracing/SceneCoreEngine.h"
+#include "Features/RayTracing/SceneSnapshot.h"
 #include "Globals.h"
 #include "Utils/Batch39Engine.h"
 #include "Utils/D3D.h"
@@ -9,6 +11,7 @@
 #include "Utils/LightShadowFlow.h"
 #include "Utils/LightShadowGpu.h"
 #include "Utils/LightShadowScene.h"
+#include "Utils/LightShadowSteady.h"
 #include "Utils/SteadyLight.h"
 
 #include <nlohmann/json.hpp>
@@ -28,7 +31,8 @@ namespace LightShadowCache
 					  offsetof(RE::BSShaderProperty, lightData) == 0x70 && offsetof(RE::BSShaderProperty, material) == 0x78);
 		static_assert(offsetof(RE::BSShaderPropertyLightData, unk1C) == 0x1C && offsetof(RE::NiAlphaProperty, alphaFlags) == 0x30 && offsetof(RE::NiAlphaProperty, alphaThreshold) == 0x32);
 		static_assert(offsetof(RE::NiSourceTexture, rendererTexture) == 0x48 && offsetof(RE::BSGraphics::Texture, texture) == 0x00);
-		static_assert(offsetof(RE::BSGraphics::TriShape, vertexBuffer) == 0x00 && offsetof(RE::BSGraphics::TriShape, indexBuffer) == 0x08);
+		static_assert(offsetof(RE::BSGraphics::TriShape, vertexBuffer) == 0x00 && offsetof(RE::BSGraphics::TriShape, indexBuffer) == 0x08 &&
+					  offsetof(RE::BSGraphics::TriShape, vertexDesc) == 0x10 && offsetof(RE::BSGraphics::TriShape, rawVertexData) == 0x20);
 		static_assert(offsetof(RE::NiRTTI, baseRTTI) == 0x08 && offsetof(RE::TESForm, formID) == 0x14 && offsetof(RE::TESForm, formType) == 0x1A &&
 					  static_cast<int>(RE::FormType::ActorCharacter) == 62);
 		static_assert(offsetof(RE::BSMultiBoundAABB, center) == 0x1C && offsetof(RE::BSMultiBoundAABB, size) == 0x2C);
@@ -67,12 +71,12 @@ namespace LightShadowCache
 			bool known = false;
 			bool pinned = false;  ///< it stands at its rest point
 			bool spot = false;
-			const void* niLight = nullptr;  ///< compared only
+			RE::NiPointer<RE::NiLight> niLight;  ///< held: no other light can come to its address, so the same address is the same light
 			RE::NiPoint3 position;
 			float radius = 0.0f;
 		};
 		using Lights = Flow<EngineScene, ViewKey, MapGpu, Steady>;
-		Lights g_flow;
+		Lights& g_flow = *new Lights;  // never destroyed: it holds objects of the game and of D3D, which are gone first when the game ends
 		std::string g_notRunning = "the game's code was not looked at yet";  ///< why nothing is kept; empty: installed
 
 		const RE::BSGraphics::DepthStencilData* EngineMaps()
@@ -88,7 +92,42 @@ namespace LightShadowCache
 			return !cell ? nullptr : cell->IsInteriorCell() ? static_cast<const void*>(cell) : static_cast<const void*>(player->GetWorldspace());
 		}
 
-		std::vector<std::pair<RE::NiPointer<RE::NiLight>, std::pair<RE::NiPoint3, float>>> g_pinned;  // what SteadyScopes put aside
+		Lights::LightId IdOf(const RE::BSShadowLight* a_light) { return LightShadow::IdOf(g_flow, a_light); }
+		Lights::Light* Known(const RE::BSShadowLight* a_light) { return KnownLight(g_flow, a_light); }
+		/// The engine's list of shadow lights, as it is now.
+		template <class Visit>
+		void ForEachShadowLight(const Visit& a_visit)
+		{
+			auto* const state = globals::game::smState;
+			if (auto* const scene = state ? state->shadowSceneNode[0] : nullptr)
+				for (const auto& pointer : scene->GetRuntimeData().activeShadowLights)
+					if (auto* const light = pointer.get(); light && !light->IsDirectionalLight())
+						a_visit(light);
+		}
+		struct EngineLights
+		{
+			using Light = RE::BSShadowLight;
+			using Hold = RE::NiPointer<RE::NiLight>;
+			struct Pose
+			{
+				RE::NiPoint3 position;
+				float radius;
+				bool operator==(const Pose& a_other) const { return position == a_other.position && radius == a_other.radius; }
+			};
+			static Hold Of(Light* a_light) { return a_light->light; }
+			static Pose Read(const Hold& a_light) { return { a_light->world.translate, a_light->GetLightRuntimeData().radius.x }; }
+			static void Write(const Hold& a_light, const Pose& a_pose)
+			{
+				a_light->world.translate = a_pose.position;
+				a_light->GetLightRuntimeData().radius.x = a_pose.radius;
+			}
+			template <class Visit>
+			static void ForEachCurrent(const Visit& a_visit)
+			{
+				ForEachShadowLight(a_visit);
+			}
+		};
+		SteadyPins<EngineLights> g_pins;
 
 		void UpdateSteady(RE::BSShadowLight* a_light, Steady& io_steady)
 		{
@@ -117,22 +156,17 @@ namespace LightShadowCache
 			g_flow.BeginFrame(Seconds(), Place(), RewrittenResources::NextFrame());
 			if (const auto* maps = EngineMaps())
 				g_flow.gpu.SetEngine(reinterpret_cast<ID3D11Texture2D*>(maps->texture), reinterpret_cast<ID3D11DepthStencilView* const*>(maps->views), std::size(maps->views));
-			auto* state = globals::game::smState;
-			if (auto* scene = state ? state->shadowSceneNode[0] : nullptr)
-				for (const auto& pointer : scene->GetRuntimeData().activeShadowLights) {
-					auto* light = pointer.get();
-					if (!light || light->IsDirectionalLight())
-						continue;
-					auto& entry = g_flow.See(light);
-					auto& steady = entry.user;
-					if (steady.niLight != light->light.get() || steady.spot != light->IsSpotLight()) {  // new, or another light at the same address
-						steady = {};
-						steady.niLight = light->light.get();
-						steady.spot = light->IsSpotLight();
-						g_flow.Renew(entry);
-					}
-					UpdateSteady(light, steady);
+			ForEachShadowLight([](RE::BSShadowLight* a_light) {
+				auto& entry = g_flow.See(IdOf(a_light));
+				auto& steady = entry.user;
+				if (steady.niLight != a_light->light || steady.spot != a_light->IsSpotLight()) {  // new, or another light at the same address
+					steady = {};
+					steady.niLight = a_light->light;
+					steady.spot = a_light->IsSpotLight();
+					g_flow.Renew(entry);
 				}
+				UpdateSteady(a_light, steady);
+			});
 			if (!g_flow.AnyRecord())
 				RewrittenResources::Forget();
 		}
@@ -188,8 +222,6 @@ namespace LightShadowCache
 		/// walk with one of them would be outside that call or on another thread, and is left alone.
 		std::atomic<const void*> g_process{ nullptr };
 		DWORD g_walkThread = 0;
-		Lights::Rec* g_record = nullptr;     // null: the light is walked once more, the whole way
-		std::vector<const void*> g_handed;  // the shapes the first walk handed to the light; the second leaves them out
 
 		/// BSCullingProcess / BSParabolicCullingProcess::Process1 (vfunc 0x16): called for every object a walk comes to.
 		template <bool Parabolic>
@@ -201,14 +233,10 @@ namespace LightShadowCache
 					func(a_process, a_object, a_group);
 					return;
 				}
-				if (!g_record) {
-					func(a_process, a_object, a_group);
-					return;
-				}
-				const auto step = g_record->Enter(a_object);
+				const auto step = g_flow.Enter(a_object);
 				if (step.forward)
 					func(a_process, a_object, a_group);
-				g_record->Leave(step);
+				g_flow.Leave(step);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
@@ -218,36 +246,21 @@ namespace LightShadowCache
 		{
 			static void thunk(void* a_process, RE::NiAVObject* a_object, std::uint32_t a_group)
 			{
-				if (a_process == g_process.load(std::memory_order_relaxed) && GetCurrentThreadId() == g_walkThread) {
-					if (g_record) {
-						g_record->Append(a_object);
-						g_handed.push_back(a_object);
-					} else if (std::binary_search(g_handed.begin(), g_handed.end(), static_cast<const void*>(a_object), std::less<const void*>{})) {
-						return;  // its passes are registered: once more would reuse them while they are in the light's lists (1412C7220)
-					}
-				}
+				if (a_process == g_process.load(std::memory_order_relaxed) && GetCurrentThreadId() == g_walkThread && !g_flow.Append(a_object))
+					return;
 				func(a_process, a_object, a_group);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 		struct WalkScope
 		{
-			WalkScope(Lights::Rec* a_record, bool a_spot)
+			explicit WalkScope(bool a_spot)
 			{
 				static const void* const processes[2] = { reinterpret_cast<const void*>(REL::ID(527898).address()), reinterpret_cast<const void*>(REL::ID(527895).address()) };
-				g_record = a_record;
-				if (a_record)
-					g_handed.clear();
-				else
-					std::sort(g_handed.begin(), g_handed.end(), std::less<const void*>{});
 				g_walkThread = GetCurrentThreadId();
 				g_process.store(processes[a_spot], std::memory_order_relaxed);
 			}
-			~WalkScope()
-			{
-				g_process.store(nullptr, std::memory_order_relaxed);
-				g_record = nullptr;
-			}
+			~WalkScope() { g_process.store(nullptr, std::memory_order_relaxed); }
 			WalkScope(const WalkScope&) = delete;
 			WalkScope& operator=(const WalkScope&) = delete;
 		};
@@ -330,7 +343,7 @@ namespace LightShadowCache
 		struct Drawing
 		{
 			Lights::Light* light = nullptr;  ///< whose own map the engine is drawing, if its kept map is part of it
-			const RE::BSShadowLight* id = nullptr;
+			const RE::BSShadowLight* shadowLight = nullptr;  ///< the engine's, for the length of its call
 			std::uint32_t part = 0;
 		};
 		Drawing g_drawing;
@@ -355,7 +368,7 @@ namespace LightShadowCache
 		{
 			static void thunk(RE::BSShadowLight* a_light, RE::BSShadowLight::ShadowmapDescriptor* a_descriptor, std::uintptr_t a_lightNumber, std::uintptr_t a_flags)
 			{
-				if (auto* light = g_flow.Find(a_light); light && g_flow.UsesKeptMap(*light))
+				if (auto* light = Known(a_light); light && g_flow.UsesKeptMap(*light))
 					g_drawing = { light, a_light, static_cast<std::uint32_t>(a_descriptor - a_light->GetRuntimeData().shadowmapDescriptors.data()) };
 				func(a_light, a_descriptor, a_lightNumber, a_flags);
 				g_drawing = {};
@@ -374,7 +387,8 @@ namespace LightShadowCache
 				const auto drawing = g_drawing;
 				{
 					Util::GpuPhaseScope scope(Util::GpuScope::ShadowCopy);
-					g_flow.BeginMap(drawing.id, *drawing.light, drawing.part, drawing.id->shadowMapCount, drawing.id->GetRuntimeData().shadowmapDescriptors[0].shadowmapIndex);
+					g_flow.BeginMap(IdOf(drawing.shadowLight), *drawing.light, drawing.part, drawing.shadowLight->shadowMapCount,
+						drawing.shadowLight->GetRuntimeData().shadowmapDescriptors[0].shadowmapIndex);
 				}
 				detail::sorting = g_flow.Sorting();
 				func(a_camera, a_accumulator, a_flags, a4);
@@ -386,6 +400,22 @@ namespace LightShadowCache
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
+
+		/// EngineClasses::positions: read and decoded as ray tracing's meshes are, with the same check against the shape's bound.
+		bool Positions(const void* a_shape, std::vector<float>& o_positions)
+		{
+			auto* const shape = const_cast<RE::NiAVObject*>(static_cast<const RE::NiAVObject*>(a_shape))->AsGeometry();
+			const auto* const mesh = shape ? shape->GetGeometryRuntimeData().rendererData : nullptr;
+			const std::uint32_t count = At<std::uint16_t>(a_shape, 0x15A);
+			static RayTracingSceneCore::RawMesh raw;
+			if (!mesh || !mesh->rawVertexData || !count || RayTracingSceneCore::MeshLayout(RayTracingSceneCore::DescBits(mesh->vertexDesc), raw) != RayTracingSceneCore::MeshSkip::None)
+				return false;
+			raw.vertexBytes.resize(static_cast<std::size_t>(count) * raw.stride);
+			RayTracingSceneCore::PlaceResult placed;
+			return RayTracingSnapshot::SafeCopy(raw.vertexBytes.data(), mesh->rawVertexData, raw.vertexBytes.size()) &&
+			       RayTracingSceneCore::PlaceVertices(raw.vertexBytes.data(), count, raw.stride, raw.positionOffset, raw.fullPrecision, RayTracingSceneCore::ToXform(shape->world),
+					   RayTracingSceneCore::ToSphere(shape->worldBound), 0.0, 0.0, o_positions, true, placed);
+		}
 
 		bool IsCallTo(std::uintptr_t a_site, std::uintptr_t a_target)
 		{
@@ -405,45 +435,30 @@ namespace LightShadowCache
 	void OnResourceWritten(const ID3D11Resource* a_resource) { RewrittenResources::Note(a_resource); }
 
 	SteadyScope::SteadyScope(RE::BSShadowLight* a_light) :
-		first(g_pinned.size())
+		first(g_pins.Count())
 	{
-		const auto pin = [](const RE::BSShadowLight* a_shadowLight, const Steady& a_steady) {
-			auto* light = a_shadowLight->light.get();
-			if (!light || !a_steady.known)
-				return;
-			auto& radius = light->GetLightRuntimeData().radius.x;
-			if (!a_steady.pinned && radius == a_steady.radius)
-				return;
-			g_pinned.emplace_back(RE::NiPointer<RE::NiLight>(light), std::pair{ light->world.translate, radius });
-			if (a_steady.pinned)
-				light->world.translate = a_steady.position;
-			radius = a_steady.radius;
-		};
 		if (!Installed() || !enabled)
 			return;
-		if (a_light) {
-			if (const auto* light = g_flow.Current(a_light))
-				pin(a_light, light->user);
-		} else {
-			for (const auto& [id, light] : g_flow.Lights())
-				if (light->seen == g_flow.Frame())
-					pin(static_cast<const RE::BSShadowLight*>(id), light->user);
-		}
+		EngineLights::Pose pose;
+		const auto wanted = [&pose](const RE::BSShadowLight* a_shadowLight) -> const EngineLights::Pose* {
+			const auto* const light = Known(a_shadowLight);
+			if (!light || !light->user.known)
+				return nullptr;
+			pose = { light->user.pinned ? light->user.position : a_shadowLight->light->world.translate, light->user.radius };
+			return &pose;
+		};
+		if (a_light)
+			g_pins.Pin(a_light, wanted);
+		else
+			g_pins.PinAll(wanted);
 	}
-	SteadyScope::~SteadyScope()
-	{
-		for (; g_pinned.size() > first; g_pinned.pop_back()) {
-			const auto& [light, before] = g_pinned.back();
-			light->world.translate = before.first;
-			light->GetLightRuntimeData().radius.x = before.second;
-		}
-	}
-	bool SteadyScope::Changes() const { return g_pinned.size() > first; }
+	SteadyScope::~SteadyScope() { g_pins.Release(first); }
+	bool SteadyScope::Changes() const { return g_pins.Count() > first; }
 
 	void Collect(RE::BSShadowLight* a_light, uint32_t* a_lightNumber, uint32_t a_selected, void* a_objects, Walk a_walk)
 	{
 		const SteadyScope steady(a_light);
-		auto* const light = g_flow.Current(a_light);
+		auto* const light = Known(a_light);
 		const auto refuse = [&](Reason a_why) {
 			g_flow.Refuse(light, a_why);
 			a_walk(a_light, a_lightNumber, a_selected, a_objects);
@@ -474,29 +489,22 @@ namespace LightShadowCache
 			Util::GpuPhaseScope scope(Util::GpuScope::ShadowCheck);
 			const double start = Seconds();
 			RewrittenResources::Take();
-			walk = g_flow.Prepare(a_light, *light, request);
+			walk = g_flow.Prepare(IdOf(a_light), *light, request);
 			timeline->NoteLightCheck(static_cast<float>((Seconds() - start) * 1000.0), light->cache.ThisFrame().kept);
 		}
 		if (walk == Lights::Walk::kPlain) {
 			a_walk(a_light, a_lightNumber, a_selected, a_objects);
 			return;
 		}
+		// Twice if the first walk found that more has to be drawn. What it handed over stays registered (nothing at the start of a walk takes it
+		// back: 1412CC6A0 is empty, 1412D7200 and 140D51100 touch the culling process only).
 		const std::uint32_t number = *a_lightNumber;
-		{
-			WalkScope scope(&light->cache.record, light->user.spot);
-			a_walk(a_light, a_lightNumber, a_selected, a_objects);
-		}
-		if (!g_flow.AfterWalk(a_light, *light)) {
-			// Walked once more, the whole way, for what the first walk passed by. What that one handed over stays registered (nothing at the start
-			// of a walk takes it back: 1412CC6A0 is empty, 1412D7200 and 140D51100 touch the culling process only).
-			timeline->NoteLightCheck(0.0f, false);
+		do {
 			*a_lightNumber = number;
-			WalkScope scope(nullptr, light->user.spot);
+			WalkScope scope(light->user.spot);
 			a_walk(a_light, a_lightNumber, a_selected, a_objects);
-			return;
-		}
-		if (static bool said = false; g_flow.Missed() && !std::exchange(said, true))
-			logger::warn("[LightShadows] Light {}: {} objects appeared between the check and the walk (drawn all the same; said once)", fmt::ptr(a_light), g_flow.Missed());
+		} while (g_flow.AfterWalk(IdOf(a_light), *light) != Lights::Walk::kDone);
+		timeline->NoteLightCheck(0.0f, light->cache.ThisFrame().kept);
 	}
 
 	void SetupResources()
@@ -517,7 +525,7 @@ namespace LightShadowCache
 
 	bool Installed() { return g_notRunning.empty(); }
 
-	void InstallHooks()
+	void InstallHooks(const char* a_obstacle)
 	{
 		const auto refuse = [](const char* a_why) {
 			g_notRunning = a_why;
@@ -525,6 +533,8 @@ namespace LightShadowCache
 		};
 		if (REL::Module::IsVR() || REL::Module::get().version() != SKSE::RUNTIME_SSE_1_5_97)
 			return refuse("not Skyrim SE 1.5.97");
+		if (a_obstacle)
+			return refuse(a_obstacle);
 		if (!Batch39Engine::PassHookInstalled())
 			return refuse("the hook on the game's render passes is not in place");
 		const auto slot = [](REL::VariantID a_table, std::size_t a_index) { return reinterpret_cast<const std::uintptr_t*>(a_table.address())[a_index]; };
@@ -549,6 +559,7 @@ namespace LightShadowCache
 		classes.meshLodWalk = REL::ID(101664).address();
 		classes.lodPartsWalk = REL::ID(101673).address();
 		classes.lightingRtti = REL::Relocation<const RE::NiRTTI*>{ RE::BSLightingShaderProperty::Ni_RTTI }.get();
+		classes.positions = &Positions;
 		g_flow.log = [](bool a_error, const std::string& a_text) {
 			if (a_error)
 				logger::error("[LightShadows] {}", a_text);
@@ -584,6 +595,27 @@ namespace LightShadowCache
 					text += std::format(" {} {}", a_names[i], a_numbers[i]);
 			return text.empty() ? " none" : text;
 		}
+		/// What the self-check found in this session, or why it is not running.
+		std::string SelfCheckText(const Lights::Now& a_now)
+		{
+			std::string text = Lights::Verdict(g_flow.total);
+			if (!Installed())
+				text = std::format("not running ({})", g_notRunning);
+			else if (!enabled)
+				text = "not running now (switched off); before that: " + text;
+			else if (!a_now.lights)
+				text = "not running now (no light has a kept map); before that: " + text;
+			return text;
+		}
+		/// Of each light with a kept map: how many rounds of the self-check its present record passed.
+		std::string RoundsPerLight()
+		{
+			std::string text;
+			for (const auto& [id, light] : g_flow.Lights())
+				if (light->walk + 1 >= g_flow.Frame() && light->why == Reason::kCount)
+					text += std::format(" {}", light->Rounds());
+			return text.empty() ? " none" : text;
+		}
 		template <class Names, class Numbers>
 		nlohmann::json Table(const Names& a_names, const Numbers& a_numbers)
 		{
@@ -601,29 +633,30 @@ namespace LightShadowCache
 		if (!Installed())
 			return std::format("kept maps and their self-check are not running: {}", g_notRunning);
 		const auto now = g_flow.Look();
-		return std::format("kept maps: {} lights now, {} still objects, {} that moved a moment ago, never kept:{}; {} light-frames with a kept map, {} maps drawn whole, {} parts drawn again, "
-						   "{} still draws; self-check: {} rounds passed, {} given up, {} empty, {} FAILED, {} of {} lights checked, {} draws; {:.0f} MB; drawn the game's way:{}",
-			now.lights, now.still, now.moving, List(EngineScene::kWhyNames, now.unkept), s.keptFrames, s.wholeMaps, s.parts, s.stillDraws, s.rounds, s.disturbed, s.empty, s.differences,
-			now.checked, now.lights, s.probeDraws, Megabytes(now), List(kReasonNames, s.plain));
+		return std::format("kept maps: {} lights now, {} still objects ({} of unknown size), {} moving or just moved, never kept:{}; {} light-frames with a kept map, {} maps drawn whole, "
+						   "{} parts drawn again, {} still draws, {} second walks; self-check in this session: {}; since the last line: {} rounds passed, {} inconsistencies, rounds that say "
+						   "nothing:{}{}; rounds passed by the lights' present maps:{}; {} draws; {:.0f} MB; drawn the game's way:{}",
+			now.lights, now.still, now.unmeasured, now.moving, List(EngineScene::kWhyNames, now.unkept), s.keptFrames, s.wholeMaps, s.parts, s.stillDraws, s.secondWalks,
+			SelfCheckText(now), s.rounds, s.unexplained,
+			List(kVoidNames, s.voided), s.voided[static_cast<std::size_t>(Void::kObjectChanged)] ? " (last: " + g_flow.lastVoid + ")" : "", RoundsPerLight(), s.probeDraws, Megabytes(now),
+			List(kReasonNames, s.plain));
 	}
 
 	std::string StatusLine(bool& o_wrong)
 	{
 		const auto& total = g_flow.total;
-		o_wrong = total.differences != 0;
+		o_wrong = total.unexplained != 0;
 		if (!Installed())
-			return std::format("Kept light shadow maps: not running ({}). The self-check is not running either.", g_notRunning);
+			return std::format("Kept light shadow maps: not running. Self-check: {}", SelfCheckText({}));
 		const auto now = g_flow.Look();
-		std::string text = std::format("Kept light shadow maps: {} lights, {} still objects, {} that moved a moment ago", now.lights, now.still, now.moving);
+		std::string text = std::format("Kept light shadow maps: {} lights, {} still objects, {} moving or just moved", now.lights, now.still, now.moving);
 		text += std::format("\n  drawn every frame:{}", List(EngineScene::kWhyNames, now.unkept));
 		text += std::format("\n  lights drawn the game's way:{}", List(kReasonNames, now.plain));
-		if (total.differences)
-			text += std::format("\n  SELF-CHECK FAILED {} times (details in CommunityShaders.log): {}", total.differences, g_flow.lastDifference);
-		else if (!total.rounds)
-			text += "\n  self-check: no round finished yet";
-		else
-			text += std::format("\n  self-check: {} rounds, no difference", total.rounds);
-		return text + std::format("; {} of {} lights checked", now.checked, now.lights);
+		text += std::format("\n  self-check: {}", SelfCheckText(now));
+		if (o_wrong)
+			text += std::format("\n    last (more in CommunityShaders.log): {}", g_flow.lastUnexplained);
+		text += std::format("\n  {} of {} lights' present maps checked; rounds passed per light:{}", now.checked, now.lights, RoundsPerLight());
+		return text + std::format("\n  rounds that say nothing:{}", List(kVoidNames, total.voided));
 	}
 
 	nlohmann::json ToJson()
@@ -636,8 +669,8 @@ namespace LightShadowCache
 			if (light->walk + 1 < g_flow.Frame())
 				continue;
 			pinned += light->user.pinned;
-			lights.push_back({ { "light", std::format("{}", id) }, { "spot", light->user.spot }, { "kept", light->why == Reason::kCount },
-				{ "why_not", light->why == Reason::kCount ? "" : kReasonNames[static_cast<std::size_t>(light->why)] }, { "self_check_rounds", light->rounds } });
+			lights.push_back({ { "light", std::format("{:X}", static_cast<std::uintptr_t>(id)) }, { "spot", light->user.spot }, { "kept", light->why == Reason::kCount },
+				{ "why_not", light->why == Reason::kCount ? "" : kReasonNames[static_cast<std::size_t>(light->why)] }, { "self_check_rounds", light->Rounds() } });
 		}
 		return {
 			{ "installed", Installed() },
@@ -645,7 +678,8 @@ namespace LightShadowCache
 			{ "enabled", enabled },
 			{ "lights_kept", now.lights },
 			{ "still_objects", now.still },
-			{ "moved_a_moment_ago", now.moving },
+			{ "still_objects_of_unknown_size", now.unmeasured },
+			{ "moving_or_just_moved", now.moving },
 			{ "never_kept", Table(EngineScene::kWhyNames, now.unkept) },
 			{ "nodes", now.nodes },
 			{ "flicker_pinned_lights", pinned },
@@ -660,14 +694,21 @@ namespace LightShadowCache
 					{ "still_draws", total.stillDraws },
 					{ "copies", total.copies },
 					{ "joins", total.joins },
+					{ "second_walks", total.secondWalks },
 				} },
-			{ "self_check_rounds", total.rounds },
-			{ "self_check_given_up", total.disturbed },
-			{ "self_check_empty", total.empty },
-			{ "self_check_lights_checked", now.checked },
-			{ "self_check_draws", total.probeDraws },
-			{ "self_check_mismatch", total.differences },
-			{ "last_difference", g_flow.lastDifference },
+			{ "self_check",
+				{
+					{ "running", Installed() && enabled && now.lights },
+					{ "verdict", SelfCheckText(now) },
+					{ "rounds_passed", total.rounds },
+					{ "unexplained", total.unexplained },
+					{ "last_unexplained", g_flow.lastUnexplained },
+					{ "lights_given_up", total.failures },
+					{ "rounds_that_say_nothing", Table(kVoidNames, total.voided) },
+					{ "last_object_changed", g_flow.lastVoid },
+					{ "lights_checked", now.checked },
+					{ "draws", total.probeDraws },
+				} },
 		};
 	}
 }

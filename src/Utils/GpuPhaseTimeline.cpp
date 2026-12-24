@@ -483,17 +483,19 @@ namespace Util
 		stl::write_vfunc<0xA, BSShadowParabolicLight_RenderShadowmaps>(RE::VTABLE_BSShadowParabolicLight[0]);
 
 		// The scene walks, on the one version they were read off, while the slots still hold the engine's own functions.
+		const char* walksTaken = nullptr;
 		if (!REL::Module::IsVR() && REL::Module::get().version() == SKSE::RUNTIME_SSE_1_5_97) {
 			const auto slot = [](REL::VariantID a_table) { return reinterpret_cast<const uintptr_t*>(a_table.address())[0x9]; };
 			if (slot(RE::VTABLE_BSShadowFrustumLight[0]) == REL::ID(101612).address() && slot(RE::VTABLE_BSShadowParabolicLight[0]) == REL::ID(101623).address()) {
 				stl::write_vfunc<0x9, BSShadowLight_Cull<true>>(RE::VTABLE_BSShadowFrustumLight[0]);
 				stl::write_vfunc<0x9, BSShadowLight_Cull<false>>(RE::VTABLE_BSShadowParabolicLight[0]);
 				GetSingleton()->lightCollectHooks = true;
-				LightShadowCache::InstallHooks();
 			} else {
+				walksTaken = "the lights' scene walk is hooked by another plugin";
 				logger::warn("[GpuPhaseTimeline] The lights' scene walk is hooked by something else; its time is not measured");
 			}
 		}
+		LightShadowCache::InstallHooks(walksTaken);
 
 		// (batch 37a) Per-shadow-map brackets. The offsets were read off SkyrimSE.exe 1.5.97
 		// only, so anything else keeps the per-draw classification (same rows, but the clear

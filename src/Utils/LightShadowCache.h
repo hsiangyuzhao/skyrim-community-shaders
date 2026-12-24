@@ -18,9 +18,10 @@ namespace RE
  *
  * The game walks the scene for every shadow-casting light in every frame and draws everything the light reaches. Here each light has a kept map
  * with the image of everything that stands still. In a frame:
- *  - Collect() (the one hook on the light's scene walk, BSShadowLight vfunc 0x09) compares what is in the kept map with the scene, field by
- *    field (LightShadowRecord.h), and lets the engine's walk pass by what has not changed. The engine's walk also marks each object as lit by
- *    the light (BSShaderPropertyLightData +0x1C, read by the main view's light selection); for objects it passes by, the check sets the mark.
+ *  - Collect() (the one hook on the light's scene walk, BSShadowLight vfunc 0x09) compares what is in the kept map with the scene, shape by
+ *    shape and field by field (LightShadowRecord.h), and lets the engine's walk pass by what has not changed. The engine's walk also marks each
+ *    object as lit by the light (BSShaderPropertyLightData +0x1C, read by the main view's light selection); shapes it passes by get the mark
+ *    from here, after the walk.
  *  - The draws that come (RenderPassImmediately, OnPass) are of what moves; they go to the light's map as ever. The kept map is copied under
  *    them. If something in it changed, the area is cleared and drawn again in this same frame, together with everything else that touches it.
  * Nothing is spread over frames or refreshed by age: the light's map is the one the game would draw from the same position with the same
@@ -33,11 +34,13 @@ namespace RE
  * reasons are counted (LightShadow::Reason).
  *
  * Self-check: without being asked, still objects are drawn once more, a few per frame, into a map of their own, which is then compared with the
- * kept one; so is the light's map after the copy, and a tile of every map the kept one joined. A difference is an error: it is logged with the
- * objects and the fields that changed, and the light is drawn the game's way until the player is somewhere else.
+ * kept one; so is the light's map after the copy, and a tile of every map the kept one joined. What nothing explains is counted and logged
+ * from the first time on, with the objects and the fields that changed, and shown as long as the session lasts; the light is then drawn the
+ * game's way until the player is somewhere else (LightShadowFlow.h). A round that something disturbed says nothing and is counted apart.
  *
  * Parts: LightShadowRecord.h (what stands still, what to draw again), LightShadowScene.h (reading the game's scene), LightShadowGpu.h (the
- * maps), LightShadowFlow.h (the lights through a frame, the self-check). This file and its .cpp: the hooks, the lights' views, the report.
+ * maps), LightShadowFlow.h (the lights through a frame, the self-check), LightShadowSteady.h (lights held at rest for a while). This file and
+ * its .cpp: the hooks, the lights' views, the report.
  *
  * Render thread only, but for OnResourceWritten.
  */
@@ -47,7 +50,8 @@ namespace LightShadowCache
 	inline bool enabled = true;
 
 	/// Once, with GpuPhaseTimeline's hooks. Nothing is installed on another version or if a site does not look as expected.
-	void InstallHooks();
+	/// a_obstacle: why it cannot be done, if the caller knows.
+	void InstallHooks(const char* a_obstacle = nullptr);
 	/// Compiles the shaders (load time).
 	void SetupResources();
 	[[nodiscard]] bool Installed();

@@ -4853,9 +4853,10 @@ void PerformanceOverlay::DrawViewOptions()
 			// TEMPORARY: goes once the kept maps are accepted.
 			ImGui::Checkbox("Light shadows: keep still objects (temporary)", &LightShadowCache::enabled);
 			if (auto _tt = Util::HoverTooltipWrapper())
-				ImGui::TextUnformatted("On (default): what stands still stays in a kept shadow map per light; only what moves is drawn every frame. Something that starts\n"
-									   "to move is taken out in the same frame. Lights that do not flicker must look the same either way. The shadows of a flickering\n"
-									   "light (candles, fires) stand still while its brightness flickers; with this off they tremble with it.\n"
+				ImGui::TextUnformatted("On (default): what stands still stays in a kept shadow map per light. Drawn every frame: what moves or did half a second ago,\n"
+									   "characters, and what cannot be told to stand still (counted by reason in the overlay). Something that starts to move is taken\n"
+									   "out in the same frame. Lights that do not flicker must look the same either way. The shadows of a flickering light (candles,\n"
+									   "fires) stand still while its brightness flickers; with this off they tremble with it.\n"
 									   "Off: the game draws every object into every light's shadow map in every frame. Takes effect at once, not saved.");
 			ImGui::TreePop();
 		}

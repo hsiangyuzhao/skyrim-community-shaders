@@ -10,8 +10,10 @@
 #include <atomic>
 #include <bit>
 #include <format>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -112,6 +114,8 @@ namespace LightShadow
 		std::uintptr_t billboardWalk = 0;  ///< the children, turned towards the camera by the main view's walk on another thread
 		std::uintptr_t shapeWalk = 0, segmentsWalk = 0, meshLodWalk = 0, lodPartsWalk = 0;
 		const void* lightingRtti = nullptr;  ///< NiRTTI of BSLightingShaderProperty
+		/// The vertices of a shape in its own coordinates, three numbers each, from the engine's copy. False: they are not known.
+		bool (*positions)(const void* a_shape, std::vector<float>& o_positions) = nullptr;
 	};
 
 	/// What is compared is what decides, in the engine's code, whether a light's scene walk goes to an object (BSCullingProcess::Process1
@@ -132,7 +136,7 @@ namespace LightShadow
 		enum Why : std::uint8_t
 		{
 			kStill = LightShadow::kMayBeStill,
-			kOwnWalk = LightShadow::kOwnWalk,  ///< a class with a walk of its own (decals, ShadowSceneNode, another plugin's)
+			kOwnWalk = LightShadow::kOwnWalk,  ///< from a node with a walk of its own (decals, ShadowSceneNode, another plugin's), or a shape with one
 			kBillboard,
 			kCharacter,
 			kSkinned,
@@ -162,6 +166,7 @@ namespace LightShadow
 		struct NodeState
 		{
 			const void* table = nullptr;
+			const void* reference = nullptr;       ///< what it is the 3D of
 			const void* multiBound = nullptr;
 			std::array<float, 8> multiBoundBox{};  ///< centre and size
 			std::uint32_t multiBoundMode = 0;
@@ -182,6 +187,7 @@ namespace LightShadow
 			const void* mesh;
 			const void* vertices;
 			const void* indices;
+			const void* skin;
 			const void* material;
 			const void* fadeNode;
 			const void* effect;
@@ -207,6 +213,14 @@ namespace LightShadow
 			std::uint8_t lighting;    ///< a BSLightingShaderProperty (nothing else casts in a light's map)
 		};
 		static_assert(std::is_trivially_copyable_v<Look>);
+		/// The space the vertices of a mesh fill, in its own coordinates. Measured from the engine's copy of them, a number of vertices per frame.
+		struct Extent
+		{
+			bool known = false;
+			bool never = false;         ///< there is no copy, or it does not hold any more: the mesh may be anywhere
+			std::uint32_t version = 1;
+			Sphere sphere;
+		};
 		struct ShapeState
 		{
 			Look look{};
@@ -214,6 +228,7 @@ namespace LightShadow
 			// themselves are not held.)
 			winrt::com_ptr<ID3D11Buffer> vertices, indices;
 			winrt::com_ptr<ID3D11Resource> texture;
+			std::shared_ptr<Extent> extent;  ///< shared by all shapes with these vertices
 		};
 
 		// ---- Record's questions --------------------------------------------------------------------------------------------------------------
@@ -227,13 +242,90 @@ namespace LightShadow
 			return { data, data ? At<std::uint16_t>(a_object, 0x122) : std::size_t{ 0 } };
 		}
 		static Sphere BoundOf(Object a_object) { return At<Sphere>(a_object, 0xE4); }
-		static Sphere BoundOf(const ShapeState& a_state) { return a_state.look.bound; }
-		/// The space a shape is taken to fill: its bound, with room for one that is too tight. A shape whose bound was never made (radius 0:
-		/// under a switch node that was not on it) may be anywhere.
-		static Sphere Reach(Sphere a_bound)
+
+		/// The space a shape's image comes from: around its vertices and the engine's bound, which may be too small or never made. Anywhere
+		/// (radius 1e30) while its vertices are not measured.
+		static Sphere Space(const ShapeState& a_state) { return SpaceOf(a_state.extent.get(), a_state.look.world, a_state.look.bound); }
+		/// ... of a shape as it is now.
+		static Sphere SpaceNow(Object a_object)
 		{
-			a_bound.r = a_bound.r > 0.0f ? a_bound.r * 1.1f + 16.0f : 1e30f;
-			return a_bound;
+			float world[13];
+			std::memcpy(world, static_cast<const std::uint8_t*>(a_object) + 0x7C, sizeof(world));
+			const void* const mesh = At<const void*>(a_object, 0x138);
+			const auto extent = mesh ? Find(At<const void*>(mesh, 0x00), At<std::uint16_t>(a_object, 0x15A)) : nullptr;
+			return SpaceOf(extent.get(), world, BoundOf(a_object));
+		}
+		static std::uint32_t SpaceVersion(const ShapeState& a_state) { return a_state.extent ? a_state.extent->version : 0; }
+		static bool Measured(const ShapeState& a_state) { return a_state.extent && a_state.extent->known; }
+		/// Measures a shape's mesh if that has not been done and this frame has vertices left (else false). Of a shape that has just been compared.
+		static bool Measure(Object a_object, const ShapeState& a_state)
+		{
+			auto* const extent = a_state.extent.get();
+			if (!extent || extent->known || extent->never)
+				return true;
+			if (verticesLeft <= 0)
+				return false;
+			static std::vector<float> positions;
+			extent->known = classes.positions && classes.positions(a_object, positions) && Around(positions, extent->sphere);
+			extent->never = !extent->known;
+			++extent->version;
+			verticesLeft -= static_cast<int>(At<std::uint16_t>(a_object, 0x15A));
+			return true;
+		}
+		/// A sphere around points. False: there are none, or they are no numbers.
+		static bool Around(std::span<const float> a_points, Sphere& o_sphere)
+		{
+			if (a_points.size() < 3)
+				return false;
+			float low[3] = { a_points[0], a_points[1], a_points[2] }, high[3] = { low[0], low[1], low[2] };
+			for (std::size_t i = 3; i + 2 < a_points.size(); i += 3)
+				for (std::size_t k = 0; k < 3; ++k)
+					low[k] = std::min(low[k], a_points[i + k]), high[k] = std::max(high[k], a_points[i + k]);
+			const float centre[3] = { (low[0] + high[0]) * 0.5f, (low[1] + high[1]) * 0.5f, (low[2] + high[2]) * 0.5f };
+			float most = 0.0f;
+			bool finite = true;
+			for (std::size_t i = 0; i + 2 < a_points.size(); i += 3) {
+				const float d[3] = { a_points[i] - centre[0], a_points[i + 1] - centre[1], a_points[i + 2] - centre[2] };
+				const float square = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+				finite &= square >= 0.0f && square < 1e20f;
+				most = std::max(most, square);
+			}
+			o_sphere = { centre[0], centre[1], centre[2], std::sqrt(most) };
+			return finite;
+		}
+		/// Around a_sphere (in a shape's own coordinates) placed in the world, and around the shape's bound. a_world: rotation (row by row),
+		/// translation, scale.
+		static Sphere Place(const Sphere& a_sphere, const float (&a_world)[13], const Sphere& a_bound)
+		{
+			const auto& s = a_sphere;
+			const float* const m = a_world;
+			float square = 0.0f, off = 0.0f;  // of the rotation: how long it makes a vector at most
+			for (int r = 0; r < 3; ++r)
+				for (int k = r; k < 3; ++k) {
+					const float dot = m[r * 3] * m[k * 3] + m[r * 3 + 1] * m[k * 3 + 1] + m[r * 3 + 2] * m[k * 3 + 2];
+					if (k == r)
+						square += dot, off = std::max(off, std::abs(dot - 1.0f));
+					else
+						off = std::max(off, std::abs(dot));
+				}
+			const float stretch = off < 1e-3f ? 1.002f : std::sqrt(square) * 1.002f, scale = m[12];
+			Sphere space{ (m[0] * s.x + m[1] * s.y + m[2] * s.z) * scale + m[9], (m[3] * s.x + m[4] * s.y + m[5] * s.z) * scale + m[10], (m[6] * s.x + m[7] * s.y + m[8] * s.z) * scale + m[11],
+				s.r * stretch * std::abs(scale) + 0.1f };
+			if (a_bound.r > 0.0f) {
+				const float d[3] = { a_bound.x - space.x, a_bound.y - space.y, a_bound.z - space.z };
+				space.r = std::max(space.r, std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + a_bound.r);
+			}
+			return space;
+		}
+		/// Vertices measured in a frame.
+		static constexpr int kVerticesPerFrame = 30000;
+		static void NewFrame()
+		{
+			verticesLeft = kVerticesPerFrame;
+			if (extents.size() > extentsKept * 2 + 256) {
+				std::erase_if(extents, [](const auto& a_pair) { return a_pair.second.expired(); });
+				extentsKept = extents.size();
+			}
 		}
 
 		std::uint8_t Unkept(Object a_object) const { return IsShape(a_object) ? UnkeptShape(a_object) : UnkeptNode(a_object); }
@@ -255,6 +347,20 @@ namespace LightShadow
 			ReadNode(a_object, now);
 			return now == a_state;
 		}
+		/// What Unkept's answer about a node depends on.
+		static void ReadClass(Object a_object, NodeState& o_state)
+		{
+			o_state = {};
+			o_state.table = At<const void*>(a_object, 0);
+			o_state.reference = At<const void*>(a_object, 0xF8);
+		}
+		static bool SameClass(Object a_object, const NodeState& a_state) { return At<const void*>(a_object, 0) == a_state.table && At<const void*>(a_object, 0xF8) == a_state.reference; }
+		static void ReadClass(Object a_object, ShapeState& o_state)
+		{
+			o_state = {};
+			o_state.look.table = At<const void*>(a_object, 0);
+		}
+		static bool SameClass(Object a_object, const ShapeState& a_state) { return At<const void*>(a_object, 0) == a_state.look.table; }
 		/// Of a shape Unkept() has nothing against.
 		void Read(Object a_object, ShapeState& o_state) const
 		{
@@ -265,6 +371,17 @@ namespace LightShadow
 			for (const void* resource : { o_state.look.vertices, o_state.look.indices, o_state.look.textureData })
 				if (resource)
 					RewrittenResources::Watch(resource);
+			const std::uint32_t vertices = At<std::uint16_t>(a_object, 0x15A);
+			o_state.extent = Find(o_state.look.vertices, vertices);
+			if (!o_state.extent) {
+				o_state.extent = std::make_shared<Extent>();
+				extents[{ o_state.look.vertices, vertices }] = o_state.extent;
+			}
+			if (RewrittenResources::Any() && RewrittenResources::Has(o_state.look.vertices) && !o_state.extent->never) {
+				o_state.extent->known = false;  // the engine's copy may be the old one
+				o_state.extent->never = true;
+				++o_state.extent->version;
+			}
 		}
 		bool Same(Object a_object, const ShapeState& a_state) const
 		{
@@ -276,23 +393,37 @@ namespace LightShadow
 				return false;
 			return !RewrittenResources::Any() || !Rewritten(now);
 		}
-		/// The state of a live node and everything below it that can become still.
-		std::uint64_t Signature(Object a_object) const
+		/// The names of what is not as it was.
+		std::string Difference(Object a_object, const ShapeState& a_state) const
 		{
-			std::uint64_t hash = 0;
-			Sign(a_object, hash, 0);
-			return hash | 1;
+			if (At<const void*>(a_object, 0) != a_state.look.table)
+				return "class";
+			Look now;
+			ReadLook(a_object, a_state.look.fadeNode, now);
+			struct Field
+			{
+				const char* name;
+				std::size_t offset, size;
+			};
+#define LOOK_FIELD(a_name, a_member) Field{ a_name, offsetof(Look, a_member), sizeof(Look::a_member) }
+			static constexpr Field fields[] = { LOOK_FIELD("alpha property", alpha), LOOK_FIELD("shader property", property), LOOK_FIELD("mesh", mesh), LOOK_FIELD("vertices", vertices),
+				LOOK_FIELD("indices", indices), LOOK_FIELD("skin", skin), LOOK_FIELD("material", material), LOOK_FIELD("fade node", fadeNode), LOOK_FIELD("effect", effect), LOOK_FIELD("texture", texture),
+				LOOK_FIELD("texture data", textureData), LOOK_FIELD("parts", partsData), LOOK_FIELD("texture placement", uv), LOOK_FIELD("vertex layout", vertexDesc), LOOK_FIELD("shader flags", propertyFlags),
+				LOOK_FIELD("segments", segments), LOOK_FIELD("part sizes", parts), LOOK_FIELD("texture clamp", clamp), LOOK_FIELD("alpha flags", alphaFlags), LOOK_FIELD("transform", world), LOOK_FIELD("bound", bound),
+				LOOK_FIELD("triangles", triangles), LOOK_FIELD("flags", flags), LOOK_FIELD("type", type), LOOK_FIELD("draw flags", drawFlags), LOOK_FIELD("level of detail", lod), LOOK_FIELD("fade", solid),
+				LOOK_FIELD("effect texture", effectOn), LOOK_FIELD("shader", lighting) };
+#undef LOOK_FIELD
+			std::string text;
+			for (const auto& field : fields)
+				if (std::memcmp(reinterpret_cast<const char*>(&now) + field.offset, reinterpret_cast<const char*>(&a_state.look) + field.offset, field.size) != 0)
+					text += (text.empty() ? "" : ", ") + std::string(field.name);
+			return !text.empty() ? text : RewrittenResources::Any() && Rewritten(now) ? "contents rewritten" : "a field, for a moment";
 		}
 		/// What 1412CA1E8 does for every shape the walk hands to the light.
 		static void Mark(Object a_object, std::uint32_t a_bit)
 		{
-			const void* property = At<const void*>(a_object, 0x128);
-			auto* const lit = property ? static_cast<std::uint8_t*>(At<void*>(property, 0x70)) : nullptr;
-			if (!lit)
-				return;
-			auto& bits = *reinterpret_cast<std::uint32_t*>(lit + 0x1C);
-			if ((bits & a_bit) != a_bit)
-				bits |= a_bit;
+			if (auto* const bits = Marks(a_object); bits && (*bits & a_bit) != a_bit)
+				*bits |= a_bit;
 		}
 
 		static void PrefetchNode(Object a_object)
@@ -307,6 +438,8 @@ namespace LightShadow
 			Fetch(a_state.look.property, 0x38);
 			Fetch(a_state.look.property, 0x70);
 			Fetch(a_state.look.material, 0x48);
+			Fetch(a_state.look.mesh, 0x00);
+			Fetch(a_state.look.alpha, 0x30);
 			Fetch(a_state.look.fadeNode, 0x130);
 		}
 
@@ -371,6 +504,30 @@ namespace LightShadow
 		}
 
 	private:
+		using MeshId = std::pair<const void*, std::uint32_t>;  // vertex buffer and number of vertices
+		struct MeshHash
+		{
+			std::size_t operator()(const MeshId& a_id) const { return static_cast<std::size_t>((reinterpret_cast<std::uintptr_t>(a_id.first) >> 4 ^ a_id.second) * 0x9E3779B97F4A7C15ull); }
+		};
+		/// Alive as long as a ShapeState holds one, and with it the buffer: no other buffer can be at the address then.
+		static inline std::unordered_map<MeshId, std::weak_ptr<Extent>, MeshHash> extents;
+		static inline std::size_t extentsKept = 0;
+		static inline int verticesLeft = kVerticesPerFrame;
+		static std::shared_ptr<Extent> Find(const void* a_vertices, std::uint32_t a_count)
+		{
+			const auto it = extents.find({ a_vertices, a_count });
+			return it != extents.end() ? it->second.lock() : nullptr;
+		}
+		static Sphere SpaceOf(const Extent* a_extent, const float (&a_world)[13], const Sphere& a_bound)
+		{
+			return a_extent && a_extent->known ? Place(a_extent->sphere, a_world, a_bound) : Sphere{ 0.0f, 0.0f, 0.0f, 1e30f };
+		}
+		static std::uint32_t* Marks(Object a_object)
+		{
+			const void* const property = At<const void*>(a_object, 0x128);
+			auto* const lit = property ? static_cast<std::uint8_t*>(At<void*>(property, 0x70)) : nullptr;
+			return lit ? reinterpret_cast<std::uint32_t*>(lit + 0x1C) : nullptr;
+		}
 		static void Fetch(const void* a_base, std::size_t a_offset) { _mm_prefetch(static_cast<const char*>(a_base) + a_offset, _MM_HINT_T0); }
 		static Object Parent(Object a_object) { return At<Object>(a_object, 0x30); }
 		/// NiObject's casts: virtual functions without arguments that answer the object or null.
@@ -494,6 +651,7 @@ namespace LightShadow
 		void ReadNode(Object a_object, NodeState& io_state) const
 		{
 			io_state.table = At<const void*>(a_object, 0);
+			io_state.reference = At<const void*>(a_object, 0xF8);
 			io_state.flags = At<std::uint32_t>(a_object, 0xF4) & (kNodeFlags | (preprocess ? kPreprocessFlags : 0u));
 			if (io_state.isSwitch) {
 				io_state.active = At<std::int32_t>(a_object, 0x12C);
@@ -524,6 +682,7 @@ namespace LightShadow
 			o_look.vertexDesc = At<std::uint64_t>(a_object, 0x148);
 			o_look.triangles = At<std::uint32_t>(a_object, 0x158);
 			ReadParts(a_object, o_look);
+			o_look.skin = At<const void*>(a_object, 0x130);
 			o_look.mesh = At<const void*>(a_object, 0x138);
 			if (o_look.mesh) {
 				o_look.vertices = At<const void*>(o_look.mesh, 0x00);
@@ -605,34 +764,6 @@ namespace LightShadow
 				std::memcpy(&rest, bytes, a_size);
 				io_hash = std::rotl(io_hash ^ rest * 0x9E3779B97F4A7C15ull, 31) * 0xC2B2AE3D27D4EB4Full;
 			}
-		}
-		void Sign(Object a_object, std::uint64_t& io_hash, int a_depth) const
-		{
-			Mix(io_hash, &a_object, sizeof(a_object));
-			const std::uint32_t flags = At<std::uint32_t>(a_object, 0xF4) & (kShapeFlags | (preprocess ? kPreprocessFlags : 0u));
-			Mix(io_hash, &flags, sizeof(flags));
-			if (a_depth > 64 || Hidden(a_object) || (a_depth && Unkept(a_object)))
-				return;  // nothing below it is looked at while it is hidden: the walk does not go there either
-			if (IsShape(a_object)) {
-				Look look;
-				ReadLook(a_object, FadeNodeOf(a_object), look);
-				Mix(io_hash, &look, sizeof(look));
-				const bool written = RewrittenResources::Any() && Rewritten(look);
-				Mix(io_hash, &written, sizeof(written));
-				return;
-			}
-			NodeState state;
-			Read(a_object, state);
-			Mix(io_hash, &state.table, sizeof(state.table));
-			Mix(io_hash, &state.multiBound, sizeof(state.multiBound));
-			Mix(io_hash, state.multiBoundBox.data(), sizeof(state.multiBoundBox));
-			const std::uint32_t numbers[4] = { state.multiBoundMode, state.upToDate, static_cast<std::uint32_t>(state.active), state.shown };
-			Mix(io_hash, numbers, sizeof(numbers));
-			const Sphere bound = BoundOf(a_object);
-			Mix(io_hash, &bound, sizeof(bound));
-			for (const Object kid : Kids(a_object))
-				if (kid)
-					Sign(kid, io_hash, a_depth + 1);
 		}
 	};
 }

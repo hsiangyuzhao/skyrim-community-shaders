@@ -83,7 +83,6 @@ namespace LightShadow
 		}
 		[[nodiscard]] int Width() const { return static_cast<int>(desc.Width); }
 		[[nodiscard]] int Height() const { return static_cast<int>(desc.Height); }
-		[[nodiscard]] bool HasSlice(std::uint32_t a_slice) const { return a_slice < sliceTargets.size() && a_slice < desc.ArraySize && sliceTargets[a_slice]; }
 
 		std::unique_ptr<Map> Make()
 		{

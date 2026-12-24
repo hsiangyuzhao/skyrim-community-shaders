@@ -1,5 +1,5 @@
 // src/Utils/LightShadowRecord.h against real scenes: the shapes, meshes, world bounds and shadow lights of fidelity captures (read only).
-//  1  every vertex of a shape lies inside the space the record takes it to fill (EngineScene::Reach of its world bound)
+//  1  every vertex of a shape lies inside the space the record takes it to fill (EngineScene::Place of the sphere around its vertices)
 //  2  for each shadow light of the capture: shapes leave its map a few at a time; clearing their footprints and drawing again what touches them
 //     gives the map drawn from scratch, texel for texel. Omni and hemisphere lights as the game projects them; spot lights with a cone of 90
 //     degrees. A capture does not hold the lights' directions: each light is tried in several.
@@ -24,8 +24,6 @@ namespace
 	int g_failures = 0;
 	constexpr int kSize = 512;
 
-	const auto Reach = EngineScene::Reach;
-
 	struct Mesh
 	{
 		std::vector<float> positions;
@@ -34,7 +32,7 @@ namespace
 	struct Shape
 	{
 		const Mesh* mesh;
-		Sphere bound;
+		Sphere bound, space;
 		float rotate[9], translate[3], scale;
 		std::string name;
 
@@ -223,39 +221,45 @@ namespace
 				shape.translate[i] = j["world"]["translate"][i];
 			shape.scale = j["world"]["scale"];
 			shape.name = j.value("shape", "") + " of " + j.value("model", "");
+			float world[13];
+			std::copy_n(shape.rotate, 9, world);
+			std::copy_n(shape.translate, 3, world + 9);
+			world[12] = shape.scale;
+			Sphere own;
+			shape.space = EngineScene::Around(shape.mesh->positions, own) ? EngineScene::Place(own, world, shape.bound) : Sphere{ 0, 0, 0, 1e30f };
 			shapes.push_back(std::move(shape));
 		}
 
 		int outsideBound = 0, outsideReach = 0, noBound = 0;
 		float worst = 0.0f;
+		double larger = 0.0;
 		for (const auto& shape : shapes) {
-			float beyond = 0.0f;
+			float beyond = 0.0f, outside = 0.0f;
 			const auto& p = shape.mesh->positions;
 			for (std::size_t i = 0; i < p.size(); i += 3) {
 				float w[3];
 				shape.World(&p[i], w);
 				const float d[3] = { w[0] - shape.bound.x, w[1] - shape.bound.y, w[2] - shape.bound.z };
 				beyond = std::max(beyond, std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - shape.bound.r);
+				const float e[3] = { w[0] - shape.space.x, w[1] - shape.space.y, w[2] - shape.space.z };
+				outside = std::max(outside, std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]) - shape.space.r);
+			}
+			if (outside > 0.0f) {
+				if (++outsideReach <= 5)
+					std::printf("FAIL %s: a vertex %.3f units outside the space of %.1f\n", shape.name.c_str(), outside, shape.space.r);
+				++g_failures;
 			}
 			if (!(shape.bound.r > 0.0f)) {
-				const Map map = MakeMap({ "shadow-omni", { shape.bound.x + 500.0f, shape.bound.y, shape.bound.z }, 1000.0f }, { 0, 0, -1 });
-				if (++noBound == 1 && !map.Of(Reach(shape.bound)).anywhere) {
-					std::printf("FAIL a shape without a bound has a footprint\n");
-					++g_failures;
-				}
+				++noBound;
 				continue;
 			}
 			outsideBound += beyond > 0.5f;
 			worst = std::max(worst, beyond);
-			if (beyond > shape.bound.r * 0.1f + 16.0f) {
-				if (++outsideReach <= 5)
-					std::printf("FAIL %s: a vertex %.1f units outside the bound of %.1f\n", shape.name.c_str(), beyond, shape.bound.r);
-				++g_failures;
-			}
+			larger += shape.space.r / shape.bound.r;
 		}
 		const auto name = a_folder.substr(a_folder.find_last_of("/\\") + 1);
-		std::printf("%s: %zu shapes (%zu never kept), %d without a bound; vertices outside the bound: %d shapes, at most %.2f units; outside its reach: %d\n", name.c_str(), shapes.size(), skipped,
-			noBound, outsideBound, worst, outsideReach);
+		std::printf("%s: %zu shapes (%zu never kept), %d without a bound; vertices outside the bound: %d shapes, at most %.2f units; outside its space: %d; the space is %.2f bounds on average\n",
+			name.c_str(), shapes.size(), skipped, noBound, outsideBound, worst, outsideReach, larger / static_cast<double>(std::max<std::size_t>(shapes.size() - noBound, 1)));
 
 		std::ifstream censusFile(a_folder + "/lights/census.json");
 		const Json census = Json::parse(censusFile);
@@ -283,7 +287,7 @@ namespace
 				std::vector<Footprint> footprints;
 				for (const auto* shape : lit) {
 					images.push_back(Draw(*shape, map, std::min(light.radius, 8000.0f)));
-					footprints.push_back(map.Of(Reach(shape->bound)));
+					footprints.push_back(map.Of(shape->space));
 				}
 				std::vector<char> in(lit.size(), 1);
 				const auto put = [&images](std::vector<std::uint16_t>& io_map, std::size_t a_shape) {

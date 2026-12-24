@@ -1,9 +1,12 @@
 // Offline proof of src/Utils/LightShadowRecord.h (and SteadyLight.h) on a model of the engine: a scene tree, its walk with the bound test, the draws,
 // and a software shadow map. No game, no device.
 //  A  every field that decides how an object looks, changed one at a time: the map of that very frame equals a map drawn from scratch
-//  B  long random sequences (move, hide, attach, detach, replace, reparent, reorder, flicker, light moves, buffer rewrites): the same, in every frame
+//  B  long random sequences (move, hide, attach, detach, free and reuse the memory, replace, reparent, reorder, flicker, light moves, buffer
+//     rewrites), most of them with things that never stop: the same, in every frame
 //  C  footprints: no texel of a shape inside a sphere lies outside the sphere's footprint, for spot, hemisphere and both halves of an omni map
-//  D  a scene at rest draws no still object again; whatever has moved, however often, is back in the kept map within a second of rest
+//  D  a scene at rest draws no still object again; whatever has moved, however often, is back in the kept map within a second of rest.
+//     In every frame of every sequence (CheckFrame): a shape that may be still, with nothing changed about it or the nodes above it for a second,
+//     is in the kept map and is not drawn, whatever its siblings do
 //  E  the marks (which light lights which shape) equal the engine's in every frame
 //  F  the self-check's probes find an image that is wrong
 //  G  SteadyLight: rest point, average, held radius
@@ -22,13 +25,16 @@
 #include <random>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace
 {
 	int g_failures = 0;
+	std::map<std::string, int> g_failed;
 	void Check(bool a_ok, const char* a_what)
 	{
-		if (!a_ok && ++g_failures <= 40)
+		if (!a_ok && ++g_failures && ++g_failed[a_what] == 1)
 			std::printf("FAIL %s\n", a_what);
 	}
 
@@ -54,9 +60,13 @@ namespace
 		// shape: the look
 		int mesh = 0, texture = 0, flags = 0, alpha = 0, lod = 0;
 		float uv = 0.0f, material = 1.0f, scale = 1.0f;
+		float spread = 1.0f;  // how far the mesh goes, in radii of the bound: more than 1 for a bound that is too tight
 		bool casts = true;
 		bool skinned = false;
 		std::uint32_t mark = 0;
+		float swell = 0.0f;       // node: its bound is larger than its children by this
+		bool freed = false;       // nobody may look at it
+		std::uint32_t serial = 0; // of the object at this address
 	};
 
 	int g_meshWrites = 0;                 // meshes rewritten in place in this frame, by id
@@ -80,53 +90,47 @@ namespace
 			int mesh = 0, texture = 0, flags = 0, alpha = 0, lod = 0;
 			float uv = 0.0f, scale = 1.0f;
 			bool solid = true, casts = true;
+			float spread = 1.0f;
+			std::shared_ptr<bool> measured;
 		};
 		/// In the engine the fields of one kind are not there in the other.
-		static void Kind(Object a_object, bool a_shape) { Check(a_object->shape == a_shape, "an object is read as what it is"); }
-		static bool IsShape(Object a_object) { return a_object->shape; }
-		static std::uint8_t Unkept(Object a_object) { return a_object->shape && a_object->skinned ? std::uint8_t{ 2 } : a_object->ownWalk && a_object->known ? kOwnWalk : kMayBeStill; }
-		static bool Hidden(Object a_object) { return a_object->hidden; }
+		static void Kind(Object a_object, bool a_shape) { Check(Alive(a_object)->shape == a_shape, "an object is read as what it is"); }
+		static Object Alive(Object a_object) { Check(!a_object->freed, "C nothing that was freed is looked at"); return a_object; }
+		static bool IsShape(Object a_object) { return Alive(a_object)->shape; }
+		static std::uint8_t Unkept(Object a_object) { return Alive(a_object)->shape && a_object->skinned ? std::uint8_t{ 2 } : a_object->ownWalk && a_object->known ? kOwnWalk : kMayBeStill; }
+		static bool Hidden(Object a_object) { return Alive(a_object)->hidden; }
 		static std::span<const Object> Kids(Object a_object) { Kind(a_object, false); return { a_object->kids.data(), a_object->kids.size() }; }
-		static Sphere BoundOf(Object a_object) { return a_object->bound; }
-		static Sphere BoundOf(const ShapeState& a_state) { return a_state.bound; }
-		static Sphere Reach(Sphere a_sphere) { return a_sphere; }
+		static Sphere BoundOf(Object a_object) { return Alive(a_object)->bound; }
+		static Sphere SpaceOf(const Sphere& a_bound, float a_size) { return { a_bound.x, a_bound.y, a_bound.z, a_bound.r * a_size + 0.01f }; }
+		static Sphere Space(const ShapeState& s) { return *s.measured ? SpaceOf(s.bound, s.scale * s.spread) : Sphere{ 0, 0, 0, 1e30f }; }
+		static Sphere SpaceNow(Object a) { Kind(a, true); return SpaceOf(a->bound, a->scale * a->spread); }
+		static std::uint32_t SpaceVersion(const ShapeState& s) { return *s.measured; }
+		static bool Measured(const ShapeState& s) { return *s.measured; }
+		static bool Measure(Object a, const ShapeState& s) { Kind(a, true); return *s.measured = ++measures % 3 == 0; }
+		static inline int measures = 0;
+		static void ReadClass(Object a, NodeState& o) { o = {}; o.kindFlags = Alive(a)->ownWalk * 2 + a->known; }
+		static bool SameClass(Object a, const NodeState& s) { return !Alive(a)->shape && s.kindFlags == a->ownWalk * 2 + a->known; }
+		static void ReadClass(Object a, ShapeState& o) { Kind(a, true); o = {}; }
+		static bool SameClass(Object a, const ShapeState&) { return Alive(a)->shape; }
+		static std::string Difference(Object a, const ShapeState&) { Alive(a); return "a field"; }
 		static void Read(Object a, NodeState& o) { Kind(a, false); o = { a->hidden, a->kindFlags, a->active, a->fade <= 0.0f }; }
-		static bool Same(Object a, const NodeState& s) { return !a->shape && a->hidden == s.hidden && a->kindFlags == s.kindFlags && a->active == s.active && (a->fade <= 0.0f) == s.fadedOut; }
-		static void Read(Object a, ShapeState& o) { Kind(a, true); o = { a->hidden, a->bound, a->mesh, a->texture, a->flags, a->alpha, a->lod, a->uv, a->scale, a->material >= 1.0f, a->casts }; }
+		static bool Same(Object a, const NodeState& s) { return !Alive(a)->shape && a->hidden == s.hidden && a->kindFlags == s.kindFlags && a->active == s.active && (a->fade <= 0.0f) == s.fadedOut; }
+		static void Read(Object a, ShapeState& o)
+		{
+			Kind(a, true);
+			o = { a->hidden, a->bound, a->mesh, a->texture, a->flags, a->alpha, a->lod, a->uv, a->scale, a->material >= 1.0f, a->casts, a->spread, std::make_shared<bool>(false) };
+		}
 		static bool Same(Object a, const ShapeState& s)
 		{
-			if (!a->shape)
+			if (!Alive(a)->shape || a->skinned || a->spread != s.spread)
 				return false;
 			Kind(a, true);
 			return a->hidden == s.hidden && std::memcmp(&a->bound, &s.bound, sizeof(Sphere)) == 0 && a->mesh == s.mesh && a->texture == s.texture && a->flags == s.flags &&
 			       a->alpha == s.alpha && a->lod == s.lod && a->uv == s.uv && a->scale == s.scale && (a->material >= 1.0f) == s.solid && a->casts == s.casts && !g_written.contains(a->mesh);
 		}
-		static std::uint64_t Signature(Object a)
-		{
-			std::uint64_t h = 1469598103934665603ull;
-			Hash(a, h);
-			return h;
-		}
-		static void Hash(Object a, std::uint64_t& h)
-		{
-			const auto mix = [&h](const auto& v) {
-				const auto* p = reinterpret_cast<const unsigned char*>(&v);
-				for (std::size_t i = 0; i < sizeof(v); ++i)
-					h = (h ^ p[i]) * 1099511628211ull;
-			};
-			mix(a);
-			mix(a->hidden), mix(a->bound), mix(a->kindFlags), mix(a->active);
-			if (a->shape)
-				mix(a->mesh), mix(a->texture), mix(a->flags), mix(a->alpha), mix(a->lod), mix(a->uv), mix(a->scale), mix(a->casts), mix(g_written.contains(a->mesh));
-			for (const auto* kid : a->kids)
-				if (kid)
-					Hash(kid, h);
-			for (const auto* effect : a->effects)
-				Hash(effect, h);
-		}
 		static void Mark(Object a, std::uint32_t a_bit)
 		{
-			const_cast<Thing*>(a)->mark |= a_bit;
+			const_cast<Thing*>(Alive(a))->mark |= a_bit;
 			++g_marks;
 		}
 		static void PrefetchNode(Object) {}
@@ -196,7 +200,8 @@ namespace
 					c /= length;
 			if (((static_cast<std::uint32_t>(i) * 2654435761u >> 7) + holes) % 5 == 0)
 				continue;  // cut out
-			a_plot(a_shape.bound.x + d[0] * a_shape.bound.r * a_shape.scale, a_shape.bound.y + d[1] * a_shape.bound.r * a_shape.scale, a_shape.bound.z + d[2] * a_shape.bound.r * a_shape.scale);
+			const float size = a_shape.bound.r * a_shape.scale * a_shape.spread;
+			a_plot(a_shape.bound.x + d[0] * size, a_shape.bound.y + d[1] * size, a_shape.bound.z + d[2] * size);
 		}
 	}
 
@@ -243,8 +248,10 @@ namespace
 	std::function<void(const Thing*)> g_inWalk;  // another thread, while the walk is at an object
 
 	/// The engine's walk (BSCullingProcess::Process1, NiNode::OnVisible): a hidden child is not come to; a_rec answers in front of every other.
-	void Walk(const Thing* a_thing, const Light& a_light, Rec* a_rec, std::vector<const Thing*>& o_shapes)
+	/// a_leaveOut: what an earlier walk of the frame handed over.
+	void Walk(const Thing* a_thing, const Light& a_light, Rec* a_rec, std::vector<const Thing*>& o_shapes, const std::set<const Thing*>* a_leaveOut = nullptr)
 	{
+		Check(!a_thing->freed, "the model does not walk to what is freed");
 		typename Rec::Step step;
 		step.forward = true;
 		if (a_rec)
@@ -253,19 +260,18 @@ namespace
 			g_inWalk(a_thing);
 		if (step.forward && Reaches(a_light, a_thing->bound)) {
 			if (a_thing->shape) {
-				o_shapes.push_back(a_thing);
-				if (a_rec)
-					a_rec->Append(a_thing);
+				if (!(a_leaveOut && a_leaveOut->contains(a_thing)) && (!a_rec || a_rec->Append(a_thing)))
+					o_shapes.push_back(a_thing);
 			} else if (a_thing->ownWalk) {
 				for (const auto* effect : a_thing->effects)
 					if (!effect->hidden)
-						Walk(effect, a_light, a_rec, o_shapes);
+						Walk(effect, a_light, a_rec, o_shapes, a_leaveOut);
 			} else if (a_thing->fade > 0.0f) {
 				const int count = static_cast<int>(a_thing->kids.size());
 				for (int n = 0; n < count; ++n) {
 					const int i = a_thing->turns && g_turned ? count - 1 - n : n;
 					if (a_thing->kids[i] && !a_thing->kids[i]->hidden && (a_thing->active < 0 || a_thing->active == i))
-						Walk(a_thing->kids[i], a_light, a_rec, o_shapes);
+						Walk(a_thing->kids[i], a_light, a_rec, o_shapes, a_leaveOut);
 				}
 			}
 		}
@@ -296,6 +302,8 @@ namespace
 		bool probing = false;
 		bool probesOn = false;
 		bool probeMismatch = false;
+		int odd = 0;                                  // probes that were not drawn as recorded though nothing changed
+		std::unordered_set<const Thing*> live;        // drawn into this frame's own map
 		Totals totals;
 		std::uint64_t rooms = 0;
 		std::function<void()> beforeWalk, beforeDraws;  // another thread of the game
@@ -324,17 +332,17 @@ namespace
 			if (beforeWalk)
 				beforeWalk();
 			std::vector<const Thing*> shapes;
-			Walk(a_root, a_light, plan.walk == Cache::Walk::kPlain ? nullptr : &rec, shapes);
-			if (!cache.EndWalk()) {
+			const bool recorded = plan.walk != Cache::Walk::kPlain;
+			Walk(a_root, a_light, recorded ? &rec : nullptr, shapes);
+			if (const auto next = recorded ? cache.AfterWalk() : Cache::Next::kDone; next != Cache::Next::kDone) {
 				// Walked again; what the first walk handed over stays, and is not handed over twice.
 				const std::set<const Thing*> handed(shapes.begin(), shapes.end());
-				std::vector<const Thing*> again;
-				Walk(a_root, a_light, nullptr, again);
-				for (const auto* shape : handed)
-					Check(std::find(again.begin(), again.end(), shape) != again.end(), "the first walk hands over nothing the engine would not");
-				std::copy_if(again.begin(), again.end(), std::back_inserter(shapes), [&handed](const Thing* a_shape) { return !handed.contains(a_shape); });
+				Walk(a_root, a_light, next == Cache::Next::kMore ? &rec : nullptr, shapes, &handed);
+				if (next == Cache::Next::kMore)
+					cache.AfterSecondWalk();
 				++totals.again;
 			}
+			live.clear();
 			for (const auto* shape : shapes)
 				const_cast<Thing*>(shape)->mark |= 1u;  // the engine marks what it is handed
 			cache.SetMap(map);
@@ -350,7 +358,6 @@ namespace
 					DrawShape(*shape, a_light, map, image);
 				return image;
 			}
-			Check(rec.Missed() == 0 || beforeWalk || g_inWalk, "nothing comes that Verify did not see");
 			++totals.keptFrames;
 			totals.paintAll += plan.paintAll;
 			totals.parts += static_cast<int>(plan.clear.size());
@@ -380,12 +387,14 @@ namespace
 					break;
 				default:
 					DrawShape(*shape, a_light, map, image);
+					live.insert(shape);
 					++totals.liveDraws;
 				}
 			}
 			Rec::Finish finish;
 			rec.FinishDraws(finish);
-			if (painted || finish.changed || !finish.wrong.empty()) {
+			odd += static_cast<int>(finish.odd.size() + finish.overlooked);
+			if (painted || !finish.changed.empty() || !finish.odd.empty() || finish.overlooked) {
 				probing = false;
 			} else if (probesOn && !probesLeft) {
 				++totals.probeRounds;
@@ -416,7 +425,9 @@ namespace
 	struct World
 	{
 		std::mt19937 rng;
-		std::vector<std::unique_ptr<Thing>> things;  // never freed while the world lives: an address is not used twice
+		std::vector<std::unique_ptr<Thing>> things;
+		std::vector<Thing*> free;  // memory that is used again
+		std::uint32_t serials = 0;
 		Thing* root = nullptr;
 		std::vector<Thing*> rooms, refs, shapes;
 
@@ -427,9 +438,30 @@ namespace
 
 		Thing* New(bool a_shape)
 		{
-			things.push_back(std::make_unique<Thing>());
-			things.back()->shape = a_shape;
-			return things.back().get();
+			Thing* thing;
+			if (!free.empty() && I(3)) {
+				thing = free.back();
+				free.pop_back();
+				*thing = {};
+			} else {
+				things.push_back(std::make_unique<Thing>());
+				thing = things.back().get();
+			}
+			thing->shape = a_shape;
+			thing->serial = ++serials;
+			return thing;
+		}
+		/// A detached thing with all below it. Its memory may be something else from now on.
+		void Free(Thing* a_thing)
+		{
+			for (const auto* kid : a_thing->kids)
+				if (kid && kid->parent == a_thing)
+					Free(const_cast<Thing*>(kid));
+			std::erase(refs, a_thing);
+			std::erase(shapes, a_thing);
+			*a_thing = {};
+			a_thing->freed = true;
+			free.push_back(a_thing);
 		}
 		static void Attach(Thing* a_parent, Thing* a_kid)
 		{
@@ -455,6 +487,7 @@ namespace
 			s->mesh = I(1000), s->texture = I(50), s->flags = I(4), s->alpha = I(3), s->lod = I(2);
 			s->casts = I(6) != 0;
 			s->skinned = I(12) == 0;
+			s->spread = I(5) == 0 ? F(1.0f, 3.0f) : 1.0f;
 			shapes.push_back(s);
 			return s;
 		}
@@ -462,19 +495,84 @@ namespace
 		{
 			auto* n = New(false);
 			const float x = F(-80, 80), y = F(-80, 80), z = F(-60, 110);
-			const int count = 1 + I(4);
-			for (int i = 0; i < count; ++i) {
-				auto* at = n;
-				if (I(4) == 0) {
-					at = New(false);
-					Attach(n, at);
-					if (I(3) == 0)
-						at->active = 0;
-				}
-				Attach(at, NewShape(x + F(-8, 8), y + F(-8, 8), z + F(-8, 8)));
-			}
+			Fill(n, x, y, z, 0);
 			refs.push_back(n);
 			return n;
+		}
+		/// Shapes and nodes of every kind below a node, mixed.
+		void Fill(Thing* a_node, float x, float y, float z, int a_depth)
+		{
+			for (int i = 1 + I(4); i > 0; --i) {
+				if (a_depth < 3 && I(4) == 0) {
+					auto* at = New(false);
+					Attach(a_node, at);
+					Fill(at, x, y, z, a_depth + 1);
+					switch (I(8)) {
+					case 0:
+					case 1: at->active = 0; break;
+					case 2: at->turns = true; break;
+					case 3:  // a walk of its own, to shapes that hang below it
+						at->ownWalk = true, at->known = I(2) == 0;
+						for (const auto* kid : at->kids)
+							if (kid && kid->shape)
+								at->effects.push_back(kid);
+						break;
+					default: break;
+					}
+				} else {
+					Attach(a_node, NewShape(x + F(-8, 8), y + F(-8, 8), z + F(-8, 8)));
+				}
+			}
+		}
+		/// Things that go on for a long time.
+		struct Habit
+		{
+			Thing* thing;
+			std::uint32_t serial;
+			int kind, period;
+			Thing* part = nullptr;
+			std::uint32_t partSerial = 0;
+		};
+		std::vector<Habit> habits;
+		static constexpr int kHabits = 9;
+		void AddHabit(int a_kind)
+		{
+			auto* ref = AnyRef(true);
+			auto* s = AnyShape();
+			auto* thing = a_kind == 0 || a_kind == 4 ? s : a_kind == 1 || a_kind == 5 || a_kind == 6 ? (s->parent ? s->parent : ref) : a_kind == 8 ? rooms[I(3)] : ref;
+			if (thing)
+				habits.push_back({ thing, thing->serial, a_kind, 1 + I(40) });
+		}
+		void Habits(std::uint32_t a_frame)
+		{
+			std::erase_if(habits, [](const Habit& h) { return h.thing->freed || h.thing->serial != h.serial; });
+			for (auto& h : habits) {
+				auto* t = h.thing;
+				const bool now = a_frame % static_cast<std::uint32_t>(h.period) == 0;
+				switch (h.kind) {
+				case 0: if (t->shape) t->scale = 0.5f + static_cast<float>(a_frame % 97) * 0.004f; break;                            // spins
+				case 1: t->swell = static_cast<float>(a_frame % 5) * 0.7f; break;                                                     // only its bound changes
+				case 2: if (a_frame % 170 < 60) Move(t, a_frame % 340 < 170 ? 0.1f : -0.1f, 0.0f, 0.0f); break;                       // starts and stops
+				case 3:                                                                                                               // something comes and goes below it
+				case 8:
+					if (!now || t->shape)
+						break;
+					if (h.part && !h.part->freed && h.part->serial == h.partSerial && h.part->parent == t) {
+						Detach(h.part);
+						Free(h.part);
+						h.part = nullptr;
+					} else {
+						auto* part = NewShape(t->bound.x, t->bound.y, t->bound.z);
+						Attach(t, part);
+						h.part = part, h.partSerial = part->serial;
+					}
+					break;
+				case 4: if (now) t->hidden = !t->hidden; break;
+				case 5: if (now && !t->shape) t->active = t->active < 0 ? 0 : -1; break;
+				case 6: if (now && !t->shape) t->kindFlags ^= 1; break;
+				case 7: if (now) t->hidden = !t->hidden; break;
+				}
+			}
 		}
 		/// A decal node as the game builds it: it hands over the shape of its effect, which hangs below another node of its own.
 		Thing* AddDecal(bool a_known)
@@ -530,6 +628,7 @@ namespace
 					if (kid->bound.r > 0.0f)
 						bound = Merge(bound, kid->bound);
 				}
+			bound.r += bound.r > 0.0f ? a_node->swell : 0.0f;
 			a_node->bound = bound;
 		}
 		Thing* AnyRef(bool a_attached)
@@ -559,7 +658,7 @@ namespace
 					Move(const_cast<Thing*>(kid), x, y, z);
 		}
 
-		static constexpr int kChanges = 22;
+		static constexpr int kChanges = 24;
 		void Change(int a_what)
 		{
 			auto* s = AnyShape();
@@ -585,16 +684,18 @@ namespace
 			case 17: s->bound.r = F(0.5f, 9.0f); break;
 			case 18: if (ref) ref->fade = ref->fade > 0.0f ? 0.0f : 1.0f; break;
 			case 19: if (s->parent && !s->parent->shape) { auto* p = s->parent; p->active = p->active < 0 ? I(static_cast<int>(p->kids.size())) : -1; } break;
+			case 22: if (ref) { Detach(ref); Free(ref); } break;
+			case 23: if (ref) { Detach(ref); Free(ref); Attach(rooms[I(3)], NewRef()); } break;  // most likely where the last one was
 			case 21:  // another object, of the other kind, at the same address
 				if (I(2) || !ref || ref->shape) {
 					auto* kid = NewShape(s->bound.x, s->bound.y, s->bound.z);
-					*s = Thing{ .bound = s->bound, .parent = s->parent };
+					*s = Thing{ .bound = s->bound, .parent = s->parent, .serial = s->serial };
 					Attach(s, kid);
 				} else {
 					for (auto* kid : ref->kids)
 						if (kid)
 							const_cast<Thing*>(kid)->parent = nullptr;
-					*ref = Thing{ .shape = true, .bound = ref->bound, .parent = ref->parent };
+					*ref = Thing{ .shape = true, .bound = ref->bound, .parent = ref->parent, .serial = ref->serial };
 					ref->mesh = I(1000);
 				}
 				break;
@@ -602,6 +703,69 @@ namespace
 			}
 		}
 	};
+
+	/// How long nothing has changed about a shape and the nodes above it (their bounds and their other children do not count), worked out from the
+	/// scene alone.
+	struct Quiet
+	{
+		struct Seen
+		{
+			std::uint64_t hash = 0;
+			double since = 0.0;
+		};
+		std::unordered_map<const Thing*, Seen> shapes;
+		std::uint32_t restarts = 0;
+		double keptSince = 0.0;
+		int checked = 0;
+
+		/// Before the frame, with the shapes the light reaches in it.
+		void Look(const std::vector<const Thing*>& a_shapes, double a_now)
+		{
+			std::unordered_map<const Thing*, Seen> next;
+			for (const auto* shape : a_shapes) {
+				std::uint64_t h = 1469598103934665603ull;
+				const auto mix = [&h](const auto&... v) { ((h = (h ^ std::hash<std::remove_cvref_t<decltype(v)>>{}(v)) * 1099511628211ull, h ^= h >> 29), ...); };
+				const Thing& s = *shape;
+				mix(s.serial, s.bound.x, s.bound.y, s.bound.z, s.bound.r, s.mesh, s.texture, s.flags, s.alpha, s.lod, s.uv, s.material >= 1.0f, s.scale, s.spread, s.casts, s.skinned);
+				if (g_written.contains(s.mesh))
+					mix(a_now);
+				bool foreign = s.skinned;
+				for (const auto* node = s.parent; node; node = node->parent) {
+					mix(node, node->serial, node->hidden, node->kindFlags, node->active, node->fade > 0.0f);
+					foreign |= node->ownWalk;
+				}
+				if (foreign)
+					continue;
+				const auto before = shapes.find(shape);
+				next[shape] = before != shapes.end() && before->second.hash == h ? before->second : Seen{ h, a_now };
+			}
+			shapes.swap(next);
+		}
+		/// Something was changed inside a frame, perhaps changed back.
+		void Touch() { shapes.clear(); }
+		/// Invariant 1, after the frame.
+		void Hold(const Rig& a_rig, double a_now)
+		{
+			if (!a_rig.cache.ThisFrame().kept || restarts != a_rig.cache.restarts)
+				keptSince = a_now, restarts = a_rig.cache.restarts;
+			if (a_now - keptSince < 1.0)
+				return;
+			std::unordered_map<const Thing*, const Rec::Shape*> entries;
+			for (const auto& entry : a_rig.cache.record.Shapes())
+				if (entry.kind != Rec::Kind::kDead)
+					entries[entry.object] = &entry;
+			for (const auto& [shape, seen] : shapes) {
+				if (a_now - seen.since < 1.0)
+					continue;
+				++checked;
+				const auto entry = entries.find(shape);
+				Check(entry != entries.end() && entry->second->kind == Rec::Kind::kStill && entry->second->reached, "invariant 1: a second without a change, and not in the kept map");
+				Check(!a_rig.live.contains(shape), "invariant 1: a second without a change, and drawn");
+			}
+		}
+	};
+	std::map<const Rig*, Quiet> g_quiet;
+	long long g_quietChecked = 0;
 
 	void ClearMarks(World& a_world)
 	{
@@ -611,10 +775,17 @@ namespace
 	void CheckFrame(World& a_world, Rig& a_rig, const Light& a_light, std::uint32_t a_frame, double a_now, const char* a_what)
 	{
 		ClearMarks(a_world);
-		const Image got = a_rig.Frame(a_world.root, a_light, a_frame, a_now);
 		std::vector<const Thing*> shapes;
 		const Image want = FromScratch(a_world.root, a_light, &shapes);
+		auto& quiet = g_quiet[&a_rig];
+		if (a_frame <= 1)
+			quiet = {};
+		quiet.Look(shapes, a_now);
+		const Image got = a_rig.Frame(a_world.root, a_light, a_frame, a_now);
 		Check(got == want, a_what);
+		quiet.Hold(a_rig, a_now);
+		g_quietChecked += std::exchange(quiet.checked, 0);
+		Check(a_rig.odd == 0, "F nothing is said to be drawn otherwise than recorded");
 		std::set<const Thing*> marked(shapes.begin(), shapes.end());
 		bool marks = true;
 		for (auto& thing : a_world.things)
@@ -666,12 +837,20 @@ namespace
 		for (std::uint32_t seed = 0; seed < 36; ++seed) {
 			World world(seed + 100);
 			world.Build(seed % 4 == 0 ? 200 : 70);
+			for (int i = seed % 4 == 1 ? 0 : 1 + world.I(8); i > 0; --i)
+				world.AddHabit(world.I(World::kHabits));
 			Rig rig;
 			rig.probesOn = seed % 2 == 1;
 			Light light = AnyLight(static_cast<int>(seed % 3));
 			const int busy = seed % 5 == 0 ? 2 : 25;
 			double now = 1.0;
 			for (std::uint32_t frame = 1; frame < 2500; ++frame, now += 0.02) {
+				if (!world.habits.empty()) {
+					world.Habits(frame);
+					World::Bounds(world.root);
+				}
+				if (seed % 4 != 1 && world.I(300) == 0)
+					world.AddHabit(world.I(World::kHabits));
 				if (world.I(busy) == 0) {
 					for (int n = 1 + world.I(4); n > 0; --n)
 						world.Change(world.I(World::kChanges));
@@ -694,7 +873,9 @@ namespace
 			sum.frames += t.frames, sum.keptFrames += t.keptFrames, sum.paintAll += t.paintAll, sum.parts += t.parts, sum.stillDraws += t.stillDraws, sum.liveDraws += t.liveDraws;
 			sum.probes += t.probes, sum.probeRounds += t.probeRounds, sum.again += t.again;
 		}
-		Check(sum.keptFrames > sum.frames / 2 && sum.parts > 1000 && sum.probeRounds > 20 && sum.again > 0, "B the interesting paths ran");
+		Check(sum.keptFrames > sum.frames / 2 && sum.parts > 1000 && sum.probeRounds > 20, "B the interesting paths ran");
+		Check(g_quietChecked > 1000000, "B invariant 1 had something to say");
+		std::printf("B invariant 1 held for %lld shapes in all frames so far\n", g_quietChecked);
 		std::printf("B %d frames, %d with a kept map, %d drawn whole, %d parts drawn again; draws of still / live objects %d / %d; %d probe rounds; %d walked twice\n", sum.frames, sum.keptFrames,
 			sum.paintAll, sum.parts, sum.stillDraws, sum.liveDraws, sum.probeRounds, sum.again);
 	}
@@ -743,6 +924,9 @@ namespace
 		world.Build(120);
 		for (auto* s : world.shapes)
 			s->skinned = false;
+		for (auto& thing : world.things)
+			thing->ownWalk = false;
+		World::Bounds(world.root);
 		Rig rig;
 		const Light light = AnyLight(0);
 		double now = 1.0;
@@ -846,6 +1030,10 @@ namespace
 				g_inWalk = nullptr;
 				wrongInside += got != FromScratch(world.root, light);
 				g_written.clear();
+				g_quiet[&rig].Touch();
+				if (when == 2)
+					rig.odd = 0;  // nobody can tell any more that there was a change
+				Check(rig.odd == 0, "I a change by another thread is not said to be anything else");
 				if (when == 3 || world.I(2))  // back again, before anybody has compared
 					back();
 				World::Bounds(world.root);
@@ -876,6 +1064,8 @@ namespace
 					};
 				if (frame < 110 && (rig.beforeWalk || g_inWalk || rig.totals.keptFrames < 3)) {
 					rig.Frame(world.root, light, frame, now);
+					g_quiet[&rig] = {};
+					g_quiet[&rig].keptSince = now;
 				} else {
 					CheckFrame(world, rig, light, frame, now, "I after races at the beginning");
 				}
@@ -887,6 +1077,39 @@ namespace
 		}
 		Check(races > 5000 && wrongInside > 100, "I there were races that showed");
 		std::printf("I %d frames with a change inside, %d of them not as if drawn after it; the frames after them: all right\n", races, wrongInside);
+	}
+
+	/// Another thread attaches something to a node while the walk is in it: that one frame does not make the node's other children live.
+	void LateGuests()
+	{
+
+		for (std::uint32_t seed = 0; seed < 24; ++seed) {
+			World world(seed + 900);
+			world.Build(60);
+			Rig rig;
+			const Light light = AnyLight(static_cast<int>(seed % 3));
+			double now = 1.0;
+			std::uint32_t frame = 1;
+			for (int round = 0; round < 12; ++round) {
+				for (int i = 0; i < 70; ++i, now += 0.02)
+					CheckFrame(world, rig, light, frame++, now, "I before and after a late guest");
+				bool come = false;
+				g_inWalk = [&](const Thing* a_thing) {
+					if (std::exchange(come, true) || !a_thing->shape)
+						return;
+					auto* const at = world.I(2) ? const_cast<Thing*>(a_thing)->parent : world.rooms[world.I(3)];
+					if (at && !at->ownWalk)
+						World::Attach(at, world.NewShape(world.F(-30, 30), world.F(-30, 30), 40.0f));
+					World::Bounds(world.root);
+				};
+				g_inWalk = [&, inner = g_inWalk](const Thing* a_thing) { if (a_thing->shape && !come) inner(a_thing); };
+				rig.Frame(world.root, light, frame++, now += 0.02);
+				g_inWalk = nullptr;
+				now += 0.02;
+			}
+
+			Check(rig.totals.keptFrames > 700, "I a late guest does not take the kept map away");
+		}
 	}
 
 	void OwnWalks()
@@ -949,7 +1172,9 @@ namespace
 		until(Reason::kViewChanges, "K the light moved");
 		++rig.rooms;
 		until(Reason::kRoomsChange, "K a door opened");
-		world.root->kindFlags ^= 1;
+		auto* root = world.New(false);
+		root->kids = world.root->kids, root->bound = world.root->bound;
+		world.root = root;
 		until(Reason::kSceneChanges, "K another scene");
 		rig.cache.Restart(now, frame, Reason::kNotDrawn);
 		until(Reason::kNotDrawn, "K the caller's reason");
@@ -1005,7 +1230,7 @@ namespace
 		cache.SetMap(other);
 		cache.record.ForEachIn(all, cache.Views(), cache.ViewsSerial(), [&](std::uint32_t a_index) {
 			const auto& shape = cache.record.Shapes()[a_index];
-			const Footprint want = other.Of(shape.state.bound);
+			const Footprint want = other.Of(Model::Space(shape.state));
 			bool same = want.count == shape.footprint.count && want.anywhere == shape.footprint.anywhere;
 			for (int i = 0; i < want.count && same; ++i)
 				same = std::memcmp(&want.rects[i], &shape.footprint.rects[i], sizeof(Rect)) == 0;
@@ -1083,6 +1308,7 @@ int main()
 	SingleChanges();
 	AtRest();
 	Races();
+	LateGuests();
 	OwnWalks();
 	Reasons();
 	Views();
@@ -1090,7 +1316,8 @@ int main()
 	ProbesFindErrors();
 	RandomSequences();
 	if (g_failures)
-		std::printf("%d FAILED\n", g_failures);
+		for (const auto& [what, count] : g_failed)
+			std::printf("%d FAILED: %s\n", count, what.c_str());
 	else
 		std::printf("all passed\n");
 	return g_failures ? 1 : 0;
