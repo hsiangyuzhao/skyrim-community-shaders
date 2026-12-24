@@ -359,8 +359,9 @@ namespace Util
 		};
 
 		/// A light's scene walk: BSShadowFrustumLight / BSShadowParabolicLight::Cull (vfunc 0x09, SE 1.5.97 IDs 101612 / 101623), called once
-		/// per light and frame by ID 100419 only. The one hook on it; LightShadowCache decides how far the walk goes. Its fourth argument is a
-		/// plain pointer in a register (the caller passes null), its second the running light number the engine counts on.
+		/// per light and frame by ID 100419, and by ID 51857 for the scene of a menu. The one hook on it; LightShadowCache decides how far the
+		/// walk goes. Its fourth argument is a plain pointer in a register (ID 100419 passes null), its second the running light number the
+		/// engine counts on.
 		template <bool Spot>
 		struct BSShadowLight_Cull
 		{

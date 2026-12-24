@@ -199,9 +199,45 @@ namespace LightShadow
 			}
 	}
 
-	/// Scene::Unkept's answers: 0 may be still, 1 a node that hands over what is not among its children; the others are the scene's own.
-	inline constexpr std::uint8_t kMayBeStill = 0, kOwnWalk = 1;
+	/// Scene::Unkept's answers: 0 may be still, 1 a node that hands over what is not among its children; from 3 on, the scene's own. 2 is
+	/// Record's: a root below another root, to which the walk comes a second time whatever happens above it.
+	inline constexpr std::uint8_t kMayBeStill = 0, kOwnWalk = 1, kNested = 2;
 	inline constexpr std::size_t kUnkeptCodes = 32;
+
+	/**
+	 * @brief What a light's scene walk starts from, each object once, in the order the engine first comes to it. The one answer to that question.
+	 *
+	 * a_list: what the engine wrote down for the light and the frame (BSShadowLight +0x528, made by 1412BACA0 right before the walk in every cell
+	 * that has rooms: the rooms the light sees, the nodes neighbouring rooms share, what belongs to no room). While it has entries the engine
+	 * walks them and nothing else; else it walks the scene's root. Returns how many entries of the list had come before: a node shared by two
+	 * rooms is listed for each, and a light that has just come has its list written twice.
+	 */
+	template <class Object>
+	std::uint32_t RootsOf(std::span<const Object> a_list, Object a_sceneRoot, std::vector<Object>& o_roots)
+	{
+		o_roots.clear();
+		if (a_list.empty()) {
+			if (a_sceneRoot)
+				o_roots.push_back(a_sceneRoot);
+			return 0;
+		}
+		static thread_local std::vector<std::pair<Object, std::uint32_t>> sorted;
+		sorted.clear();
+		for (std::uint32_t i = 0; i < a_list.size(); ++i)
+			if (a_list[i])
+				sorted.push_back({ a_list[i], i });
+		const auto before = [](const auto& a_left, const auto& a_right) {
+			return a_left.first != a_right.first ? std::less<Object>{}(a_left.first, a_right.first) : a_left.second < a_right.second;
+		};
+		std::sort(sorted.begin(), sorted.end(), before);
+		const auto again = std::unique(sorted.begin(), sorted.end(), [](const auto& a_left, const auto& a_right) { return a_left.first == a_right.first; });
+		const auto count = static_cast<std::uint32_t>(sorted.end() - again);
+		sorted.erase(again, sorted.end());
+		std::sort(sorted.begin(), sorted.end(), [](const auto& a_left, const auto& a_right) { return a_left.second < a_right.second; });
+		for (const auto& entry : sorted)
+			o_roots.push_back(entry.first);
+		return count;
+	}
 
 	/**
 	 * @brief What one light's scene walk goes through, and what of it is in the light's kept map.
@@ -212,6 +248,9 @@ namespace LightShadow
 	 * the engine's walk goes everywhere for kRevisits frames; a still shape it hands over there is left out of the draws, one it does not hand
 	 * over any more leaves the kept map in this frame. A change of a node's bound alone, or of its list of children, says nothing about the
 	 * shapes below it: the walk looks at that node, and they stay still.
+	 *
+	 * The first node is no object: its children are what the walk starts from (RootsOf). The engine comes to each of them in every frame, hidden
+	 * or not. One it comes to again in the same walk is passed by: a second image of the same objects would change nothing.
 	 *
 	 * Addresses in a record are numbers to compare. An object is looked into only from its parent's list of children having been compared in
 	 * this frame until the end of the light's walk, in one call without anything between in which the engine takes objects out of the scene; and
@@ -312,14 +351,19 @@ namespace LightShadow
 			freeShapes_.clear();
 			unkept_.fill(0);
 			disagrees_ = false;
+			nestedRoots_ = 0;
+			at_ = kNone;
 		}
-		[[nodiscard]] bool Empty() const { return nodes_.empty(); }
+		/// Nothing was come to.
+		[[nodiscard]] bool Empty() const { return nodes_.size() + shapes_.size() < 2; }
+		/// Roots below another root.
+		[[nodiscard]] std::uint32_t NestedRoots() const { return nestedRoots_; }
 		/// More than this is not kept.
 		static constexpr std::size_t kMostEntries = 60000;
 		[[nodiscard]] bool TooLarge() const { return nodes_.size() + shapes_.size() > kMostEntries || kidObjects_.size() > kMostEntries * 8; }
 
-		/// Before the first walk of a new record.
-		void Begin(std::uint32_t a_frame, double a_now)
+		/// Before the first walk of a new record, which starts from a_roots.
+		void Begin(std::span<const Object> a_roots, std::uint32_t a_frame, double a_now)
 		{
 			Clear();
 			// As much as other lights needed: growing means moving everything there is.
@@ -329,10 +373,15 @@ namespace LightShadow
 			kidRefs_.reserve(mostKids_);
 			frame_ = a_frame;
 			now_ = a_now;
+			auto& roots = nodes_.emplace_back();
+			roots.kind = Kind::kOpen;
+			roots.open = true;
+			ChangeKids(0, a_roots);
+			FindNested(a_roots, true);
 		}
 		/// Compares the record with the scene. a_mark: Reconcile(). a_full: there is no kept map, the walk of this frame goes everywhere
-		/// (BeginWalk). False: the root is another one. What left the kept map is in Dirty().
-		bool Verify(Object a_root, std::uint32_t a_frame, double a_now, std::uint32_t a_mark, bool a_full)
+		/// (BeginWalk). False: there is no record that can be compared. What left the kept map is in Dirty().
+		bool Verify(std::span<const Object> a_roots, std::uint32_t a_frame, double a_now, std::uint32_t a_mark, bool a_full)
 		{
 			frame_ = a_frame;
 			now_ = a_now;
@@ -343,11 +392,12 @@ namespace LightShadow
 			dirty_.clear();
 			dirty_.swap(pending_);
 			forwarded_.clear();
-			if (nodes_.empty() || nodes_[0].object != a_root || nodes_[0].kind != Kind::kOpen || nodes_[0].foreign)
+			if (nodes_.empty() || nodes_[0].foreign)
 				return false;
 			// Parents come before their children, and a node's list of children is compared before any of them is looked at: whatever is read
-			// here is held by its parent now.
-			for (std::uint32_t i = 0; i < nodes_.size(); ++i) {
+			// here is held by its parent now (a root by the engine's list, or by the scene).
+			CheckRoots(a_roots);
+			for (std::uint32_t i = 1; i < nodes_.size(); ++i) {
 				if (i + kAhead < nodes_.size())
 					Scene::PrefetchNode(nodes_[i + kAhead].object);
 				CheckNode(i);
@@ -437,11 +487,9 @@ namespace LightShadow
 		void BeginWalk(bool a_full)
 		{
 			full_ = a_full;
-			at_ = kNone;
-			cursor_ = 0;
-			free_ = 0;
-			revisit_ = second_ = false;
-			shape_ = kNone;
+			second_ = false;
+			ToRoots();
+			revisit_ = nodes_[0].revisitFrame == frame_;
 			disagrees_ = false;
 			unkept_.fill(0);
 			lost_.clear();
@@ -455,11 +503,17 @@ namespace LightShadow
 		}
 		void BeginSecondWalk()
 		{
-			at_ = shape_ = kNone;
-			cursor_ = 0;
-			free_ = 0;
-			revisit_ = false;
 			second_ = true;
+			ToRoots();
+		}
+		/// The engine is back from a walk.
+		void EndWalk()
+		{
+			if (at_ != 0)
+				return;
+			disagrees_ |= nodes_[0].enteredFrame != frame_;  // it came to none of the roots
+			Close(0);
+			at_ = kNone;
 		}
 
 		/// Around each object the walk comes to; it goes on below the object if `forward`.
@@ -485,37 +539,30 @@ namespace LightShadow
 			Step step;
 			step.revisit = revisit_, step.free = free_, step.at = at_, step.cursor = cursor_, step.shape = shape_;
 			shape_ = kNone;
-			if (free_)
+			if (free_ || at_ == kNone)
 				return step;
-			std::uint32_t slot = kNone, ref = 0;
-			if (at_ == kNone) {
-				if (nodes_.empty() && !Scene::IsShape(a_object) && !scene.Unkept(a_object))
-					NewNode(a_object, kNone);
-				if (nodes_.empty() || nodes_[0].object != a_object) {
-					disagrees_ = true;  // nothing can be kept of a scene like that
-					free_ = kOwnWalk;
-					return step;
-				}
-				ref = RefNode(0);
-			} else {
-				slot = FindSlot(a_object);
-				step.cursor = cursor_;  // the next child is looked for from there on
-				if (slot == kNone) {
+			const std::uint32_t slot = FindSlot(a_object);
+			step.cursor = cursor_;  // the next child is looked for from there on
+			if (slot == kNone) {
+				if (at_ == 0) {
+					nodes_[0].foreign = disagrees_ = true;  // it is not the walk that was asked for: nothing can be kept
+				} else {
 					// Unless another thread has just attached it: then the next comparison finds it in the list.
 					const std::span<const Object> now = Scene::Kids(nodes_[at_].object);
-					if (std::find(now.begin(), now.end(), a_object) == now.end()) {
-						nodes_[at_].foreign = true;  // Verify makes it so
-						disagrees_ |= at_ == 0;
-					}
-					free_ = kOwnWalk;
-					return step;
+					nodes_[at_].foreign |= std::find(now.begin(), now.end(), a_object) == now.end();  // Verify makes it so
 				}
-				ref = kidRefs_[slot];
-				if (ref < kFirstRef) {
-					if (const auto& node = nodes_[at_]; slot + kAheadNew < node.kids + node.kidCount)
-						Scene::PrefetchNew(kidObjects_[slot + kAheadNew]);
-					ref = kidRefs_[slot] = NewEntry(a_object, at_);
-				}
+				free_ = kOwnWalk;
+				return step;
+			}
+			if (at_ == 0 && std::exchange(rootSeen_[slot - nodes_[0].kids], true)) {
+				step.forward = false;  // listed again
+				return step;
+			}
+			std::uint32_t ref = kidRefs_[slot];
+			if (ref < kFirstRef) {
+				if (const auto& node = nodes_[at_]; slot + kAheadNew < node.kids + node.kidCount)
+					Scene::PrefetchNew(kidObjects_[slot + kAheadNew]);
+				ref = kidRefs_[slot] = NewEntry(a_object, at_, at_ == 0 && rootNested_[slot - nodes_[0].kids]);
 			}
 			if (IsShape(ref)) {
 				shape_ = Index(ref);
@@ -572,7 +619,7 @@ namespace LightShadow
 				++unkept_[shape.always];
 			return true;
 		}
-		/// The root cannot be recorded.
+		/// The walk did not start from the roots it was to start from.
 		[[nodiscard]] bool Disagrees() const { return disagrees_; }
 
 		/// Right after the first walk of a frame with a kept map: what the light does not get any more becomes live, and what was its place in the
@@ -738,7 +785,7 @@ namespace LightShadow
 		{
 			Counts counts;
 			for (const auto& node : nodes_)
-				counts.nodes += node.kind != Kind::kDead;
+				counts.nodes += node.kind != Kind::kDead && node.object;
 			for (const auto& shape : shapes_) {
 				if (shape.kind == Kind::kStill && shape.reached) {
 					++counts.still;
@@ -824,7 +871,7 @@ namespace LightShadow
 		/// No node from a_node upwards changed since it was compared.
 		bool AboveSame(std::uint32_t a_node) const
 		{
-			for (; a_node != kNone; a_node = nodes_[a_node].parent)
+			for (; a_node != 0; a_node = nodes_[a_node].parent)
 				if (nodes_[a_node].kind != Kind::kOpen || !scene.Same(nodes_[a_node].object, nodes_[a_node].state))
 					return false;
 			return true;
@@ -833,12 +880,12 @@ namespace LightShadow
 		/// and the walk went on below the same ones. (A bound that changed explains it only by that: some change in every frame.)
 		bool PathSame(std::uint32_t a_node) const
 		{
-			for (; a_node != kNone; a_node = nodes_[a_node].parent) {
+			for (; a_node != 0; a_node = nodes_[a_node].parent) {
 				const auto& node = nodes_[a_node];
 				if (node.kind != Kind::kOpen || node.revisitFrame == frame_ || node.turnedFrame == frame_ || !scene.Same(node.object, node.state))
 					return false;
 			}
-			return true;
+			return nodes_[0].revisitFrame != frame_;
 		}
 		/// a_node and everything above it: a_change more reasons to walk there.
 		void AddLive(std::uint32_t a_node, int a_change)
@@ -941,10 +988,10 @@ namespace LightShadow
 				SetUnknown(parent);
 		}
 
-		std::uint32_t NewEntry(Object a_object, std::uint32_t a_parent)
+		std::uint32_t NewEntry(Object a_object, std::uint32_t a_parent, bool a_nested)
 		{
 			const bool isShape = Scene::IsShape(a_object);
-			const std::uint8_t unkept = scene.Unkept(a_object, isShape);
+			const std::uint8_t unkept = a_nested ? kNested : scene.Unkept(a_object, isShape);
 			if (!isShape) {
 				if (!unkept)
 					return RefNode(NewNode(a_object, a_parent));
@@ -1034,12 +1081,49 @@ namespace LightShadow
 
 		// ---- comparing ---------------------------------------------------------------------------------------------------------------
 
+		/// Which roots hang below another one. The nodes above a root exist as long as it hangs there.
+		void FindNested(std::span<const Object> a_roots, bool a_changed)
+		{
+			if (a_changed) {
+				sortedRoots_.assign(a_roots.begin(), a_roots.end());
+				std::sort(sortedRoots_.begin(), sortedRoots_.end(), std::less<Object>{});
+				rootNested_.resize(a_roots.size());
+			}
+			nestedRoots_ = 0;
+			for (std::size_t k = 0; k < a_roots.size(); ++k) {
+				Object above = Scene::Parent(a_roots[k]);
+				for (int level = 0; above && level < 256 && !std::binary_search(sortedRoots_.begin(), sortedRoots_.end(), above, std::less<Object>{}); ++level)
+					above = Scene::Parent(above);
+				rootNested_[k] = above != Object{};
+				nestedRoots_ += rootNested_[k];
+			}
+		}
+		/// The roots are the engine's, made anew for this frame: who left is taken out and who came is walked to in this very frame.
+		void CheckRoots(std::span<const Object> a_roots)
+		{
+			const std::uint32_t kids = nodes_[0].kids, count = nodes_[0].kidCount;
+			const bool changed = a_roots.size() != count || std::memcmp(a_roots.data(), kidObjects_.data() + kids, a_roots.size_bytes()) != 0;
+			if (changed) {
+				ChangeKids(0, a_roots);
+				SetUnknown(0);
+			}
+			FindNested(a_roots, changed);
+			for (std::uint32_t k = 0; k < nodes_[0].kidCount; ++k)
+				if (const std::uint32_t ref = kidRefs_[nodes_[0].kids + k];
+					ref >= kFirstRef && ((IsShape(ref) ? shapes_[Index(ref)].always : nodes_[Index(ref)].always) == kNested) != (rootNested_[k] != 0))
+					Drop(ref, false);
+			if (nodes_[0].revisits) {
+				nodes_[0].revisitFrame = frame_;
+				touched_ = true;
+			}
+		}
+
 		void CheckNode(std::uint32_t a_index)
 		{
 			auto* node = &nodes_[a_index];
 			if (node->kind == Kind::kDead)
 				return;
-			if (a_index && Scene::Hidden(node->object))
+			if (node->parent != 0 && Scene::Hidden(node->object))  // the engine does not ask a root (140D51650)
 				return Drop(RefNode(a_index), true);
 			if (node->kind == Kind::kForeign) {
 				// One that is so for what its walk did (foreign) is given another chance: the list may have changed around that walk.
@@ -1058,7 +1142,7 @@ namespace LightShadow
 				return;
 			}
 			if (!scene.Same(node->object, node->state)) {
-				if (a_index && (Scene::IsShape(node->object) || scene.Unkept(node->object)))
+				if (Scene::IsShape(node->object) || scene.Unkept(node->object))
 					return Drop(RefNode(a_index), false);
 				scene.Read(node->object, node->state);
 				node->revisits = kRevisits;
@@ -1079,7 +1163,7 @@ namespace LightShadow
 					node->revisits = kRevisits;
 				SetUnknown(a_index);
 			}
-			if (node->revisits || (node->parent != kNone && nodes_[node->parent].revisitFrame == frame_)) {
+			if (node->revisits || nodes_[node->parent].revisitFrame == frame_) {
 				node->revisitFrame = frame_;
 				touched_ = true;
 			}
@@ -1138,12 +1222,12 @@ namespace LightShadow
 			auto& shape = shapes_[a_index];
 			if (shape.kind == Kind::kDead)
 				return;
-			if (Scene::Hidden(shape.object))
+			if (shape.parent != 0 && Scene::Hidden(shape.object))
 				return Drop(RefShape(a_index), true);
 			if (shape.always) {
 				if (!scene.SameClass(shape.object, shape.state))
 					return Drop(RefShape(a_index), false);
-				if ((frame_ + a_index) % kReconsider)
+				if (shape.always == kNested || (frame_ + a_index) % kReconsider)
 					return;
 				if ((shape.always = scene.Unkept(shape.object)) == kMayBeStill) {
 					ReadShape(shape);
@@ -1181,6 +1265,15 @@ namespace LightShadow
 
 		// ---- the walk ----------------------------------------------------------------------------------------------------------------
 
+		void ToRoots()
+		{
+			at_ = 0;
+			shape_ = kNone;
+			cursor_ = 0;
+			free_ = 0;
+			revisit_ = false;
+			rootSeen_.assign(nodes_[0].kidCount, false);
+		}
 		std::uint32_t FindSlot(Object a_object)
 		{
 			const auto& node = nodes_[at_];
@@ -1232,6 +1325,9 @@ namespace LightShadow
 		std::vector<Object> kidObjects_;
 		std::vector<std::uint32_t> kidRefs_;
 		std::vector<Watch> watches_;
+		std::vector<Object> sortedRoots_;
+		std::vector<std::uint8_t> rootNested_, rootSeen_;  // by place in the list of roots; the second: in this walk
+		std::uint32_t nestedRoots_ = 0;
 		std::vector<Sphere> dirty_, pending_, lost_;  // pending_: for the next frame; lost_: found by the walk of this one
 		std::vector<std::uint32_t> forwarded_;        // shapes the walk goes to for a map of ours in this frame
 		std::vector<std::uint32_t> table_;            // those handed over, by object, open addressing
@@ -1254,7 +1350,6 @@ namespace LightShadow
 		// the caller's
 		kOff,
 		kNotInstalled,
-		kObjectList,    ///< the engine gave it a list of objects of its own
 		kOtherScene,    ///< a menu's 3D
 		kUnreadable,    ///< no camera, no scene, an unexpected layout
 		kFailedCheck,   ///< the self-check found a difference: until the player is somewhere else
@@ -1263,11 +1358,11 @@ namespace LightShadow
 		kResumed,       ///< one of the caller's reasons, or a failed check, does not hold any more
 		kViewChanges,   ///< its position, direction or radius changed (always for a carried torch)
 		kRoomsChange,   ///< what it sees through the doors changed, nothing else
-		kSceneChanges,  ///< the scene's root is another one
+		kSceneChanges,  ///< its walk starts from nothing it started from before
 		kMapSize,       ///< the engine's maps have another size or format
 		kMapTaken,      ///< its kept map went to a light that is drawn now
 		kTooLarge,      ///< it reaches more objects than are kept (kLargeSeconds)
-		kContradicted,  ///< the scene's root cannot be recorded
+		kContradicted,  ///< the engine's walk did not start from where it was to start
 		kNotDrawn,      ///< the game walked it and did not draw it
 		kMissedWrites,  ///< it was not walked while meshes or textures were rewritten
 		kNothingCasts,  ///< nothing came to be drawn into its kept map (kNothingSeconds)
@@ -1331,7 +1426,8 @@ namespace LightShadow
 
 		/// Before the light's scene walk. a_mark: the bit Scene::Mark sets. a_mayBegin: this light may be recorded or draw its first whole kept
 		/// map now; a light that needs it waits.
-		Plan& Begin(const Key& a_key, Object a_root, std::uint32_t a_frame, double a_now, std::uint32_t a_mark, bool a_mayBegin)
+		/// a_roots: RootsOf.
+		Plan& Begin(const Key& a_key, std::span<const Object> a_roots, std::uint32_t a_frame, double a_now, std::uint32_t a_mark, bool a_mayBegin)
 		{
 			plan_.walk = Walk::kPlain;
 			plan_.kept = plan_.paintAll = false;
@@ -1339,7 +1435,9 @@ namespace LightShadow
 			lastFrame = a_frame;
 			lastNow = a_now;
 			waits_ = first_ = false;
-			if (const bool other = a_root != root_; other || std::memcmp(&a_key, &key_, sizeof(Key)) != 0) {
+			const bool other = std::none_of(a_roots.begin(), a_roots.end(), [this](Object a_root) { return std::find(roots_.begin(), roots_.end(), a_root) != roots_.end(); });
+			roots_.assign(a_roots.begin(), a_roots.end());
+			if (other || std::memcmp(&a_key, &key_, sizeof(Key)) != 0) {
 				Reason why = keyed_ ? Reason::kSceneChanges : Reason::kNewLight;
 				if (!other) {
 					Key rooms = key_;
@@ -1347,7 +1445,6 @@ namespace LightShadow
 					why = std::memcmp(&a_key, &rooms, sizeof(Key)) == 0 ? Reason::kRoomsChange : Reason::kViewChanges;
 				}
 				key_ = a_key;
-				root_ = a_root;
 				keyed_ = true;
 				Restart(a_now, a_frame, why);
 			}
@@ -1357,7 +1454,7 @@ namespace LightShadow
 					return plan_;
 				waits_ = !a_mayBegin;
 				if (a_mayBegin) {
-					record.Begin(a_frame, a_now);
+					record.Begin(a_roots, a_frame, a_now);
 					record.BeginWalk(true);
 					plan_.walk = Walk::kRecord;
 					state_ = State::kWatching;
@@ -1369,8 +1466,8 @@ namespace LightShadow
 			first_ = state_ == State::kWatching && watched && a_mayBegin;
 			waits_ = state_ == State::kWatching && watched && !a_mayBegin;
 			const bool full = state_ == State::kWatching && !first_;
-			if (!record.Verify(a_root, a_frame, a_now, a_mark, full)) {
-				Restart(a_now, a_frame, Reason::kSceneChanges);
+			if (!record.Verify(a_roots, a_frame, a_now, a_mark, full)) {
+				Restart(a_now, a_frame, Reason::kContradicted);
 				return plan_;
 			}
 			if (record.TooLarge()) {
@@ -1398,6 +1495,7 @@ namespace LightShadow
 		{
 			if (plan_.walk == Walk::kPlain)
 				return Next::kDone;
+			record.EndWalk();
 			const bool pruned = plan_.walk == Walk::kPruned;
 			if (record.Empty() || record.Disagrees()) {
 				Restart(lastNow, lastFrame, Reason::kContradicted);
@@ -1420,7 +1518,11 @@ namespace LightShadow
 			return Next::kMore;
 		}
 		/// After the walk kMore asked for.
-		void AfterSecondWalk() { record.LookAtStrays(); }
+		void AfterSecondWalk()
+		{
+			record.EndWalk();
+			record.LookAtStrays();
+		}
 
 		/// This light begins something in this frame that one light at a time does.
 		[[nodiscard]] bool Begins() const { return (plan_.walk == Walk::kRecord && sinceFrame_ == lastFrame) || first_; }
@@ -1494,7 +1596,7 @@ namespace LightShadow
 		bool keyed_ = false, waits_ = false, first_ = false;
 		Plan plan_;
 		Key key_{};
-		Object root_{};
+		std::vector<Object> roots_;
 		Map map_{};
 		std::uint32_t mapSerial_ = 1;
 		double since_ = 0.0;

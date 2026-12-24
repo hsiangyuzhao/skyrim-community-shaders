@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -14,7 +15,7 @@
 namespace LightShadow
 {
 	/// Reason in the log, the overlay and a saved frame.
-	inline constexpr std::array<const char*, static_cast<std::size_t>(Reason::kCount)> kReasonNames = { "off", "not_installed", "own_object_list", "other_scene", "unreadable",
+	inline constexpr std::array<const char*, static_cast<std::size_t>(Reason::kCount)> kReasonNames = { "off", "not_installed", "other_scene", "unreadable",
 		"failed_check", "new_light", "resumed", "view_changes", "rooms_change", "scene_changes", "map_size", "map_taken", "too_many_objects", "contradicted", "not_drawn", "missed_writes",
 		"nothing_casts", "waits_its_turn", "watching", "no_free_map", "no_memory" };
 
@@ -26,15 +27,13 @@ namespace LightShadow
 		bool otherScene = false;  ///< it lights a menu's 3D: such a light never is in the list the lights are known from
 		bool listed = true;       ///< it was in the engine's list at the start of the frame
 		bool readable = true;     ///< its position and radius are known
-		bool ownObjects = false;  ///< the engine gave it a list of objects of its own
 	};
 	/// The reason why it is drawn the game's way, else kCount.
 	[[nodiscard]] constexpr Reason Refusal(const Standing& a_light)
 	{
 		return !a_light.installed ? Reason::kNotInstalled : !a_light.enabled ? Reason::kOff : a_light.otherScene ? Reason::kOtherScene : !a_light.listed ? Reason::kNewLight :
-		       !a_light.readable  ? Reason::kUnreadable :
-		       a_light.ownObjects ? Reason::kObjectList :
-		                            Reason::kCount;
+		       !a_light.readable ? Reason::kUnreadable :
+		                           Reason::kCount;
 	}
 
 	/// Why a round of the self-check says nothing. None of these is an inconsistency.
@@ -83,6 +82,22 @@ namespace LightShadow
 		{
 		};
 
+		/// What a walk started from (RootsOf).
+		struct Starts
+		{
+			std::uint32_t roots = 0;   ///< each once
+			std::uint32_t again = 0;   ///< entries of the engine's list that had come before
+			std::uint32_t nested = 0;  ///< roots below another one: what they hand over is drawn every frame (known while the walk is recorded)
+			float checkMs = 0.0f;      ///< the comparison (the caller's)
+		};
+		/// In how many frames a light's kept map was used, and in how many it was not, by reason.
+		struct Shares
+		{
+			std::uint32_t kept = 0;
+			std::array<std::uint32_t, static_cast<std::size_t>(Reason::kCount)> plain{};
+
+			[[nodiscard]] std::uint32_t All() const { return std::accumulate(plain.begin(), plain.end(), kept); }
+		};
 		struct Light
 		{
 			User user{};                   ///< the caller's
@@ -95,6 +110,8 @@ namespace LightShadow
 			bool unpainted = false;        ///< this frame's plan changes the kept map and its draws have not come yet
 			Reason why = Reason::kCount;   ///< the game's way in its last walk, and why; else kCount
 			Reason noMap = Reason::kCount; ///< why it could not be given a kept map in its last walk; else kCount
+			Starts starts;                 ///< of its last walk
+			Shares shares;                 ///< since TakeShares()
 			// the self-check
 			double triedAt = 0.0;          ///< its last turn, however that ended
 			std::vector<typename Scene::Raw> rawNow;
@@ -118,7 +135,8 @@ namespace LightShadow
 		struct Request
 		{
 			Key key;
-			Object root{};
+			std::span<const Object> roots;  ///< RootsOf; not empty
+			std::uint32_t again = 0;        ///< what that returned
 			std::uint32_t mark = 0;
 			bool mayKeep = true;     ///< a kept map may be begun
 			bool preprocess = true;  ///< Scene::preprocess
@@ -224,8 +242,10 @@ namespace LightShadow
 
 		void Refuse(Light* a_light, Reason a_why)
 		{
-			if (a_light)
+			if (a_light) {
 				a_light->cache.Restart(now, frame, a_why);
+				a_light->starts = {};
+			}
 			CountPlain(a_light, a_why);
 		}
 		/// The light, not another one that had its address, failed its check here.
@@ -257,7 +277,8 @@ namespace LightShadow
 			}
 			const bool turn = turnFrame != frame && a_request.mayKeep;
 			a_light.noMap = turn && cache.Now() == Cache::State::kWatching ? GetMap(a_light) : Reason::kCount;
-			const auto& plan = cache.Begin(a_request.key, a_request.root, frame, now, a_request.mark, turn && a_light.noMap == Reason::kCount);
+			const auto& plan = cache.Begin(a_request.key, a_request.roots, frame, now, a_request.mark, turn && a_light.noMap == Reason::kCount);
+			a_light.starts = { static_cast<std::uint32_t>(a_request.roots.size()), a_request.again, cache.record.NestedRoots() };
 			if (cache.Begins())
 				turnFrame = frame;
 			NameOdd(a_id, a_light);
@@ -432,6 +453,9 @@ namespace LightShadow
 			std::uint32_t checked = 0;  ///< of the lights: with a round passed by their present record
 			std::array<std::uint32_t, kUnkeptCodes> unkept{};
 			std::array<std::uint32_t, static_cast<std::size_t>(Reason::kCount)> plain{};
+
+			/// All lights with a shadow map: those with a kept one (`lights`) and the others.
+			[[nodiscard]] std::uint32_t All() const { return std::accumulate(plain.begin(), plain.end(), lights); }
 		};
 		[[nodiscard]] Now Look() const
 		{
@@ -462,6 +486,28 @@ namespace LightShadow
 		[[nodiscard]] bool AnyRecord() const
 		{
 			return std::any_of(lights.begin(), lights.end(), [](const auto& a_pair) { return a_pair.second->cache.Now() != Cache::State::kPlain; });
+		}
+		/// "in effect for 3 of 4 lights with a shadow map": the first thing anybody is told.
+		[[nodiscard]] static std::string Effect(const Now& a_now) { return std::format("in effect for {} of {} lights with a shadow map", a_now.lights, a_now.All()); }
+		/// The same over a while, of lights in the scene (a menu's are not counted), with every reason and its share. A reason with more than
+		/// half is said to be so: then the kept maps do not do here what they are for.
+		[[nodiscard]] static std::string Effect(const Shares& a_shares)
+		{
+			const std::uint32_t menus = a_shares.plain[static_cast<std::size_t>(Reason::kOtherScene)], all = a_shares.All() - menus;
+			if (!all)
+				return "no light";
+			const auto share = [all](std::uint32_t a_count) { return 100.0 * a_count / all; };
+			std::string text = std::format("in effect in {} of {} frames ({:.1f}%)", a_shares.kept, all, share(a_shares.kept));
+			for (std::size_t i = 0; i < a_shares.plain.size(); ++i)
+				if (const std::uint32_t count = a_shares.plain[i]; count && i != static_cast<std::size_t>(Reason::kOtherScene))
+					text += std::format(", {} {} ({:.1f}%{})", kReasonNames[i], count, share(count), count * 2 > all ? ", MORE THAN HALF" : "");
+			return text;
+		}
+		/// The shares of a light since the last call.
+		Shares TakeShares(LightId a_id) const
+		{
+			auto* light = Find(a_id);
+			return light ? std::exchange(light->shares, {}) : Shares{};
 		}
 		[[nodiscard]] std::uint32_t Frame() const { return frame; }
 		[[nodiscard]] double Time() const { return now; }
@@ -531,6 +577,7 @@ namespace LightShadow
 			if (a_light) {
 				a_light->walk = frame;
 				a_light->why = a_why;
+				++a_light->shares.plain[static_cast<std::size_t>(a_why)];
 			} else {
 				++guests[0][static_cast<std::size_t>(a_why)];
 			}
@@ -552,6 +599,7 @@ namespace LightShadow
 			if (!plan.kept)
 				return;
 			Count([](Stats& s) { ++s.keptFrames; });
+			++a_light.shares.kept;
 			a_light.why = Reason::kCount;
 			a_light.unpainted = plan.paintAll || !plan.clear.empty() || a_light.cache.record.Paints();
 		}

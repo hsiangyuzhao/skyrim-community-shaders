@@ -3,6 +3,10 @@
 //  2  for each shadow light of the capture: shapes leave its map a few at a time; clearing their footprints and drawing again what touches them
 //     gives the map drawn from scratch, texel for texel. Omni and hemisphere lights as the game projects them; spot lights with a cone of 90
 //     degrees. A capture does not hold the lights' directions: each light is tried in several.
+//  3  the same shapes in a cell with rooms, below a list as the engine makes it (LightCache and Record, frame by frame): the shapes sorted into
+//     twelve rooms by place, what the capture says hangs below a node that rooms share into such nodes, listed for each room (a capture does not
+//     hold the rooms themselves). Rooms come and go, shapes move, leave, and go from one room to another: each frame's map is the one drawn
+//     from scratch, and the kept map is in use.
 // Build (x64 Native Tools prompt, in the repo): cl /std:c++20 /EHsc /O2 /W4 /WX /nologo /I src /external:I <nlohmann include> /external:W0
 //   tools\light_shadow_capture_test.cpp && light_shadow_capture_test.exe <capture folders>
 #define NOMINMAX
@@ -12,7 +16,9 @@
 
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <map>
+#include <memory>
 #include <random>
 #include <string>
 
@@ -35,6 +41,7 @@ namespace
 		Sphere bound, space;
 		float rotate[9], translate[3], scale;
 		std::string name;
+		bool shared;  ///< below a node that rooms share
 
 		void World(const float* a_local, float (&o_world)[3]) const
 		{
@@ -175,6 +182,176 @@ namespace
 		return map;
 	}
 
+	// ---- 3. a cell with rooms -----------------------------------------------------------------------------------------------------------------
+
+	struct Object
+	{
+		const Shape* shape = nullptr;  // none: a node
+		std::size_t image = 0;
+		int moved = 0;                 // how often: the record sees that, and the image is another one
+		std::vector<const Object*> kids;
+		Object* parent = nullptr;
+	};
+	/// The scene as Record asks for it. What of a shape's memory decides is part of light_shadow_engine_test.cpp.
+	struct Cell
+	{
+		using Object = const ::Object*;
+		struct NodeState
+		{};
+		struct ShapeState
+		{
+			int moved = 0;
+			Sphere space;
+		};
+		static bool IsShape(Object a) { return a->shape != nullptr; }
+		static bool Hidden(Object) { return false; }
+		static std::uint8_t Unkept(Object) { return kMayBeStill; }
+		static std::uint8_t Unkept(Object, bool) { return kMayBeStill; }
+		static std::span<const Object> Kids(Object a) { return a->kids; }
+		static Object Parent(Object a) { return a->parent; }
+		static Sphere BoundOf(Object) { return {}; }
+		static Sphere Space(const ShapeState& s) { return s.space; }
+		static Sphere SpaceNow(Object a) { return a->shape->space; }
+		static std::uint32_t SpaceVersion(const ShapeState&) { return 0; }
+		static bool Measured(const ShapeState&) { return true; }
+		static bool Measure(Object, const ShapeState&) { return true; }
+		static bool ByPlace(const NodeState&) { return false; }
+		static void ReadClass(Object, NodeState&) {}
+		static void ReadClass(Object, ShapeState&) {}
+		static bool SameClass(Object a, const NodeState&) { return !a->shape; }
+		static bool SameClass(Object a, const ShapeState&) { return a->shape; }
+		static void Read(Object, NodeState&) {}
+		static void Read(Object a, ShapeState& o) { o = { a->moved, a->shape->space }; }
+		static bool Same(Object a, const NodeState&) { return !a->shape; }
+		static bool Same(Object a, const ShapeState& s) { return a->shape && a->moved == s.moved; }
+		static std::string Difference(Object, const ShapeState&) { return {}; }
+		static void Mark(Object, std::uint32_t) {}
+		static void PrefetchNew(Object) {}
+		static void PrefetchNode(Object) {}
+		static void PrefetchShape(Object, const ShapeState&) {}
+	};
+	struct RoomKey
+	{
+		std::uint64_t rooms;
+	};
+
+	void Rooms(const std::vector<const Shape*>& a_lit, const std::vector<std::vector<Fragment>>& a_images, const Map& a_map, std::mt19937& a_rng, std::int64_t (&io_counts)[6])
+	{
+		constexpr std::size_t kRooms = 12;
+		std::vector<std::unique_ptr<Object>> objects;
+		const auto fresh = [&objects] { return objects.emplace_back(std::make_unique<Object>()).get(); };
+		std::vector<Object*> rooms, shared, shapes;
+		for (std::size_t i = 0; i < kRooms; ++i)
+			rooms.push_back(fresh()), shared.push_back(fresh());  // shared[i]: of the rooms i and i + 1
+		const auto attach = [](Object* a_node, Object* a_kid) { a_node->kids.push_back(a_kid), a_kid->parent = a_node; };
+		const auto detach = [](Object* a_kid) { std::erase(a_kid->parent->kids, a_kid), a_kid->parent = nullptr; };
+		float low[2] = { 1e9f, 1e9f }, high[2] = { -1e9f, -1e9f };
+		for (const auto* shape : a_lit)
+			for (int k = 0; k < 2; ++k)
+				low[k] = std::min(low[k], shape->space.r < 1e6f ? (&shape->space.x)[k] : low[k]), high[k] = std::max(high[k], shape->space.r < 1e6f ? (&shape->space.x)[k] : high[k]);
+		for (std::size_t i = 0; i < a_lit.size(); ++i) {
+			auto* object = fresh();
+			object->shape = a_lit[i], object->image = i;
+			const auto place = [&](int k, int a_count) { return std::clamp(static_cast<int>(((&a_lit[i]->space.x)[k] - low[k]) / std::max(high[k] - low[k], 1.0f) * static_cast<float>(a_count)), 0, a_count - 1); };
+			const auto room = static_cast<std::size_t>(place(0, 4) * 3 + place(1, 3));
+			attach(a_lit[i]->shared ? shared[room] : rooms[room], object);
+			shapes.push_back(object);
+		}
+		std::vector<char> seen(kRooms, 1);
+		using Cache = LightCache<Cell, RoomKey>;
+		Cache cache;
+		std::vector<std::uint16_t> kept(kSize * kSize, 0xFFFF);
+		std::vector<const Object*> list, roots, handed;
+		const std::function<void(const Object*, bool)> walk = [&](const Object* a_object, bool a_recorded) {
+			typename Cache::Rec::Step step;
+			if (a_recorded)
+				step = cache.record.Enter(a_object);
+			if (step.forward && a_object->shape && (!a_recorded || cache.record.Append(a_object)))
+				handed.push_back(a_object);
+			if (step.forward)
+				for (const auto* kid : a_object->kids)
+					walk(kid, a_recorded);
+			if (a_recorded)
+				cache.record.Leave(step);
+		};
+		const auto put = [&a_images](std::vector<std::uint16_t>& io_map, const Object* a_shape) {
+			for (const auto& f : a_images[a_shape->image])
+				io_map[f.texel] = std::min(io_map[f.texel], static_cast<std::uint16_t>(std::max<int>(f.depth - a_shape->moved % 7, 0)));
+		};
+		const auto any = [&a_rng](std::size_t a_count) { return static_cast<std::size_t>(a_rng() % a_count); };
+		for (std::uint32_t frame = 1; frame <= 260; ++frame) {
+			if (frame > 60 && frame % 4 == 0) {
+				if (any(3) == 0)
+					seen[any(kRooms)] ^= 1;
+				for (std::size_t n = any(3); n > 0; --n) {
+					auto* shape = shapes[any(shapes.size())];
+					switch (any(3)) {
+					case 0: ++shape->moved; break;
+					case 1: if (shape->parent) detach(shape); break;
+					default:
+						if (shape->parent)
+							detach(shape);
+						attach(any(2) ? rooms[any(kRooms)] : shared[any(kRooms)], shape);
+						break;
+					}
+				}
+			}
+			list.clear();
+			for (std::size_t i = 0; i < kRooms; ++i)
+				if (seen[i]) {
+					list.push_back(rooms[i]);
+					if (i)
+						list.push_back(shared[i - 1]);
+					list.push_back(shared[i]);
+				}
+			io_counts[0] += RootsOf<const Object*>(list, nullptr, roots);
+			const auto& plan = cache.Begin(RoomKey{ 1 }, roots, frame, frame * 0.02, 1, true);
+			handed.clear();
+			const bool recorded = plan.walk != Cache::Walk::kPlain;
+			for (const auto* start : list)
+				walk(start, recorded);
+			if (recorded && cache.AfterWalk() != Cache::Next::kDone) {
+				for (const auto* start : list)
+					walk(start, true);
+				cache.AfterSecondWalk();
+				std::sort(handed.begin(), handed.end());
+				handed.erase(std::unique(handed.begin(), handed.end()), handed.end());
+			}
+			cache.SetMap(a_map);
+			if (plan.kept) {
+				if (plan.paintAll)
+					std::fill(kept.begin(), kept.end(), std::uint16_t{ 0xFFFF });
+				for (const auto& rect : plan.clear)
+					for (int y = rect.y0; y < rect.y1; ++y)
+						std::fill(kept.begin() + y * kSize + rect.x0, kept.begin() + y * kSize + rect.x1, std::uint16_t{ 0xFFFF });
+				const bool some = cache.record.PrepareDraws();
+				std::vector<const Object*> live;
+				for (const auto* shape : handed) {
+					if (!some || cache.record.OnDraw(shape) == Cache::Rec::Target::kFrame) {
+						live.push_back(shape);
+						continue;
+					}
+					cache.record.Drawn();
+					put(kept, shape);
+				}
+				typename Cache::Rec::Finish finish;
+				cache.record.FinishDraws(finish);
+				auto image = kept;
+				for (const auto* shape : live)
+					put(image, shape);
+				std::vector<std::uint16_t> scratch(kSize * kSize, 0xFFFF);
+				for (const auto* start : roots)
+					for (const auto* shape : start->kids)
+						put(scratch, shape);
+				io_counts[1] += image != scratch;
+				io_counts[2] += static_cast<std::int64_t>(live.size());
+				++io_counts[3];
+			}
+			++io_counts[4];
+			io_counts[5] += static_cast<std::int64_t>(a_lit.size());
+		}
+	}
+
 	void Run(const std::string& a_folder, std::mt19937& a_rng)
 	{
 		std::ifstream bin(a_folder + "/geometry/meshes.bin", std::ios::binary);
@@ -221,6 +398,8 @@ namespace
 				shape.translate[i] = j["world"]["translate"][i];
 			shape.scale = j["world"]["scale"];
 			shape.name = j.value("shape", "") + " of " + j.value("model", "");
+			for (const auto& parent : j.value("parents", Json::array()))
+				shape.shared |= parent.is_string() && parent.get<std::string>().find("Shared") != std::string::npos;
 			float world[13];
 			std::copy_n(shape.rotate, 9, world);
 			std::copy_n(shape.translate, 3, world + 9);
@@ -280,6 +459,7 @@ namespace
 			if (lit.empty())
 				continue;
 			std::int64_t differing = 0, again = 0, rounds = 0, cleared = 0, whole = 0;
+			std::int64_t counts[6]{};  // listed again, differing, live draws, frames with a kept map, frames, shapes
 			const float ways[3][3] = { { 0, 0, -1 }, { 0.6f, 0.0f, -0.8f }, { 0, 1, 0 } };
 			for (const auto& way : ways) {
 				const Map map = MakeMap(light, way);
@@ -289,6 +469,7 @@ namespace
 					images.push_back(Draw(*shape, map, std::min(light.radius, 8000.0f)));
 					footprints.push_back(map.Of(shape->space));
 				}
+				Rooms(lit, images, map, a_rng, counts);
 				std::vector<char> in(lit.size(), 1);
 				const auto put = [&images](std::vector<std::uint16_t>& io_map, std::size_t a_shape) {
 					for (const auto& f : images[a_shape])
@@ -334,11 +515,14 @@ namespace
 					differing += kept != scratch;
 				}
 			}
-			if (differing)
+			if (differing || counts[1] || counts[3] * 10 < counts[4] * 8 || !counts[0])
 				++g_failures;
 			std::printf("  %s radius %.0f: %zu shapes in reach; %lld changes, %lld whole, else %.1f%% of the map cleared and %.0f shapes drawn again on average; %lld DIFFER\n", light.kind.c_str(),
 				light.radius, lit.size(), static_cast<long long>(rounds), static_cast<long long>(whole), 100.0 * static_cast<double>(cleared) / static_cast<double>(rounds) / (kSize * kSize),
 				static_cast<double>(again) / static_cast<double>(rounds), static_cast<long long>(differing));
+			std::printf("    in twelve rooms: %lld of %lld frames with a kept map, %.0f of %.0f shapes drawn in one, %.0f entries listed again; %lld DIFFER\n", static_cast<long long>(counts[3]),
+				static_cast<long long>(counts[4]), static_cast<double>(counts[2]) / static_cast<double>(std::max<std::int64_t>(counts[3], 1)), static_cast<double>(counts[5]) / static_cast<double>(counts[4]),
+				static_cast<double>(counts[0]) / static_cast<double>(counts[4]), static_cast<long long>(counts[1]));
 		}
 	}
 }

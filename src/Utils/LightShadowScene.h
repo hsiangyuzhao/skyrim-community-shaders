@@ -260,6 +260,7 @@ namespace LightShadow
 		{
 			kStill = LightShadow::kMayBeStill,
 			kOwnWalk = LightShadow::kOwnWalk,  ///< from a node with a walk of its own (decals, ShadowSceneNode, another plugin's), or a shape with one
+			kNestedRoot = LightShadow::kNested,  ///< a root below another root (Record)
 			kBillboard,
 			kCharacter,
 			kSkinned,
@@ -276,7 +277,7 @@ namespace LightShadow
 			kForeignFade,   ///< its fade node is not above it, so nothing says that it still exists
 			kWhyCount
 		};
-		static constexpr std::array<const char*, kWhyCount> kWhyNames = { "", "own_walk", "billboard", "character", "skinned", "particles", "dynamic_mesh", "land_lod", "instances",
+		static constexpr std::array<const char*, kWhyCount> kWhyNames = { "", "own_walk", "nested_root", "billboard", "character", "skinned", "particles", "dynamic_mesh", "land_lod", "instances",
 			"lines", "other_type", "shader_moves", "no_mesh", "rewritable_mesh", "drawn_texture", "foreign_fade" };
 
 		// ---- what is compared -----------------------------------------------------------------------------------------------------------------
@@ -353,6 +354,7 @@ namespace LightShadow
 			auto* const data = At<const Object*>(a_object, 0x118);
 			return { data, data ? At<std::uint16_t>(a_object, 0x122) : std::size_t{ 0 } };
 		}
+		static Object Parent(Object a_object) { return At<Object>(a_object, 0x30); }
 		static Sphere BoundOf(Object a_object) { return At<Sphere>(a_object, 0xE4); }
 
 		/// The space a shape's image comes from: around its vertices and the engine's bound, which may be too small or never made. Anywhere
@@ -537,6 +539,47 @@ namespace LightShadow
 				*bits |= a_bit;
 		}
 
+		/// What a walk reads of the volume a portal-strict light sees a room through (BSCompoundFrustum; 140D5A2B0, 140D5C300, 140D5C3A0), and
+		/// nothing else. The engine makes these in a pool it shares between all lights and the main view and does not clear them, so what it did
+		/// not write (a test's jumps where it is none, the planes that are off) is whatever another volume left there.
+		static std::uint64_t VolumeHash(Object a_volume)
+		{
+			const auto* const groups = At<const std::uint8_t*>(a_volume, 0x00);
+			const auto* const tests = At<const std::uint8_t*>(a_volume, 0x18);
+			const auto count = At<std::int32_t>(a_volume, 0xBC);
+			std::uint64_t hash = 0x9E3779B97F4A7C15ull;
+			if (count <= 0 || !tests)
+				return hash;  // the walk goes by the light's own planes alone (140D50D59)
+			const auto word = [tests](std::int64_t a_test, std::size_t a_offset) { return At<std::uint32_t>(tests, static_cast<std::size_t>(a_test) * 12 + a_offset); };
+			const auto planes = [&](std::uint32_t a_group) {
+				if (!groups || a_group >= At<std::uint32_t>(a_volume, 0x10))
+					return;
+				const auto* const group = groups + a_group * std::size_t{ 0x70 };
+				const auto on = At<std::uint32_t>(group, 0x60) & 0x3F;
+				Mix(hash, &on, sizeof(on));
+				for (std::size_t i = 0; i < 6; ++i)
+					if (on >> i & 1)
+						Mix(hash, group + i * 16, 16);
+			};
+			const bool linked = At<std::uint8_t>(a_volume, 0xC5) != 0;  // the jumps are worked out (140D5BC00); else the walk does that first
+			const auto first = linked ? At<std::int32_t>(a_volume, 0xC0) : 0;
+			const std::int32_t tested = std::min(count, At<std::int32_t>(a_volume, 0x28));
+			const std::uint32_t head[4] = { static_cast<std::uint32_t>(count), static_cast<std::uint32_t>(first), At<std::uint8_t>(a_volume, 0xC4),
+				first >= count && first < At<std::int32_t>(a_volume, 0x28) ? word(first, 0) : 0u };  // the last: nothing to test, everything or nothing is seen
+			Mix(hash, head, sizeof(head));
+			for (std::int64_t i = std::max(first, 0); i < tested; ++i) {
+				const std::uint32_t kind = word(i, 0);
+				Mix(hash, &kind, sizeof(kind));
+				if ((kind != 7 && kind != 8) || i + 1 >= tested)
+					continue;
+				const std::uint32_t test[3] = { word(i + 1, 0), linked ? word(i, 4) : 0u, linked ? word(i, 8) : 0u };  // its planes, and where to go on
+				Mix(hash, test, sizeof(test));
+				planes(test[0]);
+				++i;
+			}
+			return hash;
+		}
+
 		/// Of something that is about to be read for the first time.
 		static void PrefetchNew(Object a_object)
 		{
@@ -633,7 +676,6 @@ namespace LightShadow
 			return lit ? reinterpret_cast<std::uint32_t*>(lit + 0x1C) : nullptr;
 		}
 		static void Fetch(const void* a_base, std::size_t a_offset) { _mm_prefetch(static_cast<const char*>(a_base) + a_offset, _MM_HINT_T0); }
-		static Object Parent(Object a_object) { return At<Object>(a_object, 0x30); }
 		/// NiObject's casts: virtual functions without arguments that answer the object or null.
 		static const void* Ask(Object a_object, std::size_t a_slot)
 		{

@@ -11,6 +11,10 @@
 //     light that changes all the time; does not blame a change of another thread
 //  5  the reasons for the game's way; kept maps of another size are made anew; one light at a time begins
 //  6  lights are pinned while the engine frees some and puts others at their addresses in the same frame
+//  7  cells with rooms, where the engine starts each walk from a list it makes for the light and the frame: the kept maps are in use there, and
+//     right, when entries come again, hang below one another, are hidden, come and go, when there is no entry, when a door opens, when the camera
+//     moves by a fire, when another cell is loaded; what a light sees through the doors is told by what the engine reads of it alone. (1 and 2 run
+//     in such cells too.)
 // In every frame of all of them: invariant 1 (CheckFrame: a shape that may be still, with nothing changed about it or the nodes above it for a
 // second, is in the kept map and not drawn), and invariant 3 (Frame: every inconsistency is counted and logged in the frame it shows, and as
 // long as there is one, nothing says that there is no difference).
@@ -24,6 +28,7 @@
 #include <chrono>
 #include <cstdio>
 #include <map>
+#include <optional>
 #include <random>
 #include <set>
 #include <unordered_map>
@@ -131,6 +136,7 @@ namespace
 	const void* g_closed = nullptr;                              // a node it does not go on below, the same way
 	const void* g_stranger = nullptr;                            // what the root hands over besides its children
 	const void* g_root = nullptr;                                // the root that does
+	const void* g_intruder = nullptr;                            // what a walk comes to besides what it was to start from
 	bool g_turned = false;                                       // which side of a BSP node the camera is on
 	bool g_preprocess = false;                                   // the light's walk asks for the pre-processed answer
 	bool g_grows = true;                                         // what is written over a mesh is larger than it, and the engine's copy is the old one
@@ -165,6 +171,7 @@ namespace
 		Memory* root = nullptr;
 		std::vector<Memory*> nodes, shapes;
 		std::vector<Memory*> homes;                         // where things are attached
+		std::vector<const void*> written;                      // what the engine wrote down for the lights and the frame; empty: they start from the root
 		std::map<const void*, std::vector<Memory*>> lists;  // the arrays behind the nodes' children
 
 		explicit World(unsigned a_seed) :
@@ -628,6 +635,121 @@ namespace
 			a_flow->Leave(step);
 	}
 
+	/// The whole walk (140D51650). It does not ask whether an entry of the list is hidden.
+	template <class Flow>
+	void WalkAll(const World& a_world, const Light& a_light, Flow* a_flow, std::vector<const void*>& o_shapes)
+	{
+		if (a_world.written.empty())
+			Walk(static_cast<const void*>(a_world.root), a_light, a_flow, o_shapes);
+		for (const void* start : a_world.written)
+			Walk(start, a_light, a_flow, o_shapes);
+		if (g_intruder)
+			Walk(g_intruder, a_light, a_flow, o_shapes);
+	}
+
+	/// A cell with rooms, and what the engine writes down in it for a light (1412BEAE0): each room the light sees, and after it the nodes it
+	/// shares with others through its doors (so twice if both are seen); a node that belongs to no room; what is always drawn, wherever it hangs.
+	struct Cell
+	{
+		struct Door
+		{
+			std::size_t a, b;
+			Memory* shared;
+		};
+		World& world;
+		std::vector<Memory*> rooms;
+		std::vector<Door> doors;
+		Memory* outside;
+		std::vector<Memory*> always;
+		std::vector<char> seen;
+		bool twice = false, backwards = false, none = false;
+
+		explicit Cell(World& a_world, std::size_t a_rooms = 12, int a_always = 2) :
+			world(a_world), rooms(a_world.homes)
+		{
+			while (rooms.size() < a_rooms) {
+				rooms.push_back(world.Node(g_room));
+				Put(rooms.back(), 0x130, 3);
+				Fill(rooms.back());
+			}
+			seen.assign(rooms.size(), 1);
+			for (std::size_t i = 0; i + 1 < rooms.size(); ++i)
+				Join(i, i + 1);
+			for (std::size_t i = 0; i + 4 < rooms.size(); i += 2)
+				Join(i, i + 3);
+			outside = world.Node();
+			Fill(outside);
+			for (int i = 0; i < a_always; ++i)
+				Always();
+			world.Bounds(world.root);
+			Write();
+		}
+		void Fill(Memory* a_node)
+		{
+			world.Attach(world.root, a_node);
+			for (int i = 0; i < 3; ++i)
+				world.Attach(a_node, world.Thing());
+		}
+		void Join(std::size_t a, std::size_t b)
+		{
+			doors.push_back({ a, b, world.Node() });
+			Fill(doors.back().shared);
+		}
+		void Always()
+		{
+			if (auto* thing = world.I(3) ? world.AnyNode(g_fade) : world.AnyShape())
+				always.push_back(thing);
+		}
+		void Write()
+		{
+			world.written.clear();
+			if (none)
+				return;
+			for (std::size_t n = 0; n < rooms.size(); ++n) {
+				const std::size_t i = backwards ? rooms.size() - 1 - n : n;
+				if (!seen[i])
+					continue;
+				world.written.push_back(rooms[i]);
+				for (const auto& door : doors)
+					if (door.a == i || door.b == i)
+						world.written.push_back(door.shared);
+			}
+			if (seen[0])
+				world.written.push_back(outside);
+			std::erase_if(always, [this](Memory* a_thing) {
+				return (std::find(world.nodes.begin(), world.nodes.end(), a_thing) == world.nodes.end() && std::find(world.shapes.begin(), world.shapes.end(), a_thing) == world.shapes.end()) || !world.InScene(a_thing);
+			});
+			world.written.insert(world.written.end(), always.begin(), always.end());
+			if (std::exchange(twice, false)) {
+				const auto once = world.written;
+				world.written.insert(world.written.end(), once.begin(), once.end());
+			}
+		}
+		void Cross(Memory* a_thing)
+		{
+			world.Detach(a_thing);
+			world.Attach(world.I(2) ? doors[static_cast<std::size_t>(world.I(static_cast<int>(doors.size())))].shared : rooms[static_cast<std::size_t>(world.I(static_cast<int>(rooms.size())))], a_thing);
+		}
+		static constexpr int kChanges = 9;
+		void Change(int a_what)
+		{
+			const auto any = [this](std::size_t a_count) { return static_cast<std::size_t>(world.I(static_cast<int>(a_count))); };
+			switch (a_what) {
+			case 0: seen[any(seen.size())] ^= 1; break;  // a door
+			case 1: twice = true; break;
+			case 2: backwards = !backwards; break;
+			case 3: none = !none; break;
+			case 4: Always(); break;
+			case 5: if (!always.empty()) always.erase(always.begin() + static_cast<std::ptrdiff_t>(any(always.size()))); break;
+			case 6: { auto* room = rooms[any(rooms.size())]; Put(room, 0xF4, Get<std::uint32_t>(room, 0xF4) ^ 1u); } break;
+			default:  // somebody goes from a room to the next
+				if (auto* thing = world.AnyNode(g_fade); thing && std::find(world.written.begin(), world.written.end(), Get<const void*>(thing, 0x30)) != world.written.end())
+					Cross(thing);
+				break;
+			}
+		}
+	};
+
 	Map MakeMap(const Light& a_light)
 	{
 		Map map;
@@ -872,7 +994,7 @@ namespace
 		bool fadeAbove = false;
 		for (const void* node = Get<const void*>(a_shape, 0x30); node; node = Get<const void*>(node, 0x30)) {
 			const void* const table = Get<const void*>(node, 0);
-			if (table != &g_node && table != &g_switch && table != &g_fade && table != &g_room && table != &g_bsp)
+			if ((table != &g_node && table != &g_switch && table != &g_fade && table != &g_room && table != &g_bsp) || (g_stranger && node == g_root))
 				return 0;
 			mix(&node, 0, 8), mix(node, 0, 8), mix(node, 0xF4, 0x104), mix(node, 0x128, 0x154);
 			if (table == &g_room)
@@ -933,7 +1055,7 @@ namespace
 		Image FromScratch(const Light& a_light, std::vector<const void*>& o_shapes)
 		{
 			Image image = SoftGpu::Blank();
-			Walk<Lights>(world.root, a_light, nullptr, o_shapes);
+			WalkAll<Lights>(world, a_light, nullptr, o_shapes);
 			const Map map = MakeMap(a_light);
 			for (std::uint32_t v = 0; v < map.count; ++v)
 				for (const void* shape : o_shapes)
@@ -959,6 +1081,14 @@ namespace
 				rounds = entry.Rounds();
 			}
 		}
+		/// It hangs below an entry of the list that hangs below another one.
+		bool Nested(const void* a_shape) const
+		{
+			int listed = 0;
+			for (const void* node = a_shape; node && !world.written.empty(); node = Get<const void*>(node, 0x30))
+				listed += std::find(world.written.begin(), world.written.end(), node) != world.written.end();
+			return listed > 1;
+		}
 		/// Invariant 1, for a light and what it reaches, after a frame.
 		void Hold(const Light& a_light, const std::vector<const void*>& a_shapes, const std::set<const void*>& a_live)
 		{
@@ -966,7 +1096,7 @@ namespace
 			const auto& entry = *flow.Find(IdOf(a_light));
 			std::unordered_map<const void*, Quiet::Seen> next;
 			for (const void* shape : a_shapes)
-				if (const auto hash = StillHash(shape)) {
+				if (const auto hash = Nested(shape) ? 0 : StillHash(shape)) {
 					const auto before = q.shapes.find(shape);
 					next[shape] = before != q.shapes.end() && before->second.hash == hash ? before->second : Quiet::Seen{ hash, now };
 				}
@@ -1006,15 +1136,17 @@ namespace
 				std::memset(&request.key, 0, sizeof(request.key));
 				std::copy_n(light.eye, 3, request.key.eye);
 				request.key.radius = light.radius, request.key.kind = light.kind, request.key.rooms = rooms;
-				request.root = world.root;
+				std::vector<const void*> roots;
+				request.again = RootsOf<const void*>(world.written, world.root, roots);
+				request.roots = roots;
 				request.mark = 1u << light.number;
 				request.preprocess = g_preprocess;
 				request.mayKeep = mayKeep;
 				auto& entry = *flow.Current(IdOf(light));
 				RewrittenResources::Take();
 				if (light.id == refused) {
-					flow.Refuse(&entry, Reason::kObjectList);
-					Walk<Lights>(world.root, light, nullptr, handed[i]);
+					flow.Refuse(&entry, Reason::kUnreadable);
+					WalkAll<Lights>(world, light, nullptr, handed[i]);
 					Mark(handed[i], 1u << light.number);
 					continue;
 				}
@@ -1026,14 +1158,14 @@ namespace
 				auto& shapes = handed[i];
 				shapes.reserve(world.shapes.size());
 				if (walk == Lights::Walk::kPlain) {
-					Walk<Lights>(world.root, light, nullptr, shapes);
+					WalkAll<Lights>(world, light, nullptr, shapes);
 				} else {
 					do
-						Walk(static_cast<const void*>(world.root), light, &flow, shapes);
+						WalkAll(world, light, &flow, shapes);
 					while (flow.AfterWalk(IdOf(light), entry) != Lights::Walk::kDone);
 				}
 				walked.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-				Check(!g_images || std::set<const void*>(shapes.begin(), shapes.end()).size() == shapes.size(), "a shape is handed over once");
+				Check(!g_images || walk == Lights::Walk::kPlain || entry.starts.nested || g_intruder || std::set<const void*>(shapes.begin(), shapes.end()).size() == shapes.size(), "a shape is handed over once");
 				Mark(shapes, 1u << light.number);
 			}
 			std::vector<std::vector<char>> casts(lights.size());
@@ -1208,10 +1340,13 @@ namespace
 		for (const auto& change : Changes())
 			for (const int type : { 3, 5, 6, 7, 8 })
 				for (int kind = 0; kind <= 2; kind += 2)
-					for (unsigned seed = 0; seed < 5; ++seed) {
+					for (unsigned seed = 0; seed < 7; ++seed) {
 						World world(seed * 31 + type);
 						world.Build(25, type);
 						g_preprocess = kind == 0 && seed % 2 == 0;
+						std::optional<Cell> cell;
+						if (seed >= 5)
+							cell.emplace(world, 4, 1);
 						Game game(world);
 						game.lights = { MakeLight(0, kind) };
 						for (int i = 0; i < 60; ++i)
@@ -1229,6 +1364,8 @@ namespace
 						}
 						if (!shape)
 							continue;
+						if (cell)
+							cell->Write();  // what is gone is on no list
 						++made;
 						const std::string what = std::string("1 ") + change.name + ", type " + std::to_string(type) + ", light " + std::to_string(kind);
 						game.CheckFrame(what + ", the same frame");
@@ -1264,12 +1401,13 @@ namespace
 					++late->version, RewrittenResources::Note(late);
 			};
 			(seed % 2 ? game.beforeDraws : game.beforeWalk) = write;  // after all lights were compared, or after the first
-			const auto parts = game.flow.total.parts;
+			const auto again = [&game] { return game.flow.total.parts + game.flow.total.wholeMaps; };  // whole: a buffer at an address that was written over in another world is of unknown size
+			const auto before = again();
 			game.Frame();
 			game.beforeDraws = game.beforeWalk = nullptr;
 			for (int i = 0; i < 60; ++i)
 				game.CheckFrame("1 the frame after a late write, and on");
-			seen += game.flow.total.parts != parts;
+			seen += again() != before;
 			RewrittenResources::Forget();
 		}
 		Check(seen > 15, "1 late writes that show: " + std::to_string(seen));
@@ -1283,10 +1421,13 @@ namespace
 		int kept = 0, frames = 0, races = 0;
 		std::uint32_t rounds = 0, parts = 0, whole = 0;
 		g_grows = false;  // a mesh may be written over before any light has seen it: nobody knows then
-		for (unsigned seed = 0; seed < 14; ++seed) {
+		for (unsigned seed = 0; seed < 24; ++seed) {
 			World world(seed + 900);
 			world.Build(60);
 			g_preprocess = false;
+			std::optional<Cell> cell;
+			if (seed >= 14)
+				cell.emplace(world, 6);
 			Game game(world);
 			game.lights = { MakeLight(0, 0), MakeLight(1, 2), MakeLight(2, 0) };
 			game.now = 100.0;
@@ -1305,6 +1446,13 @@ namespace
 							break;
 				if (world.I(500) == 0)
 					game.lights[1].eye[0] += 3.0f;
+				if (cell) {
+					if (const int what = world.I(Cell::kChanges); world.I(30) == 0 && (what != 3 || cell->none || world.I(6) == 0)) {
+						cell->Change(what);
+						world.Bounds(world.root);
+					}
+					cell->Write();
+				}
 				if (world.I(100) < races100) {
 					++races;
 					const auto race = [&] {
@@ -2011,7 +2159,7 @@ namespace
 			Check(s.Of(0).why == Reason::kViewChanges, "5 a move");
 			s.Run(100);
 			auto& entry = s.Of(0);
-			for (const Reason why : { Reason::kOff, Reason::kNotInstalled, Reason::kObjectList, Reason::kOtherScene, Reason::kUnreadable }) {
+			for (const Reason why : { Reason::kOff, Reason::kNotInstalled, Reason::kOtherScene, Reason::kUnreadable }) {
 				s.game.flow.BeginFrame(s.game.now += 0.02, &s, false);
 				s.game.flow.Refuse(&s.game.flow.See(IdOf(s.game.lights[0])), why);
 				Check(entry.why == why && !s.game.flow.UsesKeptMap(entry) && entry.cache.Now() == Lights::Cache::State::kPlain, "5 refused");
@@ -2028,7 +2176,8 @@ namespace
 			const auto& light = s.game.lights[0];
 			std::copy_n(light.eye, 3, request.key.eye);
 			request.key.radius = light.radius, request.key.kind = light.kind, request.key.rooms = s.game.rooms;
-			request.root = s.world.root;
+			const void* const roots[] = { s.world.root };
+			request.roots = roots;
 			s.game.flow.BeginFrame(s.game.now += 0.02, &s, false);
 			auto& seen = s.game.flow.See(IdOf(light));
 			std::vector<const void*> shapes;
@@ -2215,12 +2364,292 @@ namespace
 		RewrittenResources::Forget();
 	}
 
+	// ---- 7. cells with rooms ------------------------------------------------------------------------------------------------------------------
+
+	/// BSCompoundFrustum as the engine leaves it: what it writes, among what was there before.
+	struct Volume
+	{
+		struct Test
+		{
+			std::uint32_t kind, planes, yes, no;
+		};
+		std::vector<Test> tests;
+		std::vector<std::pair<std::uint32_t, std::array<std::array<float, 4>, 6>>> groups;  // which planes are on; all
+		std::uint32_t first = 0;
+		std::uint8_t all = 0, linked = 1;
+
+		std::vector<std::uint8_t> head, testBytes, groupBytes;
+		const void* Write(std::mt19937& a_rng)
+		{
+			const auto rubbish = [&a_rng](std::vector<std::uint8_t>& o_bytes, std::size_t a_size) {
+				o_bytes.resize(a_size);
+				for (auto& byte : o_bytes)
+					byte = static_cast<std::uint8_t>(a_rng());
+			};
+			std::vector<std::array<std::uint32_t, 3>> words;
+			std::vector<int> written;  // how many of each entry's three numbers
+			for (const auto& test : tests) {
+				const bool jumps = test.kind == 7 || test.kind == 8;
+				words.push_back({ test.kind, test.yes, test.no });
+				written.push_back(jumps && linked ? 3 : 1);
+				if (jumps)
+					words.push_back({ test.planes }), written.push_back(1);
+			}
+			const auto count = static_cast<std::uint32_t>(words.size());
+			for (const std::uint32_t end : { 1u, 2u, 3u })
+				words.push_back({ end }), written.push_back(1);
+			rubbish(testBytes, (words.size() + 5) * 12);
+			for (std::size_t i = 0; i < words.size(); ++i)
+				std::memcpy(testBytes.data() + i * 12, words[i].data(), static_cast<std::size_t>(written[i]) * 4);
+			rubbish(groupBytes, (groups.size() + 2) * 0x70);
+			for (std::size_t g = 0; g < groups.size(); ++g) {
+				Put(groupBytes.data(), g * 0x70 + 0x60, groups[g].first);
+				for (std::size_t p = 0; p < 6; ++p)
+					if (groups[g].first >> p & 1)
+						Put(groupBytes.data(), g * 0x70 + p * 16, groups[g].second[p]);
+			}
+			rubbish(head, 0xC8);
+			Put(head.data(), 0x00, groupBytes.data()), Put(head.data(), 0x10, static_cast<std::uint32_t>(groups.size() + 2));
+			Put(head.data(), 0x18, testBytes.data()), Put(head.data(), 0x28, static_cast<std::uint32_t>(words.size() + 5));
+			Put(head.data(), 0xB8, static_cast<std::uint32_t>(groups.size())), Put(head.data(), 0xBC, count);
+			Put(head.data(), 0xC0, first), Put(head.data(), 0xC4, all), Put(head.data(), 0xC5, linked);
+			return head.data();
+		}
+	};
+	Volume AnyVolume(std::mt19937& a_rng)
+	{
+		Volume v;
+		const auto pick = [&a_rng](std::uint32_t a_count) { return static_cast<std::uint32_t>(a_rng() % a_count); };
+		for (std::uint32_t g = 1 + pick(3); g > 0; --g) {
+			auto& group = v.groups.emplace_back(1 + pick(63), std::array<std::array<float, 4>, 6>{});
+			for (auto& plane : group.second)
+				for (auto& number : plane)
+					number = static_cast<float>(pick(1000)) * 0.01f;
+		}
+		v.tests.push_back({ 5, 0, 0, 0 });
+		for (std::uint32_t i = 0; i < v.groups.size(); ++i) {
+			v.tests.push_back({ 7 + pick(2), i, pick(20), pick(20) });
+			v.tests.push_back({ 4 + pick(3), 0, 0, 0 });
+		}
+		v.first = 1;
+		return v;
+	}
+
+	void Volumes()
+	{
+		std::mt19937 rng(5);
+		int changed = 0;
+		for (int round = 0; round < 3000; ++round) {
+			Volume v = AnyVolume(rng);
+			v.linked = round % 4 != 0;
+			const auto hash = EngineScene::VolumeHash(v.Write(rng));
+			for (int i = 0; i < 4; ++i)
+				Check(EngineScene::VolumeHash(v.Write(rng)) == hash, "7 what the engine did not write says nothing");
+			const auto differs = [&](const char* a_what, auto&& a_change) {
+				Volume other = v;
+				a_change(other);
+				Check(EngineScene::VolumeHash(other.Write(rng)) != hash, std::string("7 a volume that differs is another one: ") + a_what);
+				++changed;
+			};
+			const std::size_t test = 1 + rng() % v.groups.size() * 2, group = v.tests[test].planes;
+			differs("the kind of test", [&](Volume& o) { o.tests[test].kind ^= 15; });
+			differs("a test more", [&](Volume& o) { o.tests.push_back({ 7, 0, 1, 2 }); });
+			differs("all of it", [&](Volume& o) { o.all ^= 1; });
+			differs("which planes are on", [&](Volume& o) { o.groups[group].first ^= 1u << rng() % 6; });
+			const int plane = std::countr_zero(v.groups[group].first);
+			differs("a plane", [&](Volume& o) { o.groups[group].second[static_cast<std::size_t>(plane)][rng() % 4] += 0.01f; });
+			if (v.groups.size() > 1)
+				differs("the planes of a test", [&](Volume& o) { o.tests[test].planes = static_cast<std::uint32_t>((group + 1) % v.groups.size()); });
+			if (v.linked) {
+				differs("where to go on, seen", [&](Volume& o) { o.tests[test].yes ^= 1; });
+				differs("where to go on, not seen", [&](Volume& o) { o.tests[test].no ^= 1; });
+				Volume none = v, every = v;  // nothing is tested any more: all or nothing
+				const auto count = static_cast<std::uint32_t>(v.tests.size() + v.groups.size());
+				none.first = count + 1, every.first = count + 2;
+				Check(EngineScene::VolumeHash(none.Write(rng)) != EngineScene::VolumeHash(every.Write(rng)), "7 all is not nothing");
+			}
+			Volume empty = v;
+			empty.tests.clear();
+			Check(EngineScene::VolumeHash(empty.Write(rng)) == EngineScene::VolumeHash(empty.Write(rng)), "7 no test at all");
+		}
+		std::printf("7 volumes: %d changes seen\n", changed);
+	}
+
+	void Rooms()
+	{
+		const auto all = [](Scene& a_scene, const char* a_what) {
+			const auto now = a_scene.game.flow.Look();
+			Check(now.lights == a_scene.game.lights.size() && now.All() == now.lights, std::string("7 the kept maps are in use: ") + a_what + ": " + Lights::Effect(now));
+			Check(a_scene.game.errors.empty(), std::string("7 the self-check has nothing to say: ") + a_what);
+		};
+		const auto run = [](Scene& a_scene, Cell& a_cell, int a_frames, const std::string& a_what) {
+			for (int i = 0; i < a_frames; ++i) {
+				a_scene.world.Bounds(a_scene.world.root);
+				a_cell.Write();
+				a_scene.game.CheckFrame("7 " + a_what);
+			}
+		};
+		const std::vector<Light> four = { MakeLight(0, 0), MakeLight(1, 0), MakeLight(2, 0), MakeLight(3, 2) };
+		{
+			Scene s(80, four);  // twelve rooms, fifteen doors, four lights
+			Cell cell(s.world, 12, 0);
+			cell.twice = true;
+			run(s, cell, 1, "the list is written twice for a light that has just come");
+			Check(s.Of(0).starts.roots == 12 + cell.doors.size() + 1 && s.Of(0).starts.again == s.Of(0).starts.roots + cell.doors.size() * 2, "7 what the walk started from is counted");
+			run(s, cell, 75, "settling");
+			all(s, "a second and a half later");
+			for (const auto& light : s.game.lights)
+				s.game.flow.TakeShares(IdOf(light));
+			std::size_t drawn = 0, engine = 0;
+			for (int i = 0; i < 200; ++i) {
+				run(s, cell, 1, "at rest");
+				for (std::size_t l = 0; l < four.size(); ++l) {
+					std::vector<const void*> shapes;
+					s.game.FromScratch(four[l], shapes);
+					engine += static_cast<std::size_t>(std::count_if(shapes.begin(), shapes.end(), Casts));
+					for (const void* shape : s.game.live[l])
+						drawn += Casts(shape), Check(!StillHash(shape), "7 at rest only what is never still is drawn");
+				}
+			}
+			for (const auto& light : s.game.lights)
+				Check(Lights::Effect(s.game.flow.TakeShares(IdOf(light))) == "in effect in 200 of 200 frames (100.0%)", "7 in every frame");
+			Check(s.game.flow.Look().nodes > 0 && s.Of(0).starts.again == cell.doors.size() && drawn * 2 < engine, "7 most is not drawn any more");
+			std::printf("7 twelve rooms, %zu doors, four lights at rest: %zu draws in a frame, the game's way %zu\n", cell.doors.size(), drawn / 200, engine / 200);
+			const auto restarts = s.Of(0).cache.restarts;
+			for (int i = 0; i < 300; ++i) {
+				if (i % 60 == 10)
+					cell.seen[static_cast<std::size_t>(i / 60) + 2] ^= 1;
+				if (i % 7 == 0)
+					cell.backwards = !cell.backwards;
+				if (i % 90 == 50)
+					cell.twice = true;
+				run(s, cell, 1, "rooms come and go, in any order");
+				all(s, "rooms come and go");
+			}
+			Check(s.Of(0).cache.restarts == restarts, "7 the records stay when rooms come and go");
+			for (int i = 0; i < 200; ++i) {  // a door turns, somebody goes through it, something is dropped there
+				auto* door = s.world.lists[cell.doors[3].shared][0];
+				for (auto* part : s.world.lists[door])
+					if (part && i < 60)
+						Put(part, 0x80, static_cast<float>(i) * 0.02f);
+				if (i % 90 == 20)
+					cell.Cross(*std::find_if(s.world.lists[cell.rooms[5]].begin(), s.world.lists[cell.rooms[5]].end(), [](const Memory* a_thing) { return a_thing != nullptr; }));
+				if (i == 100)
+					s.world.Attach(cell.rooms[6], s.world.Thing(3));
+				run(s, cell, 1, "a door, and who goes through it");
+			}
+			all(s, "after the door");
+		}
+		for (unsigned seed = 81; seed < 87; ++seed) {  // roots below other roots
+			Scene s(seed, { MakeLight(0, 0), MakeLight(1, 2) });
+			Cell cell(s.world, 5, 0);
+			auto* room = cell.rooms[4];  // an engine's room with a box: walked or not
+			Put(room, 0x130, 4);
+			auto* box = Get<Memory*>(Get<Memory*>(room, 0x128), 0x18);
+			Put(box, 0x1C, 1.0f);
+			auto* thing = s.world.lists[room][0];
+			run(s, cell, 80, "before something is always drawn");
+			cell.always = { thing };
+			run(s, cell, 80, "something below a room is always drawn");
+			Check(s.Of(0).starts.nested == 1, "7 it is counted");
+			all(s, "a root below another");
+			Put(box, 0x1C, -1.0f);
+			run(s, cell, 80, "its room is not walked any more");
+			std::vector<const void*> seen;
+			s.game.FromScratch(s.game.lights[1], seen);
+			Check(std::any_of(seen.begin(), seen.end(), [&](const void* a_shape) { while (a_shape && a_shape != thing) a_shape = Get<const void*>(a_shape, 0x30); return a_shape != nullptr; }), "7 but that thing is");
+			Put(room, 0xF4, Get<std::uint32_t>(room, 0xF4) | 1);
+			run(s, cell, 30, "its room is hidden");
+			Put(box, 0x1C, 1.0f);
+			run(s, cell, 80, "a hidden room is walked if it is listed");
+			cell.always.clear();
+			run(s, cell, 80, "and not always drawn any more");
+			Check(s.Of(0).starts.nested == 0, "7 not counted any more");
+			all(s, "after a root below another");
+			std::vector<Memory*> shapes;
+			for (auto* shape : s.world.shapes)
+				if (s.world.InScene(shape) && StillHash(shape))
+					shapes.push_back(shape);
+			cell.always = { shapes[3], shapes[10], shapes[20] };  // shapes are roots, too
+			run(s, cell, 80, "shapes that are always drawn");
+			Check(s.Of(0).starts.nested == 3 && s.game.flow.Look().unkept[EngineScene::kNestedRoot] > 0, "7 shapes below a room are counted");
+			s.world.Detach(shapes[10]);
+			s.world.Attach(s.world.root, shapes[10]);  // it is a root of its own now
+			run(s, cell, 1, "a root that hung below another");
+			Check(s.Of(0).starts.nested == 2, "7 one less");
+			run(s, cell, 80, "a shape that is a root");
+			Put(shapes[10], 0xF4, Get<std::uint32_t>(shapes[10], 0xF4) | 1);
+			run(s, cell, 80, "a hidden shape that is a root");
+			all(s, "roots that are shapes");
+		}
+		{
+			Scene s(88, { MakeLight(0, 2) });  // no entry, and then some
+			Cell cell(s.world, 5);
+			run(s, cell, 80, "with rooms");
+			all(s, "with rooms");
+			for (int round = 0; round < 4; ++round) {
+				cell.none = !cell.none;
+				run(s, cell, 1, "the walk starts from somewhere else");
+				Check(s.Of(0).why == Reason::kSceneChanges, "7 nothing is as it was: said");
+				run(s, cell, 80, "and goes on so");
+				all(s, cell.none ? "from the scene's root" : "from rooms again");
+			}
+		}
+		{
+			Scene s(89, { MakeLight(0, 0), MakeLight(1, 2) });  // a fire in a room, the camera moving: the same volumes, made elsewhere every time
+			Cell cell(s.world, 5);
+			std::vector<Volume> volumes;
+			for (int i = 0; i < 5; ++i)
+				volumes.push_back(AnyVolume(s.world.rng));
+			const auto frames = [&](int a_frames, const char* a_what) {
+				for (int i = 0; i < a_frames; ++i) {
+					s.game.rooms = 0;
+					for (auto& volume : volumes)
+						s.game.rooms += EngineScene::VolumeHash(volume.Write(s.world.rng));
+					run(s, cell, 1, a_what);
+				}
+			};
+			frames(80, "by a fire");
+			const auto restarts = s.Of(1).cache.restarts;
+			frames(400, "by a fire, moving");
+			Check(s.Of(1).cache.restarts == restarts, "7 a light that sees the same through the doors keeps its map");
+			all(s, "by a fire");
+			volumes[2].groups[0].first ^= 1;
+			frames(1, "a door");
+			Check(s.Of(1).why == Reason::kRoomsChange, "7 what it sees through the doors changed: said");
+			frames(80, "after a door");
+			all(s, "after a door");
+		}
+		for (unsigned seed = 90; seed < 94; ++seed) {
+			Scene s(seed, { MakeLight(0, 0), MakeLight(1, 2) });  // another cell is loaded where this one was
+			std::optional<Cell> cell;
+			cell.emplace(s.world, 5);
+			for (int load = 0; load < 4; ++load) {
+				run(s, *cell, 80, "in a cell");
+				all(s, "in a cell");
+				const auto old = s.world.lists[s.world.root];
+				for (auto* node : old)
+					if (node) {
+						s.world.Detach(node);
+						s.world.Free(node);
+					}
+				cell.reset();
+				s.world.homes.clear();
+				s.world.written.clear();
+				s.world.Build(40);
+				cell.emplace(s.world, 5);
+				run(s, *cell, 1, "a cell where another one was");
+				Check(s.Of(0).why == Reason::kSceneChanges, "7 another cell: said");
+			}
+		}
+	}
+
 	/// What the caller decides before it asks for anything, and what it says.
 	void Callers()
 	{
 		Standing all;
 		Check(Refusal(all) == Reason::kCount, "5 nothing is wrong with a light");
-		all = { .installed = false, .enabled = false, .otherScene = true, .listed = false, .readable = false, .ownObjects = true };
+		all = { .installed = false, .enabled = false, .otherScene = true, .listed = false, .readable = false };
 		Check(Refusal(all) == Reason::kNotInstalled, "5 not installed");
 		all.installed = true;
 		Check(Refusal(all) == Reason::kOff, "5 switched off");
@@ -2230,8 +2659,21 @@ namespace
 		Check(Refusal(all) == Reason::kNewLight, "5 one that has just come");
 		all.listed = true;
 		Check(Refusal(all) == Reason::kUnreadable, "5 one that cannot be read");
-		all.readable = true;
-		Check(Refusal(all) == Reason::kObjectList, "5 one with objects of its own");
+		{
+			Lights::Shares shares;
+			Check(Lights::Effect(shares) == "no light", "5 no light: said");
+			shares.kept = 1;
+			shares.plain[static_cast<std::size_t>(Reason::kRoomsChange)] = 2;
+			shares.plain[static_cast<std::size_t>(Reason::kWatching)] = 1;
+			shares.plain[static_cast<std::size_t>(Reason::kOtherScene)] = 100;
+			Check(Lights::Effect(shares) == "in effect in 1 of 4 frames (25.0%), rooms_change 2 (50.0%), watching 1 (25.0%)", "5 how often: said, without the lights of menus: " + Lights::Effect(shares));
+			shares.plain[static_cast<std::size_t>(Reason::kRoomsChange)] = 3;
+			Check(Lights::Effect(shares).find("rooms_change 3 (60.0%, MORE THAN HALF)") != std::string::npos, "5 a reason that is the rule: said so");
+			Lights::Now some;
+			some.lights = 3;
+			some.plain[static_cast<std::size_t>(Reason::kOff)] = 1;
+			Check(Lights::Effect(some) == "in effect for 3 of 4 lights with a shadow map", "5 how many: said");
+		}
 
 		Scene s(70, { MakeLight(0, 0) });
 		s.Run(100);
@@ -2323,16 +2765,23 @@ namespace
 			while (!probing())
 				s.Run(1);
 			auto* const stranger = s.world.Shape(3, 5, 5, 30, s.world.Node(g_fade));
-			g_root = s.world.root;
-			s.game.beforeWalk = [&] { g_stranger = stranger; };
+			s.game.beforeWalk = [&] { g_intruder = stranger; };
 			const auto gone = s.Total().voided[static_cast<std::size_t>(Void::kLightGone)];
 			s.Run(1);
 			s.game.beforeWalk = nullptr;
 			Check(s.Of(0).why == Reason::kContradicted && s.Total().voided[static_cast<std::size_t>(Void::kLightGone)] == gone + 1, "4 a round ends with the record it is about, in the same frame");
-			g_stranger = g_root = nullptr;
+			g_intruder = nullptr;
 			for (int i = 0; i < 100; ++i)
 				s.game.CheckFrame("5 after a stranger");
 			Check(s.game.flow.UsesKeptMap(s.Of(0)), "5 the light has a new record");
+			g_root = s.world.root, g_stranger = stranger;  // what a node hands over besides its children, be it the first one
+			for (int i = 0; i < 100; ++i)
+				s.game.CheckFrame("5 the scene's root has a walk of its own");
+			Check(s.game.flow.Look().unkept[EngineScene::kOwnWalk] > 0, "5 what comes from there is drawn in every frame");
+			g_root = g_stranger = nullptr;
+			for (int i = 0; i < 100; ++i)
+				s.game.CheckFrame("5 and has it no more");
+			Check(s.game.flow.Look().still > 0 && s.game.errors.empty(), "5 then it may be still again");
 		}
 		{
 			std::vector<Light> six;
@@ -2584,6 +3033,8 @@ int main(int a_count, char**)
 	Held();
 	Order();
 	ThereAndBack();
+	Volumes();
+	Rooms();
 	Callers();
 	Interruptions();
 	SelfCheck();

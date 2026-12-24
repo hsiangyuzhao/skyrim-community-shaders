@@ -24,6 +24,8 @@ namespace RE
  *    from here, after the walk.
  *  - The draws that come (RenderPassImmediately, OnPass) are of what moves; they go to the light's map as ever. The kept map is copied under
  *    them. If something in it changed, the area is cleared and drawn again in this same frame, together with everything else that touches it.
+ * In a cell with rooms the engine walks a list it makes for the light in every frame, of the rooms the light sees and what they share, instead
+ * of the scene's root; both are what a walk starts from (LightShadow::RootsOf), and nothing else is different there.
  * Nothing is spread over frames or refreshed by age: the light's map is the one the game would draw from the same position with the same
  * radius, texel for texel. What another thread of the game changes between the comparison and the draw is caught up with in the next frame.
  *
@@ -103,7 +105,8 @@ namespace LightShadowCache
 	/// UpdateSubresource / CopyResource / CopySubresourceRegion on the immediate context: a mesh or texture rewritten in place. Any thread.
 	void OnResourceWritten(const ID3D11Resource* a_resource);
 
-	/// What happened since the last call, for the log line that ends a LightShadowWindow; empty if there is nothing to say.
+	/// What happened since the last call, for the log line that ends a LightShadowWindow; empty if there is nothing to say. First of all for how
+	/// many of the lights with a shadow map the kept maps are in effect, and for each light what stands in the way.
 	[[nodiscard]] std::string TakeWindowText();
 	[[nodiscard]] nlohmann::json ToJson();
 	/// The overlay's text; o_wrong: the self-check has found a difference in this session.
