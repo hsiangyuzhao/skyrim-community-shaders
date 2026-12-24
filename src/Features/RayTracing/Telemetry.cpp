@@ -472,10 +472,13 @@ nlohmann::json RayTracing::DescribeJson() const
 		const auto& sc = scene.GetStats();
 		j["interior"] = { { "enabled", settings.PointLightsInteriors }, { "k", pt.kInterior },
 			{ "this_frame", interiorThisFrame },
-			{ "captured", sc.interior }, { "shapes", sc.interiorShapes }, { "triangles", sc.interiorTriangles }, { "capture_cpu_ms", sc.interiorGatherMs },
+			{ "captured", sc.interior }, { "shapes", sc.interiorShapes }, { "box", sc.interiorBounds }, { "triangles", sc.interiorTriangles }, { "capture_cpu_ms", sc.interiorGatherMs },
 			{ "window_masks", sc.windowMasks }, { "ready_ms", interiorReadyMs }, { "beams", ps.beams }, { "spots", ps.spots }, { "spots_invalid", ps.spotsInvalid },
 			{ "mask_channels", maskChannelsWritten }, { "shadow_maps_skipped", skippedLastFrame }, { "shadow_maps_skipped_total", skippedTotal },
 			{ "fallback_frames", skipFallbackFrames }, { "off_reason", interiorOffReason } };
+		// Statics in the cells' chunks (references) and with instances of their own (StaticMerge.h); whether this frame's early step ran.
+		j["statics"] = { { "in_chunks", sc.staticsBaked }, { "apart", sc.staticsApart }, { "waiting", sc.staticsWaiting }, { "merges", sc.staticMerges },
+			{ "cells_apart", sc.cellsApart }, { "cells_empty", sc.cellsEmpty }, { "early_prep_share", EarlyPrepShare() } };
 		// (53am) Window Beams: Softness From the Opening: this frame's counts and every fit of the interior.
 		nlohmann::json fits = nlohmann::json::array();
 		for (const auto& e : beamOpenings.Entries()) {

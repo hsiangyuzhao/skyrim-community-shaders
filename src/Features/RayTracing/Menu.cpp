@@ -758,6 +758,16 @@ void RayTracing::DrawDiagnostics()
 	// was "Advanced") and a few stats lines for bug hunting (they were shown on the pages before).
 	if (ImGui::TreeNodeEx("Developer")) {
 		ImGui::SeparatorText("Stats");
+		{
+			// Statics (StaticMerge.h) and the early step.
+			const auto& sc = scene.GetStats();
+			ImGui::TextDisabled("Static objects: %u merged, %u apart (%u waiting to be merged), %u merges; frame-start step ran in %.0f %% of the last frames", sc.staticsBaked,
+				sc.staticsApart, sc.staticsWaiting, sc.staticMerges, EarlyPrepShare() * 100.0f);
+			if (sc.cellsApart > 0)
+				ImGui::TextColored({ 1.0f, 0.85f, 0.3f, 1.0f }, "%u cells keep most of their static objects apart (slower; the log names them).", sc.cellsApart);
+			else if (sc.cellsEmpty > 0)
+				ImGui::TextDisabled("  %u cells have nothing merged yet.", sc.cellsEmpty);
+		}
 		if (scene.SwayActive()) {
 			const auto& ws = scene.GetWindStats();
 			const auto& bs = backend.GetWindStats();

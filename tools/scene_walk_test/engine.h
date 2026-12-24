@@ -86,7 +86,11 @@ namespace RE
 			return &rtti;
 		}
 	};
+#if defined(SHAPE_IS_PLACED)
+	struct BSGeometry : NiAVObject, Placed
+#else
 	struct BSGeometry : NiAVObject
+#endif
 	{
 		BSGeometry* AsGeometry() override { return this; }
 		const NiRTTI* GetRTTI() const override

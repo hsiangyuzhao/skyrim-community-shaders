@@ -21,7 +21,7 @@ namespace RayTracingScene
 		using RayTracingSceneCore::kChunkTriangles;  // (S1.1a) SceneCore.h
 		constexpr std::size_t kValidatePerFrame = 384;
 		constexpr std::uint32_t kSettleFrames = 30;     // a new cell waits this long before its capture starts
-		constexpr std::uint32_t kRecaptureFrames = 90;  // a changed cell is captured again at most this often
+		constexpr std::uint32_t kRecaptureFrames = RayTracingStaticMerge::kSettledFrames;  // a changed cell is captured again at most this often
 
 		std::int64_t Qpc()
 		{
@@ -684,6 +684,7 @@ namespace RayTracingScene
 		RayTracingCasterFilter::ResetMissed();
 		missedJudged_.clear();
 		ownStatics_.clear();
+		merge_.clear();
 		missAsked_.clear();
 		for (auto& [frame, geometry] : missAgain_)
 			geometryGrave_.push_back(std::move(geometry));
@@ -1835,12 +1836,18 @@ RE::BSGeometry* a_geometry)
 		if (follow == Follow::Baked) {
 			// In the cell's chunks as it is now (until the cell is captured anew, also when it is to have instances of its own then), or with instances of its own.
 			const auto tracked = trackedRefs_.find(ref);
-			if (tracked != trackedRefs_.end() && tracked->second.root == root && tracked->second.baked)
+			const auto late = ownStatics_.find(ref);  // still there: the capture that has it is not traced yet (TakeOver)
+			if (tracked != trackedRefs_.end() && tracked->second.root == root && tracked->second.baked && !(late != ownStatics_.end() && late->second.lateIn))
 				return false;
-			ownStatics_[ref] = root;
+			auto& own = ownStatics_[ref];
+			if (own.root != root)  // new to the scene: late, and its cell's next capture takes it (unless its parts move)
+				own = { root, PartsMove(root) ? nullptr : cell->cell };
+			if (own.lateIn)
+				merge_[own.lateIn = cell->cell].lastArrival = currentFrame_;
 		}
 		const std::int64_t captureStart = Qpc();
 		CaptureObjectRef(a_backend, a_ref, root, ToObjectKind(follow), follow == Follow::Baked, a_allowNewMeshes);
+		objects_.back()->isStatic = follow == Follow::Baked;
 		times_.objectCapture += static_cast<float>(static_cast<double>(Qpc() - captureStart) * QpcMs());
 		++times_.objectsCaptured;
 		auto* parent = ref->GetParentCell();
@@ -1889,7 +1896,7 @@ RE::BSGeometry* a_geometry)
 				if (a_why != Why::None) {
 					a_why = a_traced ? Why::HiddenInChunk : a_why;
 					const auto& owner = a_cell.tracked[a_cell.geometryOwner[g]];
-					ownStatics_[owner.ref.get()] = owner.root;
+					ownStatics_[owner.ref.get()] = { owner.root };
 					a_cell.dirty = true;
 				}
 				bool traced = a_cell.geometryTraced[g] != 0;
@@ -1897,6 +1904,61 @@ RE::BSGeometry* a_geometry)
 				a_cell.geometryTraced[g] = traced ? 1 : 0;
 			});
 		times_.drawn += static_cast<float>(static_cast<double>(Qpc() - start) * QpcMs());
+	}
+
+	void Scene::TakeOver(Cell& a_cell)
+	{
+		// Its cut-outs with instances of their own share the late ones' meshes and textures, so they are ready as a rule at once; else shortly.
+		constexpr std::uint32_t kWaitFrames = 120;
+		if (currentFrame_ - a_cell.completedFrame < kWaitFrames && std::any_of(a_cell.ownShapes.begin(), a_cell.ownShapes.end(), [](const ObjectShape& a_shape) { return !a_shape.shown; }))
+			return;
+		a_cell.tookOver = true;
+		for (const auto& tracked : a_cell.tracked) {
+			if (!tracked.baked)
+				continue;
+			const auto own = ownStatics_.find(tracked.ref.get());
+			if (own != ownStatics_.end() && own->second.lateIn && own->second.root == tracked.root)
+				ownStatics_.erase(own);  // UpdateObjects retires its object: traced this frame, gone in the next
+		}
+	}
+
+	void Scene::CountStatics()
+	{
+		for (auto& [cell, state] : merge_)
+			state.waiting = state.apart = 0;
+		for (const auto& object : objects_) {
+			if (!object->isStatic)
+				continue;
+			const auto* cell = CapturedCellOf(object->ref.get());
+			if (!cell)
+				continue;
+			auto& state = merge_[cell->cell];
+			++state.apart;
+			const auto own = ownStatics_.find(object->ref.get());
+			state.waiting += own != ownStatics_.end() && own->second.lateIn ? 1u : 0u;
+		}
+		stats_.staticsBaked = stats_.staticsApart = stats_.staticsWaiting = 0;
+		stats_.cellsApart = stats_.cellsEmpty = 0;
+		for (const auto& cell : cells_) {
+			if (cell->replaces || cell->gathering)
+				continue;
+			stats_.staticsBaked += cell->bakedRefs;
+			const auto it = merge_.find(cell->cell);
+			if (it == merge_.end())
+				continue;
+			auto& state = it->second;
+			stats_.staticsApart += state.apart;
+			stats_.staticsWaiting += state.waiting;
+			stats_.cellsEmpty += cell->bakedRefs == 0 && state.apart > 0 ? 1u : 0u;
+			if (!state.StaysApart(currentFrame_, cell->completedFrame, cell->bakedRefs))
+				continue;
+			++stats_.cellsApart;
+			if (!state.told)
+				logger::warn("[RayTracing] Cell {:08X}: {} statics have ray-traced instances of their own and {} are in its chunks, {} s after its capture ({} still to be merged, "
+							 "{} of at most {} merges made): slower than it should be",
+					cell->formID, state.apart, cell->bakedRefs, RayTracingStaticMerge::kApartFrames / 30, state.waiting, state.merges, RayTracingStaticMerge::kMaxMerges);
+			state.told = true;
+		}
 	}
 
 	void Scene::UpdateObjects(
@@ -1916,10 +1978,13 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 				bool valid = inScene && !ref->IsDisabled() && !ref->IsDeleted() && ref->Get3D() == object->root;
 				if (valid && FollowOf(ref) == Follow::Baked) {
 					const auto it = ownStatics_.find(ref);
-					valid = it != ownStatics_.end() && it->second == object->root;
+					valid = it != ownStatics_.end() && it->second.root == object->root;
 				}
 				// A part hidden at the capture that shows now, or one the memory budget left out while there is room again: captured anew.
-				if (valid && (Unhidden(object->hidden) || (object->starved && a_allowNewMeshes))) {
+				const bool shows = valid && Unhidden(object->hidden);
+				if (shows && object->isStatic)
+					ownStatics_[ref].lateIn = nullptr;  // it comes and goes: instances of its own for good
+				if (shows || (valid && object->starved && a_allowNewMeshes)) {
 					loaded_.push_front(object->ref);
 					valid = false;
 				}
@@ -2058,13 +2123,18 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 				continue;
 			}
 			// (45g) A static whose parts move or switch, and one that has instances of its own already: not baked where it stands now.
-			if (const auto own = ownStatics_.find(ref); (own != ownStatics_.end() && own->second == root) || PartsMove(root)) {
-				ownStatics_[ref] = root;
+			const auto own = ownStatics_.find(ref);
+			const bool same = own != ownStatics_.end() && own->second.root == root;
+			if ((same && !own->second.lateIn) || PartsMove(root)) {
+				ownStatics_[ref] = { root };
 				++skipped.physicsParts;
 				continue;
 			}
-			ownStatics_.erase(ref);
+			if (own != ownStatics_.end() && !same)
+				ownStatics_.erase(own);
+			// (a late one keeps its own instances until this capture is traced: TakeOver)
 			trackedRefs_[ref].baked = a_cell.tracked.back().baked = true;
+			++a_cell.bakedRefs;
 			if (!CaptureResumable(a_cell, ref, root, a_deadline)) {
 				--a_cell.cursor;  // resumed next frame at the shape that did not fit
 				break;
@@ -2180,6 +2250,7 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 			const bool inGrid = std::find(attached.begin(), attached.end(), a_cell.cell) != attached.end();
 			return !(inGrid && Validate(a_cell));
 		});
+		std::erase_if(merge_, [&](const auto& a_entry) { return std::find(attached.begin(), attached.end(), a_entry.first) == attached.end(); });
 
 		// 2. Changes inside captured cells (landscape rebuilt, a captured reference got new 3D or
 		// was enabled / disabled) mark the cell dirty; a sample of references is checked per frame.
@@ -2191,7 +2262,7 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 					cell->dirty = true;
 				if (std::vector<std::pair<const RE::TESObjectREFR*, const RE::NiAVObject*>> shown; !cell->gathering && Unhidden(cell->hidden, &shown)) {
 					for (const auto& [ref, root] : shown)
-						ownStatics_[ref] = root;  // as SettleBaked: what comes and goes has instances of its own
+						ownStatics_[ref] = { root };  // as SettleBaked: what comes and goes has instances of its own
 					cell->dirty = true;
 				}
 			}
@@ -2211,6 +2282,17 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 					}
 				}
 				validationCursor_ += window;
+			}
+			// Statics that came after their cell's capture: one capture for all of them once no more come (StaticMerge.h).
+			for (const auto& cell : cells_) {
+				const auto it = merge_.find(cell->cell);
+				if (it == merge_.end() || cell->gathering || cell->dirty || cell->replacing || cell->replaces || a_budgetMs <= 0.0f || !it->second.Due(a_frame, cell->completedFrame))
+					continue;
+				cell->dirty = true;
+				++it->second.merges;
+				++stats_.staticMerges;
+				logger::info("[RayTracing] Cell {:08X}: {} statics came after its capture ({} in its chunks): captured anew with them ({} of at most {})", cell->formID,
+					it->second.waiting, cell->bakedRefs, it->second.merges, RayTracingStaticMerge::kMaxMerges);
 			}
 			// Recaptured no more often than every kRecaptureFrames per cell: a cell whose 3D is still
 			// streaming in settles first instead of being rebuilt for every object that appears.
@@ -2370,6 +2452,8 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 			for (auto& shape : cell->ownShapes)
 				settling_.push_back(&shape);
 			SettleAll(a_backend, settling_);
+			if (cell->filterRegistered && !cell->tookOver)
+				TakeOver(*cell);
 		}
 		if (!replaced.empty()) {
 			RetireIf([&](const Cell& a_cell) {
@@ -2413,6 +2497,7 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 		times_.registration = static_cast<float>(static_cast<double>(objectsStart - registrationStart) * QpcMs());
 		// 6. (45e) Objects with their own instances (doors, items, trees): validation, scan, filter.
 		UpdateObjects(a_backend, deadline, a_budgetMs > 0.0f);
+		CountStatics();
 		// 6b. (48a) Terrain for RT reflections only (its own BLAS per cell; nothing else changes).
 		UpdateTerrain(a_backend, std::max(deadline, Qpc() + static_cast<std::int64_t>(0.25 / std::max(QpcMs(), 1e-9))));
 		times_.objects = static_cast<float>(static_cast<double>(Qpc() - objectsStart) * QpcMs());
@@ -2771,20 +2856,8 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 
 	bool Scene::GetInteriorRect(float o_rect[4]) const
 	{
-		for (const auto& cell : cells_) {
-			if (!cell->interior)
-				continue;
-			double lo[3], hi[3];
-			if (!GetInteriorBounds(lo, hi))
-				return false;
-			o_rect[0] = static_cast<float>(lo[0]);
-			o_rect[1] = static_cast<float>(lo[1]);
-			o_rect[2] = static_cast<float>(hi[0]);
-			o_rect[3] = static_cast<float>(hi[1]);
-			return std::isfinite(o_rect[0]) && std::isfinite(o_rect[1]) && std::isfinite(o_rect[2]) && std::isfinite(o_rect[3]) && o_rect[2] > o_rect[0] &&
-			       o_rect[3] > o_rect[1];
-		}
-		return false;
+		// The same area as the interior's trace takes (GetLoadedRect), also while nothing of it is in the chunks.
+		return std::any_of(cells_.begin(), cells_.end(), [](const auto& a_cell) { return a_cell->interior; }) && GetLoadedRect(o_rect, true);
 	}
 
 	bool Scene::GetLoadedRect(float o_rect[4], bool a_includeRetiring) const

@@ -4434,6 +4434,7 @@ void RayTracing::RunFrame()
 	std::memcpy(pending.viewProjUnjittered, &viewProjUnjittered, sizeof(pending.viewProjUnjittered));
 
 	activeThisFrame = true;
+	earlyRan = earlyRan << 1 | (earlyThisFrame ? 1u : 0u);
 	status = Status::Active;
 	statusReason.clear();
 	++frameIndex;
@@ -4669,6 +4670,7 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	std::memcpy(pending.viewProjUnjittered, &fb.GetCameraViewProjUnjittered(0), sizeof(pending.viewProjUnjittered));
 
 	activeThisFrame = true;
+	earlyRan = earlyRan << 1 | (earlyThisFrame ? 1u : 0u);
 	status = Status::Active;
 	statusReason = pointThisFrame ? (aoThisFrame ? "sun Off: point lights + RTAO" : "sun Off: point lights") : (aoThisFrame ? "sun Off: RTAO" : "sun Off");
 	++frameIndex;
@@ -12160,6 +12162,7 @@ void RayTracing::RunInteriorFrame()
 	std::memcpy(pending.viewProjUnjittered, &fb.GetCameraViewProjUnjittered(0), sizeof(pending.viewProjUnjittered));
 
 	activeThisFrame = true;
+	earlyRan = earlyRan << 1 | (earlyThisFrame ? 1u : 0u);
 	status = Status::Active;
 	statusReason = pointThisFrame ? (aoThisFrame ? "interior: point lights + RTAO" : "interior: point lights") : (aoThisFrame ? "interior: RTAO" : "interior");
 	++frameIndex;
@@ -12170,11 +12173,11 @@ void RayTracing::RunInteriorFrame()
 		const auto& st = backend.GetStats();
 		std::uint32_t oneSided = 0, twoSided = 0;  // (46n)
 		scene.CountChunkSides(oneSided, twoSided, true);
-		logger::info("[RayTracing] Interior ready {:.0f} ms after entering: {} shapes, {:.2f} M triangles, {} BLAS, {:.0f} MB, capture {:.1f} ms CPU, {} window masks; "
+		logger::info("[RayTracing] Interior ready {:.0f} ms after entering: {} shapes, {:.2f} M triangles, {} BLAS, {:.0f} MB, capture {:.1f} ms CPU, {} window masks; {} static objects apart, {} of them to be merged; "
 					 "box {:.0f} x {:.0f} x {:.0f}; cell chunks {} one-sided, {} two-sided (never mixed since 46n)",
 			interiorReadyMs, sc.interiorShapes, static_cast<double>(sc.interiorTriangles) / 1e6, st.blasCount,
 			static_cast<double>(st.blasBytes + st.scratchBytes + st.tlasBytes) / (1024.0 * 1024.0), sc.interiorGatherMs, sc.windowMasks,
-			sc.interiorBounds[3] - sc.interiorBounds[0], sc.interiorBounds[4] - sc.interiorBounds[1], sc.interiorBounds[5] - sc.interiorBounds[2], oneSided,
+			sc.staticsApart, sc.staticsWaiting, sc.interiorBounds[3] - sc.interiorBounds[0], sc.interiorBounds[4] - sc.interiorBounds[1], sc.interiorBounds[5] - sc.interiorBounds[2], oneSided,
 			twoSided);
 		// (46n) The beams' blocked share, read back from 60 to 300 frames from now.
 		beamShares.clear();

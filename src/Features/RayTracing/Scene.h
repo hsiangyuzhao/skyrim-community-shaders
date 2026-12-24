@@ -5,6 +5,7 @@
 #include "SceneCore.h"  // (S1.1a) the capture computations on plain facts
 #include "SceneWalk.h"
 #include "ShapeClassify.h"  // (S1.1b) per-shape records
+#include "StaticMerge.h"
 
 #include <deque>
 
@@ -22,8 +23,8 @@
  * captured (kCaptureLandscape): it only receives.
  *
  * How it goes in: solid shapes of statics, furniture and containers are baked into the cell's chunks where they stand; cut-outs, solids that sway,
- * everything of other references, and statics whose parts move or switch or whose 3D came after their cell's capture get one BLAS per distinct engine
- * mesh (in its own space, shared by every copy) and one TLAS instance per shape with its world transform of the frame. A switch node's undrawn child
+ * everything of other references, and statics whose parts move or switch, and for a while statics whose 3D came after their cell's capture (StaticMerge.h), get one BLAS per
+ * distinct engine mesh (in its own space, shared by every copy) and one TLAS instance per shape with its world transform of the frame. A switch node's undrawn child
  * is held without an instance. Shapes moved by bones are named to Characters (SkinnedRefs).
  * A reference is taken when the game sets its 3D (NoteLoaded) and when its cell completes, and dropped when it is disabled, gets new 3D or leaves the
  * captured cells. A few references per frame are checked; one the check finds missing is taken and counted (ObjectStats::foundByCheck, 0 expected).
@@ -242,6 +243,11 @@ namespace RayTracingScene
 		std::uint32_t windowMasks = 0;             // Window Shadows Ultimate mask shapes traced with their cut-out (total)
 		float interiorGatherMs = 0.0f;             // CPU of its capture in total
 		float interiorBounds[6]{};                 // world min xyz, max xyz of what was captured
+		// Statics (StaticMerge.h): in the cells' chunks (references), with instances of their own, of those waiting to go into the chunks; captures for
+		// their sake (since the scene was made); cells that stay mostly apart, and cells whose chunks are empty although they have statics.
+		std::uint32_t staticsBaked = 0, staticsApart = 0, staticsWaiting = 0;
+		std::uint32_t staticMerges = 0;
+		std::uint32_t cellsApart = 0, cellsEmpty = 0;
 		// (46k) Cells of the grid (or the interior) not in the scene yet (held back by the loading-screen gate, the place being
 		// left, or just appeared), and grid cells that exist but are not attached yet. The hand-off waits for both to be 0.
 		std::uint32_t cellsUntracked = 0;
@@ -308,8 +314,7 @@ namespace RayTracingScene
 		/// World-space xy rect of the captured cells (min x, min y, max x, max y); false when none.
 		/// a_includeRetiring: also the cells still traced this frame but released at its end.
 		bool GetLoadedRect(float o_rect[4], bool a_includeRetiring) const;
-		/// (47j) The captured interior's box (world xy min / max) when an interior cell is in the scene and has captured bounds; false
-		/// otherwise (exterior, an interior not captured yet, the frame of a switch). Early RT Prep Indoors.
+		/// (47j) GetLoadedRect when an interior cell is in the scene; false otherwise (exterior, the frame of a switch). Early RT Prep Indoors.
 		bool GetInteriorRect(float o_rect[4]) const;
 		/// True once at least one cell is captured with all its BLASes built.
 		[[nodiscard]] bool HasCoverage() const { return cellsReady_ > 0; }
@@ -581,6 +586,8 @@ namespace RayTracingScene
 			std::vector<RE::NiPointer<RE::BSGeometry>> left;     // shapes met and not traced (held: their entries in the roll name them)
 			std::vector<HiddenNode> hidden;                     // the topmost hidden nodes met: captured anew when one shows
 			std::vector<SkinnedRef> skinned;                    // its baked references with skinned shapes
+			std::uint32_t bakedRefs = 0;                        // tracked references in its chunks
+			bool tookOver = false;  // traced, and its late statics' own instances told to go (OwnStatic::lateIn)
 			bool shown = false;  // (46g) handed off: its chunks are traced (all built), its shapes leave the cascades
 			bool filterRegistered = false;
 			bool replaces = false;   // (45e) a re-capture of a cell whose old capture is still live
@@ -780,6 +787,7 @@ namespace RayTracingScene
 			std::vector<HiddenNode> hidden;                      // as Cell::hidden
 			bool starved = false;  // a shape was left out for the memory budget: captured anew when there is room
 			bool skinned = false;  // it has skinned shapes (SkinnedRefs)
+			bool isStatic = false;  // a static with instances of its own (ownStatics_)
 			RayTracingSceneTable::Kind tableKind;
 		};
 
@@ -873,8 +881,18 @@ namespace RayTracingScene
 		std::vector<RE::NiPointer<RE::TESObjectREFR>> refGrave_;
 		void Bury(Cell& a_cell);
 		void DrainGraves(double a_budgetMs);
-		// Statics with instances of their own (reference -> its 3D): their parts move or switch, their 3D came after their cell's
-		// capture, or the game hid or showed a part of them since (SettleBaked).
-		ankerl::unordered_dense::map<const RE::TESObjectREFR*, const RE::NiAVObject*> ownStatics_;
+		// Statics with instances of their own: for good (their parts move or switch, or the game hid or showed a part of them since: SettleBaked), or until
+		// their cell is captured anew (their 3D came after its capture: StaticMerge.h).
+		struct OwnStatic
+		{
+			const RE::NiAVObject* root = nullptr;
+			const RE::TESObjectCELL* lateIn = nullptr;  // the cell whose next capture takes it; null: for good
+		};
+		ankerl::unordered_dense::map<const RE::TESObjectREFR*, OwnStatic> ownStatics_;
+		std::unordered_map<const RE::TESObjectCELL*, RayTracingStaticMerge::State> merge_;  // per captured cell
+		/// Traced from this frame on: the late statics it holds now let go of their own instances (this frame both are traced).
+		void TakeOver(Cell& a_cell);
+		/// Counts the statics apart per cell, and says so when a cell stays that way.
+		void CountStatics();
 	};
 }

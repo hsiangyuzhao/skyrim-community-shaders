@@ -1467,6 +1467,8 @@ private:
 	bool earlyThisFrame = false;       // PrepareFrame succeeded this frame
 	bool charactersUpdatedEarly = false;  // characters.Update / CollectDraws already ran this frame
 	float earlyCpuMs = 0.0f;           // CPU of RunEarlyPrep this frame
+	std::uint64_t earlyRan = 0;        // bit n: the early step went out n + 1 traced frames ago
+	[[nodiscard]] float EarlyPrepShare() const { return static_cast<float>(std::popcount(earlyRan)) / 64.0f; }
 	float earlyCharactersMs = 0.0f;
 	std::int64_t frameStart = 0;
 	float prepassCpuMs = 0.0f;
