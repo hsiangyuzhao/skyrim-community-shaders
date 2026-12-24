@@ -179,7 +179,7 @@ namespace RayTracingCharacters
 		/// frames, the known shapes are checked every frame; an actor's opaque shapes are one merged BLAS.
 		/// (47p) a_dropTiny: tiny face parts (eyes, brows, mouth) are not traced (a change drops everything, like the first three).
 		void Configure(bool a_physics, bool a_hair, bool a_alpha, bool a_firstPersonPlayer, bool a_dropTiny);
-		/// (47p) Bone matrices within float noise of the last skinned ones count as a still pose (no re-skinning).
+		/// (47p) Bone matrices within float noise of the ones the traced BLAS holds count as a still pose (no re-skinning).
 		void SetBonesTolerant(bool a_on) { bonesTolerant_ = a_on; }
 		/// (49m) "Refresh Changed Character Shapes": a sparse vertex sample per skinned / face shape on each full scan; a changed one is re-captured
 		/// (kRefreshMinFrames, one shape per frame).
@@ -281,8 +281,8 @@ namespace RayTracingCharacters
 		void ResetPeaks() { stats_.maxMs = 0.0f; }
 		/// (46m) CPU ms of the last CollectDraws.
 		[[nodiscard]] float LastCollectMs() const { return collectMs_; }
-		/// (45n) Still poses: a shape whose bone matrices are bit-identical to the ones it was last skinned
-		/// with keeps its skinned BLAS (no upload, skinning or refit). Count of last frame:
+		/// (45n) Still poses: a shape whose bone matrices are bit-identical to the ones its traced BLAS was skinned
+		/// with (Backend::SkinPoseHeld) keeps that BLAS (no upload, skinning or refit). Count of last frame:
 		[[nodiscard]] std::uint32_t StillReusedLastFrame() const { return stillReused_; }
 		/// (47u) Skip Updates That Cannot Affect the Image: the early region for the next Update (null = nothing culled). An NPC (never the
 		/// player) whose current bounds and the bounds of the pose its BLAS holds stay outside it for kCullAfterFrames Updates keeps its

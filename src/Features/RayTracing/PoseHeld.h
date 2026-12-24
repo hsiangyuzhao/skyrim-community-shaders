@@ -13,7 +13,7 @@ namespace RayTracingRT
 	inline constexpr std::size_t kGroupVersionWords = 3;  // (pose frame, morph frame, rest version) per member
 
 	/// Whether the merged BLASes that trace the part a_serial hold its pose a_pose: at least one lists it, and every one that does holds that pose (a
-	/// part changing between its character's two groups is in both until the old one is rebuilt). Groups not built, or not drawn when the skinning was
+	/// part changing between its character's two groups is in both until the old one is rebuilt). Groups not built, or without a draw when the skinning was
 	/// last recorded (kept for a while without an instance), trace nothing.
 	template <class Groups>
 	bool GroupsHoldPose(const Groups& a_groups, std::uint64_t a_serial, std::uint32_t a_pose)
