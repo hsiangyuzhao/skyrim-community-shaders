@@ -25,6 +25,7 @@ namespace LightKind
 			Here
 		};
 		static constexpr double kGiveUpSeconds = 5.0;  ///< how long an answer waits for a reference that stays without its 3D
+		static constexpr float kShownReach = 1024.0f;   ///< how far the page looks for what is nearest to a light; no kind depends on it
 		static constexpr float kWaitingReach = 512.0f;  ///< how far from its origin an object's surfaces are expected
 
 		void Clear()
@@ -56,6 +57,7 @@ namespace LightKind
 			completeBegan_ = roundBegan_;
 		}
 		[[nodiscard]] bool InRound() const { return inRound_; }
+		[[nodiscard]] double RoundBegan() const { return roundBegan_; }
 
 		void Note(std::uint32_t a_id, State a_state, const float (&a_position)[3], std::span<const Source> a_sources = {})
 		{
@@ -94,17 +96,30 @@ namespace LightKind
 		}
 
 		/// A light hangs on a_id. It counts as long as the reference is there, whatever the game's light lists say meanwhile.
-		void NoteLit(std::uint32_t a_id, const float (&a_position)[3])
+		/// a_light tells the lights of one reference apart: one that moves is one light.
+		void NoteLit(std::uint32_t a_id, const void* a_light, const float (&a_position)[3])
 		{
 			auto& r = references_[a_id];
-			for (const auto& lit : r.lit)
-				if (Distance2(lit.position, a_position) <= 16.0f * 16.0f)
+			for (std::size_t i = 0; i < r.lit.size(); ++i) {
+				if (r.litBy[i] != a_light && Distance2(r.lit[i].position, a_position) > kFlicker * kFlicker)
+					continue;
+				r.litBy[i] = a_light;  // (the game makes a light anew in its old place)
+				if (Distance2(r.lit[i].position, a_position) <= kFlicker * kFlicker)
 					return;
+				std::copy_n(a_position, 3, r.lit[i].position);
+				Changed();
+				return;
+			}
+			if (r.lit.size() >= kMostLit) {
+				r.lit.erase(r.lit.begin());
+				r.litBy.erase(r.litBy.begin());
+			}
 			if (r.lit.empty() && r.sources.empty() && !r.waiting) {
 				r.round = round_;
 				std::copy_n(a_position, 3, r.position);
 			}
 			r.lit.push_back({ Source::Type::Lit, { a_position[0], a_position[1], a_position[2] }, 0.0f });
+			r.litBy.push_back(a_light);
 			Changed();
 		}
 		/// Changes whenever an answer may have.
@@ -124,6 +139,17 @@ namespace LightKind
 				if (a_now - std::max(w.since, a_since) < kGiveUpSeconds && Distance2(w.position, a_position) <= reach * reach)
 					around.known = false;
 			return around;
+		}
+
+		/// How far the nearest thing of each sort is, up to kShownReach; known: every loaded reference was looked at.
+		[[nodiscard]] Surroundings Nearest(const float (&a_position)[3]) const
+		{
+			Surroundings nearest;
+			nearest.known = complete_ != 0;
+			Flatten();
+			for (const auto& source : flat_)
+				Consider(a_position, source, nearest, kShownReach);
+			return nearest;
 		}
 
 		struct Size
@@ -161,11 +187,14 @@ namespace LightKind
 					flatWaiting_.push_back({ { r.position[0], r.position[1], r.position[2] }, r.waitingSince });
 			}
 		}
+		static constexpr float kFlicker = 16.0f;
+		static constexpr std::size_t kMostLit = 32;
 		struct Reference
 		{
 			float position[3]{};
 			std::vector<Source> sources;
 			std::vector<Source> lit;
+			std::vector<const void*> litBy;  ///< beside lit; only compared
 			bool waiting = false;
 			double waitingSince = 0.0;
 			std::uint32_t round = 0;
@@ -200,6 +229,7 @@ namespace LightKind
 				return;
 			r.sources.clear();
 			r.lit.clear();
+			r.litBy.clear();
 			Changed();
 		}
 

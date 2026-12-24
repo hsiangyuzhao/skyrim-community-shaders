@@ -115,6 +115,10 @@ namespace Util::LightRegistry
 		void SceneLights(std::vector<SceneLight>& o_lights);
 		void TurnLight(const void* a_light, bool a_off, std::string_view a_name);  // a_light: SceneLight::light, only compared
 		void TurnKindHere(LightKind::Kind a_kind, bool a_off);
+		void TurnAllOn();  // Switches::TurnAllOn, and what was turned off by hand for the moment
+		/// How far from there the nearest flame, glow, light and window are (up to LightKind::SourceTable::kShownReach), for the page.
+		[[nodiscard]] LightKind::Surroundings NearestTo(const RE::NiPoint3& a_position) const;
+		[[nodiscard]] KindTable::Cost LookingAround() const { return kinds_.GetCost(); }
 		struct Place
 		{
 			LightKind::Record record;
@@ -214,8 +218,8 @@ namespace Util::LightRegistry
 		nlohmann::json switchesOnDisk_;
 		struct Level
 		{
-			const void* niLight = nullptr;  // both only compared
-			const void* owner = nullptr;
+			std::uint32_t serial = 0;       // KindTable::Entry::serial
+			const void* niLight = nullptr;  // only compared
 			LightKind::Identity identity;
 			LightKind::Record scene;
 			std::string sceneName;

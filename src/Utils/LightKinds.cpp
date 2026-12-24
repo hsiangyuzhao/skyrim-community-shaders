@@ -26,13 +26,29 @@ namespace Util::LightRegistry
 			return static_cast<double>(t.QuadPart) * toMs;
 		}
 
-		bool ReadLight(const RE::BSLight* a_light, RE::NiLight** o_niLight, RE::TESObjectREFR** o_owner)
+		bool ReadLight(const RE::BSLight* a_light, RE::NiLight** o_niLight, RE::TESObjectREFR** o_owner, const void** o_parent)
 		{
 			__try {
 				auto* light = a_light->light.get();
 				*o_niLight = light;
+				*o_parent = light ? light->parent : nullptr;
 				*o_owner = light ? light->GetUserData() : nullptr;
 				return light != nullptr;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return false;
+			}
+		}
+
+		/// The engine should clear a light's owner when it frees it. If it ever does not, this reads nothing.
+		bool ReadOwner(RE::TESObjectREFR* a_owner, RE::FormID* o_id, float (*o_position)[3])
+		{
+			__try {
+				*o_id = a_owner->GetFormID();
+				const auto p = a_owner->GetPosition();
+				(*o_position)[0] = p.x;
+				(*o_position)[1] = p.y;
+				(*o_position)[2] = p.z;
+				return true;
 			} __except (EXCEPTION_EXECUTE_HANDLER) {
 				return false;
 			}
@@ -352,6 +368,8 @@ namespace Util::LightRegistry
 			if (auto* geometry = a_object->AsGeometry()) {
 				LightKind::SurfaceFacts facts;
 				ReadSurface(geometry, facts);
+				if (io_walk.hiddenToo)
+					facts.emission = 1.0f;  // it may be dark now and glow later
 				Emitter emitter;
 				if (!LightKind::EmitterOf(facts, emitter))
 					return;
@@ -509,33 +527,37 @@ namespace Util::LightRegistry
 		io_entry.facts = facts;
 		if (LightKind::NeedsSurroundings(facts))
 			return;  // Prepare's: what was found out about it stays until there is a better answer
-		// A status glow stays one when the effect's 3D goes before the light; anything recognised by its pointer replaces it.
-		if (!(facts.actor && kind == Kind::Unknown && io_entry.kind == Kind::StatusGlow))
-			io_entry.kind = kind;
-		if (facts.actor)
-			io_entry.settled = kind == Kind::LightSpell || kind == Kind::CastingHand || kind == Kind::HeldLight;
-		else
-			io_entry.settled = io_entry.kind != Kind::Unknown;
+		if (facts.actor) {
+			// Looked at again and again.
+			if (LightKind::Overrules(kind, io_entry.kind))
+				io_entry.kind = kind;
+			return;
+		}
+		io_entry.kind = kind;
+		io_entry.settled = kind != Kind::Unknown;
 	}
 
 	const KindTable::Entry* KindTable::At(RE::BSLight* a_light, const Now& a_now)
 	{
 		RE::NiLight* niLight = nullptr;
 		RE::TESObjectREFR* owner = nullptr;
-		if (!a_light || !ReadLight(a_light, &niLight, &owner))
+		const void* parent = nullptr;
+		if (!a_light || !ReadLight(a_light, &niLight, &owner, &parent))
 			return nullptr;
 		if (!owner)
 			owner = PlayerAbove(niLight);
 		auto& entry = entries_[a_light];
 		// Its owner may be unloaded and leave the light behind: then it is a light without one, and nothing remembers the address.
-		const bool fresh = entry.niLight != niLight || entry.owner != owner;
+		const LightKind::Sighting sighting{ niLight, owner, parent, a_now.frame };
+		const bool fresh = LightKind::Anew(entry.seen, sighting, LightKind::NeedsSurroundings(entry.facts));
 		if (fresh) {
 			entry = {};
 			entry.niLight = niLight;
 			entry.owner = owner;
 			entry.since = entry.nextLook = a_now.seconds;
+			entry.serial = ++serial_;
 		}
-		entry.lastFrame = a_now.frame;
+		entry.seen = sighting;
 		if (fresh || (!entry.settled && a_now.seconds >= entry.nextLook && !LightKind::NeedsSurroundings(entry.facts)))
 			Look(a_light, entry, a_now.seconds);
 		return &entry;
@@ -618,6 +640,8 @@ namespace Util::LightRegistry
 		slice.clear();
 		if (!more) {
 			sources_.EndRound();
+			lastRoundFrames_ = roundFrames_;
+			lastRoundReferences_ = static_cast<std::uint32_t>(cursor_);
 			nextRound_ = a_now + kRoundSeconds;
 			roundEndedMs_ = NowMs();
 		}
@@ -634,6 +658,7 @@ namespace Util::LightRegistry
 		static thread_local std::vector<Entry*> alone;
 		alone.clear();
 		bool unanswered = false;
+		double newest = 0.0;
 		for (auto* light : a_lights) {
 			auto* entry = const_cast<Entry*>(At(light, a_now));
 			if (!entry || !entry->facts.readable || !entry->owner)
@@ -641,27 +666,49 @@ namespace Util::LightRegistry
 			const auto& facts = entry->facts;
 			if (LightKind::NeedsSurroundings(facts)) {
 				alone.push_back(entry);
-				unanswered |= entry->kind == Kind::Unknown;
+				if (entry->kind == Kind::Unknown) {
+					unanswered = true;
+					newest = std::max(newest, entry->since);
+				}
 			} else if (!facts.actor && !facts.transient && !facts.bodyless && !(facts.objectPane && facts.followsSky)) {
 				const auto& p = entry->niLight->world.translate;
-				sources_.NoteLit(entry->owner->GetFormID(), { p.x, p.y, p.z });
+				RE::FormID id = 0;
+				float unused[3];
+				if (ReadOwner(entry->owner, &id, &unused))
+					sources_.NoteLit(id, entry->niLight, { p.x, p.y, p.z });
 			}
 		}
-		const bool asked = (unanswered || sources_.Rounds() == 0) && start - roundEndedMs_ >= kAskedRoundMs;
+		// What is known already answers most of them, before the time goes into looking around.
+		if (a_pace == Pace::Playing)
+			Answer(alone, a_now.seconds, start + a_ms * 0.5);
+		// A light that came while a round was under way needs the next one: at once. Otherwise not without a pause.
+		const bool asked = sources_.Rounds() == 0 || (unanswered && (newest > sources_.RoundBegan() || start - roundEndedMs_ >= kAskedRoundMs));
 		if (a_pace == Pace::Arrived || (!sources_.InRound() && (asked || a_now.seconds >= nextRound_))) {
 			sources_.BeginRound(a_now.seconds);
 			cursor_ = 0;
+			roundFrames_ = 0;
 		}
-		if (sources_.InRound())
+		if (sources_.InRound()) {
+			++roundFrames_;
 			Sweep(a_now.seconds, until, a_pace != Pace::Playing);
+		}
+		Answer(alone, a_now.seconds, until);
+		lastMs_ = NowMs() - start;
+		loadMs_ += lastMs_;
+	}
 
-		for (auto* entry : alone) {
+	void KindTable::Answer(const std::vector<Entry*>& a_alone, double a_now, double a_until)
+	{
+		for (auto* entry : a_alone) {
 			if (entry->kind != Kind::Unknown && entry->asked == sources_.Revision())
 				continue;
-			if (NowMs() >= until)
+			if (NowMs() >= a_until)
 				break;
-			const auto p = entry->owner->GetPosition();
-			const auto around = sources_.Around({ p.x, p.y, p.z }, entry->since, a_now.seconds);
+			RE::FormID id = 0;
+			float position[3];
+			if (!ReadOwner(entry->owner, &id, &position))
+				continue;
+			const auto around = sources_.Around(position, entry->since, a_now);
 			// An answer once given stays until there is a complete one that differs: a light that is off does not come on in between.
 			if (!around.known)
 				continue;
@@ -669,8 +716,6 @@ namespace Util::LightRegistry
 			entry->kind = LightKind::Decide(entry->facts);
 			entry->asked = sources_.Revision();
 		}
-		lastMs_ = NowMs() - start;
-		loadMs_ += lastMs_;
 	}
 
 	void KindTable::Leave()
@@ -687,7 +732,7 @@ namespace Util::LightRegistry
 		if (a_frame - lastTrim_ < 64u)
 			return;
 		lastTrim_ = a_frame;
-		std::erase_if(entries_, [&](const auto& a_entry) { return a_frame - a_entry.second.lastFrame > 600u; });
+		std::erase_if(entries_, [&](const auto& a_entry) { return a_frame - a_entry.second.seen.frame > 600u; });
 	}
 
 	KindTable::Cost KindTable::GetCost() const
@@ -698,6 +743,8 @@ namespace Util::LightRegistry
 		cost.objects = static_cast<std::uint32_t>(objects_.size());
 		cost.table = sources_.GetSize();
 		cost.complete = sources_.Rounds() != 0;
+		cost.roundFrames = lastRoundFrames_;
+		cost.roundReferences = lastRoundReferences_;
 		return cost;
 	}
 }

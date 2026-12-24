@@ -67,6 +67,44 @@ namespace Util::LightRegistry
 			return name && *name ? LightKind::Savable(name) : std::format("{:08X}", a_scene->GetFormID());
 		}
 
+		struct Description
+		{
+			Identity identity;
+			Record scene;
+			std::string sceneName;
+		};
+		__declspec(noinline) void DescribeUnsafe(const KindTable::Entry& a_entry, Description& o)
+		{
+			o.identity = IdentityOf(a_entry);
+			const auto* scene = SceneOf(a_entry.owner);
+			o.scene = RecordOf(scene);
+			o.sceneName = SceneName(scene);
+		}
+		/// False: the owner's memory does not read (see LightKinds.cpp); the light then has no identity.
+		bool Describe(const KindTable::Entry* a_entry, Description* o_description)
+		{
+			__try {
+				DescribeUnsafe(*a_entry, *o_description);
+				return true;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return false;
+			}
+		}
+
+		/// The active plugins by the name records have for them. The load order does not change while the game runs.
+		const RE::TESFile* ActivePlugin(const std::string& a_key)
+		{
+			static const auto plugins = [] {
+				std::unordered_map<std::string, const RE::TESFile*> found;
+				for (const auto* file : RE::TESDataHandler::GetSingleton()->files)
+					if (file && file->compileIndex != 0xFF)
+						found.try_emplace(LightKind::PluginKey(file->GetFilename()), file);
+				return found;
+			}();
+			const auto it = plugins.find(a_key);
+			return it == plugins.end() ? nullptr : it->second;
+		}
+
 		struct LightType
 		{
 			bool pointLight = false;
@@ -163,19 +201,19 @@ namespace Util::LightRegistry
 			auto& level = levels_[light];
 			if (level.frame == frame && level.niLight == entry->niLight)
 				continue;  // in both engine lists
-			const bool fresh = level.niLight != entry->niLight;
-			if (fresh)
+			const bool fresh = level.serial != entry->serial;  // the kind table says when it is another light
+			if (fresh) {
 				level = {};
-			const bool renamed = fresh || level.owner != entry->owner;  // (the owner went and left its light behind: the fade goes on)
-			if (renamed) {
+				level.serial = entry->serial;
 				level.niLight = entry->niLight;
-				level.owner = entry->owner;
-				level.identity = IdentityOf(*entry);
-				const auto* scene = SceneOf(entry->owner);
-				level.scene = RecordOf(scene);
-				level.sceneName = SceneName(scene);
+				Description description;
+				if (Describe(entry, &description)) {
+					level.identity = std::move(description.identity);
+					level.scene = std::move(description.scene);
+					level.sceneName = std::move(description.sceneName);
+				}
 			}
-			if (renamed || level.revision != switchesRevision_) {
+			if (fresh || level.revision != switchesRevision_) {
 				level.revision = switchesRevision_;
 				level.listed = switches_.Lists(level.identity);
 				level.sceneKindsOff = switches_.KindsOff(level.scene);
@@ -310,6 +348,17 @@ namespace Util::LightRegistry
 		++switchesRevision_;
 	}
 
+	void Registry::TurnAllOn()
+	{
+		switches_.TurnAllOn();
+		for (auto& [light, level] : levels_)
+			level.byHand = false;
+		turnedOffByHand_ = false;
+		++switchesRevision_;
+	}
+
+	LightKind::Surroundings Registry::NearestTo(const RE::NiPoint3& a_position) const { return kinds_.Nearest({ a_position.x, a_position.y, a_position.z }); }
+
 	Registry::Place Registry::CurrentPlace() const
 	{
 		const auto* scene = SceneOf(RE::PlayerCharacter::GetSingleton());
@@ -328,9 +377,11 @@ namespace Util::LightRegistry
 		}
 		const auto& plugin = a_off.light.reference.plugin;
 		auto* handler = RE::TESDataHandler::GetSingleton();
-		facts.pluginActive = handler->LookupLoadedModByName(plugin) || handler->LookupLoadedLightModByName(plugin);
-		if (facts.pluginActive) {
-			const auto* reference = handler->LookupForm<RE::TESObjectREFR>(a_off.light.reference.id, plugin);
+		facts.working = SwitchesWork();
+		const auto* file = ActivePlugin(plugin);
+		facts.pluginActive = file != nullptr;
+		if (file) {
+			const auto* reference = handler->LookupForm<RE::TESObjectREFR>(a_off.light.reference.id, file->GetFilename());
 			facts.objectExists = reference != nullptr;
 			facts.objectLoaded = reference && reference->Is3DLoaded() && !reference->IsDisabled();
 		}

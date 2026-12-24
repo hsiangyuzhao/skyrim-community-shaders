@@ -206,17 +206,19 @@ static void TestNames()
 	CHECK(Savable("\xE4\xB8\xAD\xE6\x96\x87.esp") == "\xE4\xB8\xAD\xE6\x96\x87.esp" && Savable("\xF0\x9F\x94\xA5") == "\xF0\x9F\x94\xA5");
 	CHECK(Savable("a\x92z") == "a<92>z" && Savable("\xE4\xB8") == "<e4><b8>" && Savable("\xC0\xAF") == "<c0><af>" && Savable("\xED\xA0\x80") == "<ed><a0><80>");
 	CHECK(RecordFrom("\xD6\xD0\xCE\xC4.ESP", 0x05000012u) == (Record{ "<d6><d0><ce><c4>.esp", 0x12 }));
+	CHECK(PluginKey("\xD6\xD0\xCE\xC4.ESP") == RecordFrom("\xD6\xD0\xCE\xC4.ESP", 1).plugin && PluginKey(PluginKey("\xD6\xD0")) == PluginKey("\xD6\xD0"));
 	CHECK(RecordFrom("A.esp", 0xFF000012u).Empty() && RecordFrom("", 0x12u).Empty() && RecordFrom("A.esl", 0xFE012345u) == (Record{ "a.esl", 0x345 }));
 }
 
 static void TestStates()
 {
-	for (int bits = 0; bits < 64; ++bits) {
-		const OffFacts f{ (bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0, (bits & 16) != 0, (bits & 32) != 0 };
+	for (int bits = 0; bits < 128; ++bits) {
+		const OffFacts f{ (bits & 64) == 0, (bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0, (bits & 16) != 0, (bits & 32) != 0 };
 		const auto state = StateFrom(f);
 		// Nothing is said that the facts do not prove.
-		CHECK((state == OffState::Off) == (f.lightHere && !f.projected));
-		CHECK((state == OffState::Projected) == (f.lightHere && f.projected));
+		CHECK((state == OffState::NotWorking) == !f.working);
+		CHECK((state == OffState::Off) == (f.working && f.lightHere && !f.projected));
+		CHECK((state == OffState::Projected) == (f.working && f.lightHere && f.projected));
 		if (state == OffState::PluginOff)
 			CHECK(!f.pluginActive);
 		if (state == OffState::NotFound)
@@ -354,8 +356,11 @@ static void TestSources()
 	round(lit);
 	CHECK(answer(t, 0.0, now) == Kind::FlameCompanion);
 	// Its 3D is still to come: no answer near it, for so long at most.
-	t.Clear();
-	CHECK(t.Revision() > revision);
+	{
+		const auto last = t.Revision();
+		t.Clear();
+		CHECK(t.Revision() > last && !t.Around(here, 0.0, now).known);  // an answer from before the loading screen is not current
+	}
 	round([&] {
 		t.Note(2, State::Waiting, here);
 		t.Note(3, State::Waiting, far);
@@ -378,15 +383,85 @@ static void TestSources()
 	t.Clear();
 	round([&] { t.Note(4, State::Here, here); });
 	CHECK(answer(t, 0.0, now) == Kind::NoSource);
-	t.NoteLit(4, { 30, 0, 0 });
-	t.NoteLit(4, { 38, 0, 0 });  // it flickers
+	const int one = 0, two = 0;
+	t.NoteLit(4, &one, { 30, 0, 0 });
+	t.NoteLit(4, &one, { 38, 0, 0 });  // it flickers
+	t.NoteLit(4, &two, { 34, 0, 0 });  // the game made it anew
 	CHECK(answer(t, 0.0, now) == Kind::GlowCompanion && t.GetSize().sources == 1);
 	for (int i = 0; i < 5; ++i)
 		round([&] { t.Note(4, State::Here, here); });
 	CHECK(answer(t, 0.0, now) == Kind::GlowCompanion);
+	// It is carried around: one light in one place, and two lights are two.
+	for (int i = 0; i < 100; ++i)
+		t.NoteLit(4, &two, { 40.0f * i, 0, 0 });
+	CHECK(t.GetSize().sources == 1 && answer(t, 0.0, now) == Kind::NoSource);
+	t.NoteLit(4, &two, { 30, 0, 0 });
+	t.NoteLit(4, &one, { 130, 0, 0 });
+	CHECK(t.GetSize().sources == 2 && answer(t, 0.0, now) == Kind::GlowCompanion);
+	std::vector<int> many(100);
+	for (int i = 0; i < 100; ++i)
+		t.NoteLit(4, &many[i], { 40.0f * i, 0, 0 });
+	CHECK(t.GetSize().sources <= 32);
 	round([&] { t.Note(4, State::Nothing, here); });
 	round([&] { t.Note(4, State::Nothing, here); });
 	CHECK(answer(t, 0.0, now) == Kind::NoSource && t.GetSize().references == 0);
+}
+
+/// The page's distances go further than the rule, and the rule does not follow them.
+static void TestShown()
+{
+	const float here[3] = { 0, 0, 0 };
+	for (const float x : { 0.0f, 150.0f, 200.0f, 200.5f, 250.0f, 320.0f, 1000.0f, 1024.0f, 1030.0f }) {
+		SourceTable t;
+		CHECK(!t.Nearest(here).known);
+		const Source flame{ Source::Type::Flame, { x, 0, 0 }, 0.0f }, glow{ Source::Type::Glow, { 0, x + 60.0f, 0 }, 50.0f };
+		t.BeginRound(1.0);
+		t.Note(1, SourceTable::State::Here, here, { &flame, 1 });
+		t.Note(2, SourceTable::State::Here, here, { &glow, 1 });
+		t.EndRound();
+		const auto shown = t.Nearest(here);
+		CHECK(shown.known && shown.flame == (x <= SourceTable::kShownReach ? x : -1.0f) && shown.lit == -1.0f && shown.pane == -1.0f);
+		CHECK(shown.glow == (x + 10.0f <= SourceTable::kShownReach ? x + 10.0f : -1.0f));
+		Facts f = Placed();
+		f.around = t.Around(here, 1.0, 1.0);
+		CHECK(f.around.flame == (x <= kSourceReach ? x : -1.0f));
+		CHECK(Decide(f) == (x <= kSourceReach ? Kind::FlameCompanion : Kind::NoSource));
+	}
+}
+
+static void TestAnew()
+{
+	const int a = 0, b = 0;
+	const Sighting before{ &a, &a, &a, 10 };
+	const auto now = [&](const void* a_light, const void* a_owner, const void* a_parent, std::uint32_t a_frame) { return Sighting{ a_light, a_owner, a_parent, a_frame }; };
+	for (const bool alone : { false, true }) {
+		CHECK(!Anew(before, before, alone) && !Anew(before, now(&a, &a, &a, 11), alone));
+		CHECK(Anew(before, now(&b, &a, &a, 11), alone) && Anew(before, now(&a, &b, &a, 11), alone) && Anew(before, now(&a, nullptr, &a, 11), alone));
+		CHECK(Anew(Sighting{}, before, alone));
+	}
+	CHECK(Anew(before, now(&a, &a, &a, 12), false) && Anew(before, now(&a, &a, &b, 11), false));  // the next spell in the memory of the last one
+	CHECK(!Anew(before, now(&a, &a, &a, 500), true) && !Anew(before, now(&a, &a, &b, 11), true));
+	CHECK(!Anew({ &a, &a, &a, UINT32_MAX }, now(&a, &a, &a, 0), false));
+
+	for (const Kind kind : { Kind::LightSpell, Kind::CastingHand, Kind::HeldLight, Kind::EquipmentGlow }) {
+		CHECK(!Overrules(Kind::Unknown, kind) && !Overrules(Kind::StatusGlow, kind));  // a torch does not become a status glow while it goes out
+		CHECK(Overrules(kind, Kind::StatusGlow) && Overrules(kind, Kind::Unknown) && Overrules(kind, Kind::HeldLight));
+	}
+	CHECK(Overrules(Kind::StatusGlow, Kind::Unknown) && !Overrules(Kind::Unknown, Kind::StatusGlow));
+}
+
+static void TestTurnAllOn()
+{
+	Switches s = Everything();
+	s.noSourceBrightness = 0.0f;
+	s.statusBrightness = 0.5f;
+	s.TurnAllOn();
+	CHECK(s.lights.empty() && s.scenes.empty() && !s.noSourceOff && !s.skyFillOff && s.noSourceBrightness == 1.0f && s.statusBrightness == 0.5f);
+	for (int k = 0; k < static_cast<int>(Kind::Count); ++k) {
+		LightView v;
+		v.kind = static_cast<Kind>(k);
+		CHECK(!Judge(s, v).Off() && Judge(s, v).brightness > 0.0f);
+	}
 }
 
 static void TestJudge()
@@ -744,6 +819,9 @@ int main(int argc, char** argv)
 	TestStates();
 	TestFile();
 	TestSources();
+	TestShown();
+	TestAnew();
+	TestTurnAllOn();
 	TestJudge();
 	TestFade();
 	TestNothing();

@@ -86,9 +86,11 @@ namespace LightKind
 		}
 		return a_placed ? std::string(kPlacedNode) : Savable(chain);
 	}
+	/// A plugin as records name it. To find the plugin again, compare this: a name with bytes that are not UTF-8 is not the name of a file.
+	[[nodiscard]] inline std::string PluginKey(std::string_view a_plugin) { return Savable(LowerCase(a_plugin)); }
 	[[nodiscard]] inline Record RecordFrom(std::string_view a_plugin, std::uint32_t a_formId)
 	{
-		return MadeByTheGame(a_formId) || a_plugin.empty() ? Record{} : Record{ Savable(LowerCase(a_plugin)), LocalId(a_formId) };
+		return MadeByTheGame(a_formId) || a_plugin.empty() ? Record{} : Record{ PluginKey(a_plugin), LocalId(a_formId) };
 	}
 
 	/// What can be said about a light of the list now. Only what is certain: a light that is merely far away is not missing.
@@ -98,10 +100,12 @@ namespace LightKind
 		Projected,  ///< here, but the game draws a shadow map for it: not supported yet, it is on
 		NotNearby,  ///< its object is not loaded
 		NotFound,   ///< its object is here and carries no such light, or its place is this one and has no such object
-		PluginOff   ///< its plugin is not active
+		PluginOff,  ///< its plugin is not active
+		NotWorking  ///< nothing is turned off at all now: Light Limit Fix is not loaded
 	};
 	struct OffFacts
 	{
+		bool working = true;
 		bool lightHere = false, projected = false;
 		bool pluginActive = false;
 		bool objectExists = false;  ///< the game knows the reference
@@ -110,6 +114,8 @@ namespace LightKind
 	};
 	[[nodiscard]] constexpr OffState StateFrom(const OffFacts& f)
 	{
+		if (!f.working)
+			return OffState::NotWorking;
 		if (f.lightHere)
 			return f.projected ? OffState::Projected : OffState::Off;
 		if (!f.pluginActive)
@@ -181,6 +187,16 @@ namespace LightKind
 				if (off.scene == a_scene && SceneKind(off.kind))
 					kinds |= Bit(off.kind);
 			return kinds;
+		}
+		/// Every light as the mods made it: the lists, the two rules for the whole game, and a brightness of 0.
+		void TurnAllOn()
+		{
+			lights.clear();
+			scenes.clear();
+			noSourceOff = skyFillOff = false;
+			for (float* brightness : { &noSourceBrightness, &statusBrightness })
+				if (*brightness <= 0.0f)
+					*brightness = 1.0f;
 		}
 		[[nodiscard]] static constexpr std::uint32_t Bit(Kind a_kind) { return 1u << static_cast<std::uint32_t>(a_kind); }
 		[[nodiscard]] bool Any() const { return NeedsKinds() || !lights.empty() || regularFalloffOff || inverseSquareOff; }

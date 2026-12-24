@@ -15,7 +15,7 @@ namespace
 		"Sun Beam", "Window Fill (Placed)", "Sky Fill", "Fill of a Flame", "Fill of a Glowing Object", "Without a Source" };
 	constexpr std::array<const char*, static_cast<std::size_t>(Group::Count)> kGroupNames = { "All Groups", "Sun and Windows", "Flames and Fixtures", "Other Glowing Objects",
 		"Torches and Light Spells", "Spells and Projectiles", "Status Glows", "Lights Without a Source", "Lit Windows, Outside" };
-	constexpr const char* kProjectedText = "The game draws a shadow map for this light. Turning such lights off is not supported yet.";
+	constexpr const char* kProjectedText = "A shadow light of the game: it may draw a shadow map for it. Turning such lights off is not supported yet.";
 
 	const char* KindName(Kind a_kind) { return kKindNames[static_cast<std::size_t>(a_kind)]; }
 	template <class Light>
@@ -32,7 +32,7 @@ namespace
 	const char* StateName(const Light& a_light)
 	{
 		if (a_light.facts.projected && a_light.why == Why::On && a_light.brightness > 0.0f)
-			return a_light.listed ? "On: shadow map, listed but not supported yet" : "On: shadow map";
+			return a_light.listed ? "On: shadow light, listed but not supported yet" : "On: shadow light";
 		switch (a_light.why) {
 		case Why::Single:
 			return "Off";
@@ -55,20 +55,41 @@ namespace
 			ImGui::Text("%s", a_text);
 	}
 
-	std::string Nearest(const LightKind::Facts& a_facts)
+	/// The nearest flame and glow, and a light or window if there is one; whatever the light's kind is and however far they are.
+	std::string Nearest(const LightKind::Surroundings& a_around)
 	{
-		const auto& a = a_facts.around;
+		if (!a_around.known)
+			return "looking...";
+		constexpr float reach = LightKind::SourceTable::kShownReach;
 		std::string text;
-		const auto add = [&](const char* a_name, float a_distance) {
-			if (a_distance >= 0.0f)
-				text += std::format("{}{} {:.0f}", text.empty() ? "" : ", ", a_name, a_distance);
+		const auto add = [&](const char* a_name, float a_distance, bool a_always) {
+			if (a_distance < 0.0f && !a_always)
+				return;
+			text += text.empty() ? "" : ", ";
+			text += a_distance < 0.0f ? std::format("no {} within {:.0f}", a_name, reach) : std::format("{} {:.0f}", a_name, a_distance);
 		};
-		add("flame", a.flame);
-		add("glow", a.glow);
-		add("other light", a.lit);
-		add("lit window", a.pane);
-		add("lit window", a_facts.paneDistance);
+		add("flame", a_around.flame, true);
+		add("glow", a_around.glow, true);
+		add("light on an object", a_around.lit, false);
+		add("lit window", a_around.pane, false);
 		return text;
+	}
+
+	/// What a light hangs on, by the best name there is.
+	std::string HangsOn(const Registry::SceneLight& a_light, RE::TESBoundObject* a_base)
+	{
+		if (!a_light.owner)
+			return "nothing (a spell or an effect)";
+		if (a_light.facts.bodyless)
+			return "nothing (placed on its own)";
+		std::string name = a_base ? clib_util::editorID::get_editorID(a_base) : std::string();
+		if (name.empty() && a_base && a_base->GetName())
+			name = a_base->GetName();
+		if (const auto* model = name.empty() && a_base ? a_base->As<RE::TESModel>() : nullptr; model && model->GetModel()) {
+			const std::string_view path = model->GetModel();
+			name = path.substr(path.find_last_of("\\/") + 1);
+		}
+		return name.empty() ? std::format("{:08X}", a_light.owner->GetFormID()) : name;
 	}
 }
 
@@ -117,10 +138,10 @@ void LightEditor::DrawSwitches()
 		Tip(a_tip);
 	};
 	everywhere("Turn Off Lights Without a Source in the Whole Game", &LightKind::Switches::noSourceOff,
-		"Lights with a shadow map of the game stay on (not supported yet).");
+		"Shadow lights of the game stay on (not supported yet).");
 	everywhere("Turn Off Sky Fill Lights in the Whole Game", &LightKind::Switches::skyFillOff,
 		"Lights that take the sky's colour with no window near them, mostly in caves and ruins with a hole in the roof.\n"
-		"Lights with a shadow map of the game stay on (not supported yet).");
+		"Shadow lights of the game stay on (not supported yet).");
 
 	DrawPlace();
 	DrawTurnedOff();
@@ -145,7 +166,7 @@ void LightEditor::DrawPlace()
 		ImGui::TableSetupColumn("Off Here");
 		ImGui::TableSetupColumn("Kind");
 		ImGui::TableSetupColumn("Lights Now");
-		ImGui::TableSetupColumn("Not Affected (Shadow Map)");
+		ImGui::TableSetupColumn("Not Affected (Shadow Lights)");
 		ImGui::TableHeadersRow();
 		for (std::size_t k = 0; k < count.size(); ++k) {
 			const auto kind = static_cast<Kind>(k);
@@ -209,10 +230,13 @@ void LightEditor::DrawLights(bool a_works)
 		if (filter.Shows(light))
 			rows.push_back(&light);
 	ImGui::Text("%d of %d lights", static_cast<int>(rows.size()), static_cast<int>(lights.size()));
+	const auto looking = registry.LookingAround();
+	ImGui::TextDisabled("Looking around: %u loaded references in %u frames, %u give light, %u still loading", looking.roundReferences, looking.roundFrames, looking.table.references,
+		looking.table.waiting);
 
-	if (ImGui::BeginTable("##lights", 7, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX, { 0.0f, 320.0f })) {
+	if (ImGui::BeginTable("##lights", 8, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX, { 0.0f, 320.0f })) {
 		ImGui::TableSetupScrollFreeze(0, 1);
-		for (const char* name : { "Off", "Light", "Kind", "Reach", "Distance", "Near It (Units)", "State" })
+		for (const char* name : { "Off", "Light", "Hangs On", "Kind", "Reach", "From You", "Nearest to It (Units)", "State" })
 			ImGui::TableSetupColumn(name);
 		ImGui::TableHeadersRow();
 		ImGuiListClipper clipper;
@@ -239,13 +263,15 @@ void LightEditor::DrawLights(bool a_works)
 				if (ImGui::Selectable(GetLightName(light).c_str(), light == selected, ImGuiSelectableFlags_None))
 					selected = light;
 				ImGui::TableNextColumn();
+				ImGui::TextUnformatted(light.on.c_str());
+				ImGui::TableNextColumn();
 				ImGui::TextUnformatted(KindName(light));
 				ImGui::TableNextColumn();
 				ImGui::Text("%.0f", light.facts.radius);
 				ImGui::TableNextColumn();
 				ImGui::Text("%.0f", light.distance);
 				ImGui::TableNextColumn();
-				ImGui::TextUnformatted(Nearest(light.facts).c_str());
+				ImGui::TextUnformatted(Nearest(registry.NearestTo(light.position)).c_str());
 				ImGui::TableNextColumn();
 				ImGui::TextUnformatted(StateName(light));
 				ImGui::PopID();
@@ -263,11 +289,9 @@ void LightEditor::DrawTurnedOff()
 	if (!ImGui::TreeNodeEx("Turned Off List", ImGuiTreeNodeFlags_None, "Turned Off: %d lights, %d kinds in a place", static_cast<int>(switches.lights.size()),
 			static_cast<int>(switches.scenes.size())))
 		return;
-	if (ImGui::Button("Turn All of These Back On"))
-		registry.EditSwitches([](auto& a_switches) {
-			a_switches.lights.clear();
-			a_switches.scenes.clear();
-		});
+	if (ImGui::Button("Turn Every Light Back On"))
+		registry.TurnAllOn();
+	Tip("This list, the two switches for the whole game above, lights turned off for the moment, and a brightness of 0 (back to 1).");
 	int gone = -1;
 	if (ImGui::BeginTable("##off", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollY, { 0.0f, 240.0f })) {
 		for (const char* name : { "", "Place", "Light", "Kind", "State" })
@@ -300,6 +324,7 @@ void LightEditor::DrawTurnedOff()
 				state == State::Projected ? "on: it has a shadow map of the game now (not supported yet)" :
 				state == State::NotNearby ? "not nearby" :
 				state == State::NotFound  ? "not found: its object is not here or carries no such light (another lighting mod?)" :
+				state == State::NotWorking ? "no effect: Light Limit Fix is not loaded" :
 				                            "its plugin is not active");
 		}
 		ImGui::EndTable();
@@ -470,9 +495,12 @@ void LightEditor::GatherLights()
 					ligh = objRef->As<RE::TESObjectLIGH>();
 				info.id = refr->GetFormID();
 				info.name = clib_util::editorID::get_editorID(objRef);
+				info.on = HangsOn(scene, objRef);
 				info.index = lightsAttached[refr]++;
 			}
 		}
+		if (info.on.empty())
+			info.on = HangsOn(scene, nullptr);
 		info.isRef = ligh != nullptr;
 
 		if (const auto formId = ISLCommon::RuntimeLightDataExt::Get(niLight)->lighFormId; !info.isRef && formId != 0)

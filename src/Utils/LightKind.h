@@ -104,7 +104,7 @@ namespace LightKind
 	/// A shadow-casting spot beyond this radius is a sun beam.
 	inline constexpr float kBeamRadius = 4096.0f;
 
-	/// The nearest thing of each sort: distance from the light to it, negative = none within kSourceReach.
+	/// The nearest thing of each sort: distance from the light to it, negative = none within reach.
 	struct Surroundings
 	{
 		bool known = false;  ///< everything around the light has its 3D and was looked at
@@ -209,6 +209,29 @@ namespace LightKind
 		       a_kind == Kind::StatusGlow || a_kind == Kind::Projectile;
 	}
 
+	/// Where a light was found. The addresses are only compared: the game uses the memory of a light that ended for the next one.
+	struct Sighting
+	{
+		const void* niLight = nullptr;
+		const void* owner = nullptr;
+		const void* parent = nullptr;  ///< the node it hangs on
+		std::uint32_t frame = 0;
+	};
+	/// Whether the light at an address must be recognised anew. One that was away or hangs elsewhere must, whatever its address says; not one placed on
+	/// its own (a_alone): its owner says what it is, and working out its surroundings again would light it for a moment.
+	[[nodiscard]] constexpr bool Anew(const Sighting& a_before, const Sighting& a_now, bool a_alone)
+	{
+		if (a_before.niLight != a_now.niLight || a_before.owner != a_now.owner)
+			return true;
+		return !a_alone && (a_now.frame - a_before.frame > 1u || a_before.parent != a_now.parent);
+	}
+	/// Whether a new look at an actor's light replaces what was said of it. What it was recognised by may go before the light does: only another pointer
+	/// to it overrules one.
+	[[nodiscard]] constexpr bool Overrules(Kind a_new, Kind a_old)
+	{
+		return a_old == Kind::Unknown || a_new == Kind::LightSpell || a_new == Kind::CastingHand || a_new == Kind::HeldLight || a_new == Kind::EquipmentGlow;
+	}
+
 	// ---- What glows on an object ----
 
 	enum class Emitter : std::uint8_t
@@ -261,11 +284,12 @@ namespace LightKind
 		float position[3];
 		float radius;
 	};
-	/// Takes a_source into o_around if it is the nearest of its type (the distance to its surface).
-	inline void Consider(const float (&a_light)[3], const Source& a_source, Surroundings& io_around)
+	/// Takes a_source into o_around if it is the nearest of its type (the distance to its surface). a_reach: kSourceReach for the kind; the page
+	/// shows distances from further away.
+	inline void Consider(const float (&a_light)[3], const Source& a_source, Surroundings& io_around, float a_reach = kSourceReach)
 	{
 		const float d[3] = { a_light[0] - a_source.position[0], a_light[1] - a_source.position[1], a_light[2] - a_source.position[2] };
-		const float reach = kSourceReach + a_source.radius;
+		const float reach = a_reach + a_source.radius;
 		const float d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
 		if (!(d2 <= reach * reach))
 			return;

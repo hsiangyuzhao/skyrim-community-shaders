@@ -20,6 +20,7 @@ private:
 		const void* ptr = nullptr;  ///< the NiLight, only compared and shown
 		uint32_t index = 0;
 		std::string name;
+		std::string on;  ///< what it hangs on
 		bool isRef = false;
 		bool isAttached = false;
 		bool isOther = false;

@@ -23,13 +23,14 @@ namespace Util::LightRegistry
 			/// Read again from the light at every At; between two calls only compared, never followed.
 			RE::NiLight* niLight = nullptr;
 			RE::TESObjectREFR* owner = nullptr;  ///< null as soon as the light has none
+			LightKind::Sighting seen;
 			LightKind::Kind kind = LightKind::Kind::Unknown;
 			LightKind::Facts facts;
 			bool settled = false;  ///< nothing about it can still change
+			std::uint32_t serial = 0;  ///< another number, another light, whatever the addresses say
 			double since = 0.0;    ///< seconds played when it was first seen
 			double nextLook = 0.0;
 			std::uint32_t asked = 0;  ///< SourceTable::Revision its answer rests on
-			std::uint32_t lastFrame = 0;
 		};
 		/// The clock: seconds played, standing still behind loading screens; and the frame, for forgetting.
 		struct Now
@@ -63,8 +64,12 @@ namespace Util::LightRegistry
 			std::uint32_t objects = 0;
 			LightKind::SourceTable::Size table;
 			bool complete = false;  ///< every loaded reference was looked at once
+			std::uint32_t roundFrames = 0;  ///< the last whole round: how many frames it took, and references it saw
+			std::uint32_t roundReferences = 0;
 		};
 		[[nodiscard]] Cost GetCost() const;
+		/// How far the nearest flame, glow, light and window are, for the page (SourceTable::Nearest).
+		[[nodiscard]] LightKind::Surroundings Nearest(const float (&a_position)[3]) const { return sources_.Nearest(a_position); }
 
 		static constexpr double kRetrySeconds = 0.15;
 		static constexpr double kGiveUpSeconds = LightKind::SourceTable::kGiveUpSeconds;  ///< then a light on an object is decided on what is known
@@ -74,6 +79,7 @@ namespace Util::LightRegistry
 		static constexpr double kAskedRoundMs = 100.0;  ///< ... at least, by the wall clock, when a light waits for its answer
 
 	private:
+		void Answer(const std::vector<Entry*>& a_alone, double a_now, double a_until);
 		/// Whether anything on a base object can give light, in whatever state a reference to it is.
 		struct Object
 		{
@@ -89,11 +95,13 @@ namespace Util::LightRegistry
 		void Sweep(double a_now, double a_until, bool a_all);
 
 		std::unordered_map<const RE::BSLight*, Entry> entries_;  // keys are only compared
+		std::uint32_t serial_ = 0;
 		std::unordered_map<RE::FormID, Object> objects_;
 		LightKind::SourceTable sources_;
 		std::size_t cursor_ = 0;  // references of this round already looked at
 		double nextRound_ = 0.0;
 		double roundEndedMs_ = 0.0;
+		std::uint32_t roundFrames_ = 0, lastRoundFrames_ = 0, lastRoundReferences_ = 0;
 		std::uint32_t prepared_ = UINT32_MAX;
 		std::uint32_t lastTrim_ = 0;
 		double lastMs_ = 0.0, loadMs_ = 0.0;
