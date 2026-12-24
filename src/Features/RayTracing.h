@@ -2619,6 +2619,10 @@ private:
 	bool relFallbackThisFrame = false;
 	std::uint64_t relFallbacks = 0, relLateTotal = 0;
 	/// This frame's early region (null: nothing is culled this frame -- switch off, interiors, sun off, no exact region last frame).
+	/// The skinning path has something to do: characters, or world objects with skinned shapes.
+	bool SkinsWanted() const;
+	/// Characters::Update with the scene's skinned references (every caller).
+	void UpdateSkins(const float a_rect[4], double a_budgetMs, std::uint32_t a_maxCaptures, const RE::NiPoint3* a_eye = nullptr);
 	const RayTracingRelevance::Region* CurrentRelevance();
 	/// The exact region of this exterior frame (its sun, point and RTAO inputs), kept for the next frame's early region.
 	void BuildExactRelevance(const RayTracingRT::FrameInput& a_input, const float a_traceRect[4], double a_camX, double a_camY, double a_camZ);

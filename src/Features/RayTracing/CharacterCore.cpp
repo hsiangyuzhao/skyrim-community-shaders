@@ -33,8 +33,10 @@ namespace RayTracingCharacterCore
 	bool BoneMatrices(const BoneFacts* a_bones, std::size_t a_count, const double a_origin[3], float* o_out)
 	{
 		for (std::size_t i = 0; i < a_count; ++i) {
-			if (!a_bones[i].present)
-				return false;
+			if (!a_bones[i].present) {
+				std::fill_n(o_out + i * 12, 12, 0.0f);
+				continue;
+			}
 			const Xform& w = a_bones[i].world;
 			const Xform& s = a_bones[i].skinToBone;
 			const float scale = w.scale * s.scale;
@@ -260,14 +262,6 @@ namespace RayTracingCharacterCore
 				logOther("bone list unreadable");
 				return SkinResult::Skipped;
 			}
-			for (const auto& bone : f.bones) {
-				if (!bone.present) {
-					++a_stats.skipBadData;
-					o_out.why = Why::BadData;
-					logOther("a bone is missing");
-					return SkinResult::Skipped;
-				}
-			}
 		}
 
 		// --- Weights and bone indices (as stored; which bones they name: below).
@@ -391,6 +385,8 @@ namespace RayTracingCharacterCore
 					const std::uint32_t bone = globalBone(a_mode, v, influences[v].bones[i]);
 					if (bone >= boneCount)
 						return false;
+					if (!f.bones[bone].present)
+						continue;  // refused below, by name
 					float q[3];
 					Apply(matrices.data() + static_cast<std::size_t>(bone) * 12, positions.data() + static_cast<std::size_t>(v) * 3, q);
 					// NiPoint3 += NiPoint3 * float (CommonLib), component by component.
@@ -442,8 +438,25 @@ namespace RayTracingCharacterCore
 			}
 			return SkinResult::Skipped;
 		}
+		// A bone that is not there matters only to a drawn vertex with weight on it.
+		if (skin && std::any_of(f.bones.begin(), f.bones.end(), [](const BoneFacts& a_bone) { return !a_bone.present; })) {
+			for (std::uint32_t v = 0; v < vertexCount; ++v) {
+				if (vertexPartition[v] == 0xFF)
+					continue;
+				for (int i = 0; i < 4; ++i) {
+					const std::uint32_t bone = influences[v].weights[i] != 0.0f ? globalBone(mode, v, influences[v].bones[i]) : 0u;
+					if (influences[v].weights[i] == 0.0f || bone >= boneCount || f.bones[bone].present)
+						continue;
+					++a_stats.skipBadData;
+					o_out.why = Why::MissingBone;
+					logOther("a drawn vertex hangs on a bone that is not there");
+					return SkinResult::Skipped;
+				}
+			}
+		}
 		if (skin)
-			++(mode == 0 ? a_stats.paletteMode : a_stats.globalMode);
+			++(mode == 0 ? a_stats.paletteMode
+ : a_stats.globalMode);
 
 		// --- The geometry for the backend (vertices of unused partitions are kept but never indexed).
 		auto geometry = std::make_unique<RayTracingRT::SkinGeometry>();
@@ -541,11 +554,9 @@ namespace RayTracingCharacterCore
 		const bool alphaTested = f.alphaTested;
 		if (alphaTested) {
 			const auto test = RayTracingSceneCore::AlphaTestFunction(f.alphaFlags);
-			const bool greaterTest = test == RayTracingSceneCore::kTestGreater || test == RayTracingSceneCore::kTestGreaterEqual;
 			const std::uint32_t uvOffset = V::Offset(descBits, V::kTexcoord0);
-			if (!greaterTest || !(flags & V::VF_UV) || uvOffset + 4 > stride || !rawVertices || !f.alphaRead) {
-				logAlpha(!greaterTest ? std::format("alpha test function {} (only greater / greater-or-equal are traced): not traced", test) :
-				         !(flags & V::VF_UV) || uvOffset + 4 > stride ? std::string("no texcoord set 0 in the vertex format: not traced") :
+			if (!(flags & V::VF_UV) || uvOffset + 4 > stride || !rawVertices || !f.alphaRead) {
+				logAlpha(!(flags & V::VF_UV) || uvOffset + 4 > stride ? std::string("no texcoord set 0 in the vertex format: not traced") :
 				         !rawVertices                                  ? std::string("no CPU vertex copy: not traced") :
 				                                                         std::string("diffuse texture / material alpha unreadable (ReadAlpha): not traced"));  // (53az)
 				++a_stats.skipAlphaFailed;
@@ -571,7 +582,7 @@ namespace RayTracingCharacterCore
 			// alpha test as the picture draws it (read by Visibility.hlsli's hair and layer rules).
 			// (53az) kAlphaFlagCharacter: a character's record (the cut-out policies of 53az apply to characters only).
 			constexpr std::uint8_t kPartHair = 3;  // RayProbe::kPartHair
-			material.flags = (f.partClass == kPartHair ? RayTracingRT::kAlphaFlagHair : 0u) | RayTracingRT::kAlphaFlagCharacter |
+			material.flags = f.world ? 0u : (f.partClass == kPartHair ? RayTracingRT::kAlphaFlagHair : 0u) | RayTracingRT::kAlphaFlagCharacter |
 			                 (test == RayTracingSceneCore::kTestGreater ? RayTracingRT::kAlphaFlagGreater : 0u) |
 			                 (static_cast<std::uint32_t>(f.alphaThreshold & 0xFF) << RayTracingRT::kAlphaFlagRasterShift) |
 			                 // (R3 / R4) the mode the material composes (NiAlphaProperty bit 0: blending on): the Backend's input, uploaded only with the family on
@@ -588,7 +599,7 @@ namespace RayTracingCharacterCore
 		geometry->keepRest = a_config.keepRest && skin;
 		// (46m) Merge Character Parts (always, 47m): an opaque shape goes into its actor's merged BLAS; an alpha-tested one keeps
 		// its own BLAS.
-		o_out.grouped = !alphaTested;
+		o_out.grouped = !alphaTested && !f.world;
 		geometry->grouped = o_out.grouped;
 		// (54n E) Smooth Coarse Heads in RT: a head / face part asks for the Phong 1->4 copy (the Backend decides by its median edge).
 		geometry->tessRequest = a_config.tessHeads && !alphaTested && f.partClass == 2 ?  // RayProbe::kPartHead
@@ -666,6 +677,7 @@ namespace RayTracingCharacterCore
 		draw.name = a_shape.name;
 		draw.supersededBy = a_shape.replacedBy;  // (53k) a retiring shape's replacement (Update in Place); kInvalidSkin otherwise
 		draw.npc = a_npc;
+		draw.world = a_shape.world;
 		draw.owner = a_owner;
 		if (a_shape.carried) {  // (R2)
 			draw.owner ^= kCarriedKey;

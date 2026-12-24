@@ -5,6 +5,11 @@
 #include "SceneTable.h"
 #include "ShapeClassify.h"  // (S1.1b)
 
+namespace RayTracingScene
+{
+	struct SkinnedRef;
+}
+
 #include <atomic>
 #include <set>
 
@@ -87,6 +92,8 @@ namespace RayTracingCharacters
 	{
 		std::uint32_t actors = 0;          // tracked now
 		std::uint32_t inRange = 0;         // actors in range this frame (before the cap)
+		std::uint32_t worldObjects = 0;    // world objects with skinned shapes tracked now (not in actors), and those shapes traced
+		std::uint32_t worldTraced = 0;
 		std::uint32_t shapes = 0;          // captured shapes now
 		std::uint32_t registered = 0;      // ... traced and out of the shadow map
 		std::uint32_t skinnedShapes = 0;
@@ -252,6 +259,8 @@ namespace RayTracingCharacters
 		/// still at the place left, so the loading pump passes the player's position).
 		void Update(RayTracingRT::Backend& a_backend, const float a_rect[4], double a_budgetMs = 1.0, std::uint32_t a_maxCaptures = 6,
 			const RE::NiPoint3* a_eye = nullptr);
+		/// The world objects whose skinned shapes the next Update takes (Scene::SkinnedRefs), and the scene's switches; a_actors false: these alone (Characters off).
+		void SetWorld(std::vector<RayTracingScene::SkinnedRef> a_refs, const RayTracingSceneTable::Switches& a_switches, bool a_actors);
 		/// This frame's draws (retiring ones too) and their bone matrices.
 		void CollectDraws(std::vector<RayTracingRT::SkinDraw>& o_draws, std::vector<float>& o_bones) const;
 		/// (46e) The characters of the last CollectDraws: reference -> key (SkinDraw::owner, 1..), sorted by pointer.
@@ -424,6 +433,7 @@ namespace RayTracingCharacters
 			RE::NiPointer<RE::TESObjectREFR> ref;
 			RE::NiPointer<RE::NiAVObject> root;
 			bool player = false;
+			bool world = false;  // a world object: its skinned shapes alone, no character key, a BLAS per shape
 			std::vector<std::unique_ptr<Shape>> shapes;
 			std::vector<std::unique_ptr<Shape>> retiringShapes;  // traced this frame, released in EndFrame
 			ankerl::unordered_dense::map<std::uint64_t, RayTracingSceneTable::Why> refused;  // signatures of shapes judged not capturable (counted once), and why
@@ -527,6 +537,9 @@ namespace RayTracingCharacters
 		bool bonesTolerant_ = false;  // (47p) "Ray tracing: ignore bone noise"
 		bool strictAlpha_ = true;     // (49h)
 		bool refreshShapes_ = true;   // (49m)
+		std::vector<RayTracingScene::SkinnedRef> world_;
+		RayTracingSceneTable::Switches worldSwitches_{};
+		bool actorsWanted_ = true;
 		float bodyOnlyDistance_ = 0.0f;  // (47q) 0 = no limit
 		bool materials_ = false;         // (48g)
 		std::uint32_t stillReused_ = 0;  // (45n)

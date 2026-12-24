@@ -55,7 +55,6 @@ namespace RayTracingSceneTable
 		Particles,
 		OtherGeometry,
 		OtherShader,
-		Skinned,
 		Decal,
 		Invisible,
 		LodShader,
@@ -79,6 +78,7 @@ namespace RayTracingSceneTable
 		NoCpuCopy,
 		GeometryUnread,
 		BadData,
+		MissingBone,
 		Placement,
 		CutoutRecord,
 		// limits
@@ -94,13 +94,13 @@ namespace RayTracingSceneTable
 		FirstPersonOff,
 		Count
 	};
-	inline constexpr const char* kWhyText[] = { "", "moved by the game every frame (dynamic shape without a skin)", "distant geometry (LOD shape)",
+	inline constexpr const char* kWhyText[] = { "", "a dynamic shape without a skin", "distant geometry (LOD shape)",
 		"grass", "particles", "not a triangle shape",
-		"not drawn with the Lighting shader", "skinned", "decal", "material alpha 0 (invisible helper)", "LOD shader flag", "does not cast shadows",
+		"not drawn with the Lighting shader", "decal", "material alpha 0 (invisible helper)", "LOD shader flag", "does not cast shadows",
 		"refraction (heat haze)", "under a camera-facing billboard node", "alpha-blended", "tiny face part (eyes, brows, mouth)", "class: overlay (not traced)",
 		"alpha-tested plant with Foliage on the shadow map", "alpha-tested with Cut-outs on the shadow map", "hair with Hair on the shadow map", "physics part (HDT) with physics parts off",
 		"alpha-tested with alpha-tested casters off", "hidden node", "inactive child of a switch node", "alpha-tested, its texture or texture coordinates cannot be read", "no CPU copy of its vertices / indices",
-		"geometry type not supported", "bad data (index / bone out of range, unknown vertex layout)", "placement (skinned vertices outside the game's bounds)",
+		"geometry type not supported", "bad data (index / bone out of range, unknown vertex layout)", "a drawn vertex hangs on a bone that is not there", "placement (skinned vertices outside the game's bounds)",
 		"alpha texture / record failed", "refused by the backend (VRAM budget, size)", "past the shape cap per actor", "not met by the scene (its cell is not captured)",
 		"its acceleration structure or texture is being built", "ready, waiting for the area's hand-off", "left to the shadow map by Objects in Ray Tracing",
 		"a part of a far character that keeps its body only", "skeleton not where its character is", "the player in first person, set to the shadow map" };
@@ -133,6 +133,8 @@ namespace RayTracingSceneTable
 		BlendCutout,    // no test, a full material, its shape in the texture's alpha
 		Body,           // a character's solid part
 		BodyCutout,
+		Skin,           // a world object moved by bones (banner, chain, book)
+		SkinCutout,
 		Land,
 		Morphing,
 		DistantGeometry,
@@ -140,7 +142,6 @@ namespace RayTracingSceneTable
 		Particles,
 		OtherGeometry,
 		OtherShader,
-		Skinned,
 		Decal,
 		Invisible,
 		LodShader,
@@ -173,6 +174,8 @@ namespace RayTracingSceneTable
 		{ Class::BlendCutout, true, true, true, true, Source::World, Surface::Cutout, Why::None },
 		{ Class::Body, true, true, true, true, Source::Skin, Surface::Solid, Why::None },
 		{ Class::BodyCutout, true, true, true, true, Source::Skin, Surface::Cutout, Why::None },
+		{ Class::Skin, true, true, true, true, Source::Skin, Surface::Solid, Why::None },
+		{ Class::SkinCutout, true, true, true, true, Source::Skin, Surface::Cutout, Why::None },
 		{ Class::Land, false, false, false, true, Source::Land, Surface::Solid, Why::None },
 		{ Class::Morphing, false, false, false, false, Source::None, Surface::None, Why::Morphing },
 		{ Class::DistantGeometry, false, false, false, false, Source::None, Surface::None, Why::DistantGeometry },
@@ -180,7 +183,6 @@ namespace RayTracingSceneTable
 		{ Class::Particles, false, false, false, false, Source::None, Surface::None, Why::Particles },
 		{ Class::OtherGeometry, false, false, false, false, Source::None, Surface::None, Why::OtherGeometry },
 		{ Class::OtherShader, false, false, false, false, Source::None, Surface::None, Why::OtherShader },
-		{ Class::Skinned, false, false, false, false, Source::None, Surface::None, Why::Skinned },
 		{ Class::Decal, false, false, false, false, Source::None, Surface::None, Why::Decal },
 		{ Class::Invisible, false, false, false, false, Source::None, Surface::None, Why::Invisible },
 		{ Class::LodShader, false, false, false, false, Source::None, Surface::None, Why::LodShader },
@@ -200,13 +202,13 @@ namespace RayTracingSceneTable
 	}());
 	[[nodiscard]] constexpr const Row& RowOf(Class a_class) { return kSceneTable[static_cast<std::size_t>(a_class)]; }
 
-	/// The class a reason stands for (a character's part whose reason is none of its class: Body).
-	[[nodiscard]] constexpr Class ClassOf(Why a_why)
+	/// The class a reason of the skinning path stands for (one that is none of the class: a body part, or a world object's skin).
+	[[nodiscard]] constexpr Class ClassOf(Why a_why, bool a_world)
 	{
 		for (const auto& row : kSceneTable)
 			if (row.why == a_why && a_why != Why::None && row.cls != Class::UntracedCutout)
 				return row.cls;
-		return Class::Body;
+		return a_world ? Class::Skin : Class::Body;
 	}
 
 	/// TLAS instance mask bits (the shaders' masks: RayLibConstants.hlsli and the trace shaders).
@@ -223,7 +225,7 @@ namespace RayTracingSceneTable
 		const Row& row = RowOf(a_class);
 		if (!row.sun && !row.lamps && !row.ambient)
 			return row.reflection ? Mask::kReflectionOnly : 0u;
-		return row.source == Source::Skin ? (a_npc ? Mask::kNpc : Mask::kPlayer) : Mask::kWorld;
+		return a_class == Class::Body || a_class == Class::BodyCutout ? (a_npc ? Mask::kNpc : Mask::kPlayer) : Mask::kWorld;
 	}
 
 	/// What the class rules read of a shape at once. The dearer facts are asked for only by the rule that needs one (Classify's a_reads).
@@ -303,12 +305,11 @@ namespace RayTracingSceneTable
 	[[nodiscard]] Answer Classify(const Facts& f, const Switches& a_on, Reads&& a_reads)
 	{
 		namespace F = ShaderFlag;
-		if (!f.character && TypeClass(f.type) != Class::Solid)
+		const bool skin = !f.character && ((f.shaderFlags & F::kSkinned) || f.skinned);
+		if (!f.character && TypeClass(f.type) != Class::Solid && !(skin && f.type == GeometryType::kDynamicTriShape))
 			return Left(TypeClass(f.type));
 		if (!f.lighting)
 			return Left(Class::OtherShader);
-		if (!f.character && ((f.shaderFlags & F::kSkinned) || f.skinned))
-			return Left(Class::Skinned);
 		if (f.shaderFlags & (F::kDecal | F::kDynamicDecal))
 			return Left(Class::Decal);
 		if (a_reads.Invisible())
@@ -348,13 +349,15 @@ namespace RayTracingSceneTable
 		if (a_reads.Billboard())
 			return Left(Class::Billboard);
 		if (blendOnly)
-			return readable ? Answer{ Class::BlendCutout } : Left(Class::Blended);
+			return readable && !skin ? Answer{ Class::BlendCutout } : Left(Class::Blended);
 		if (!f.alphaTest)
-			return Answer{ Class::Solid };
+			return Answer{ skin ? Class::Skin : Class::Solid };
+		if (readable && skin)
+			return Answer{ Class::SkinCutout, Why::None, plant };
 		if (readable)
 			return Answer{ plant ? Class::PlantCutout : (mask ? Class::WindowMask : Class::Cutout), Why::None, plant };
 		// An alpha test that is not traced as a cut-out: solid when it only trims the edges of a large one-sided shape.
-		const bool edges = a_on.edgesAsSolid && f.alphaThreshold <= kEdgesMaxThreshold && !f.alphaBlend &&
+		const bool edges = a_on.edgesAsSolid && !skin && f.alphaThreshold <= kEdgesMaxThreshold && !f.alphaBlend &&
 		                   !(f.shaderFlags & (F::kTwoSided | F::kTreeAnim)) && !plant && std::isfinite(f.radius) && f.radius >= kEdgesMinRadius;
 		if (edges)
 			return Answer{ Class::SolidEdges, Why::None, plant, wanted };

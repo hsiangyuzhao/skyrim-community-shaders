@@ -20,13 +20,13 @@ namespace RayTracingCharacterCore
 	/// One bone of a shape: its node's world transform and the skin's skin-to-bone transform (rigid shapes: the shape itself, identity).
 	struct BoneFacts
 	{
-		bool present = false;  // the bone node exists
+		bool present = false;  // the bone node exists (a skin may list bones its model does not have: the game skips them)
 		bool hand = false;     // (R2) a hand or finger bone, by its name
 		Xform world;
 		Xform skinToBone;
 	};
-	/// (46m) Bone world * skin-to-bone for every bone, translation relative to a_origin (12 floats each, row-major 3x4). False: a bone is
-	/// missing or a value is out of range.
+	/// (46m) Bone world * skin-to-bone for every bone, translation relative to a_origin (12 floats each, row-major 3x4; zero for a bone that is not
+	/// there). False: a value is out of range.
 	bool BoneMatrices(const BoneFacts* a_bones, std::size_t a_count, const double a_origin[3], float* o_out);
 
 	/// One skin partition (NiSkinPartition::Partition).
@@ -46,6 +46,7 @@ namespace RayTracingCharacterCore
 	struct SkinFacts
 	{
 		bool skinned = false;
+		bool world = false;    // of a world object (a BLAS of its own, a world cut-out record), not of a character
 		bool dynamic = false;  // BSDynamicTriShape (FaceGen: morphed positions)
 		// Skinned: the skin instance's refs and partitions.
 		bool refsRead = false;
@@ -206,6 +207,7 @@ namespace RayTracingCharacterCore
 		const char* name = nullptr;
 		RayTracingRT::SkinHandle replacedBy = RayTracingRT::kInvalidSkin;
 		bool reuse = false;
+		bool world = false;    // of a world object
 		bool carried = false;  // (R2) drawn in its character's carried group (hands, held items)
 		// (U1-1) SkinDraw's deformation version (Backend.h): the producer's frame, the frame the matrices were read, the frame the rest positions
 		// were last known to be the game's, and (reuse) the bound of the held pose against this frame's read (< 0: unknown).

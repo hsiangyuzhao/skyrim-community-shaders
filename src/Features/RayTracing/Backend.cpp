@@ -6249,9 +6249,11 @@ namespace RayTracingRT
 			desc.Transform[0][3] = static_cast<float>(draw.x - a_input.cameraX);
 			desc.Transform[1][3] = static_cast<float>(draw.y - a_input.cameraY);
 			desc.Transform[2][3] = static_cast<float>(draw.z - a_input.cameraZ);
-			desc.InstanceMask = RayTracingSceneTable::MaskOf(alpha ? RayTracingSceneTable::Class::BodyCutout : RayTracingSceneTable::Class::Body, draw.npc);
+			using RayTracingSceneTable::Class;
+			desc.InstanceMask = RayTracingSceneTable::MaskOf(draw.world ? (alpha ? Class::SkinCutout : Class::Skin) : (alpha ? Class::BodyCutout : Class::Body), draw.npc);
 			// (46e) Inline ray queries have no hit groups: the field carries the character's key (TracePointLightsCS).
-			desc.InstanceContributionToHitGroupIndex = draw.owner & 0xFFFFFFu;
+			// A world object's: as the scene instances above (posed this frame: moving).
+			desc.InstanceContributionToHitGroupIndex = draw.world ? (!draw.reuse ? kMovingInstanceKey : a_input.reflectTags ? kObjectInstanceKey : 0u) : draw.owner & 0xFFFFFFu;
 			desc.Flags = kInstanceFlags;
 			if (alpha) {
 				desc.InstanceID = draw.alphaInfo + 1;
@@ -6264,17 +6266,17 @@ namespace RayTracingRT
 				WriteInstanceAttr(instanceAttrs, instanceCount, skin.attrOffset, skin.attrCount, draw.material, kInstanceAttrCharacter,
 					skin.tess ? kInstanceAttrTessellated : 0u);  // (48g) its texcoords + material
 			// (U1-2) an alpha-tested shape's own surface records, (U1-1) its version: its own BLAS's copy
-			NormalsAlphaInstance(d < skinDrawVersions_.size() ? skinDrawVersions_[d] : SkinVersion{}, alpha ? draw.shape : kInvalidSkin);
+			NormalsAlphaInstance(d < skinDrawVersions_.size() ? skinDrawVersions_[d] : SkinVersion{}, alpha && !draw.world ? draw.shape : kInvalidSkin);
 			if (dbgTable) {
 				const std::uint32_t partClass = draw.partClass != 0 ? draw.partClass : RayProbe::kPartUnknown;
-				dbgTable_.push_back(RayProbe::InstanceWord(partClass, RayProbe::kInstCharacter | (draw.npc ? RayProbe::kInstNpc : 0u), 0));
+				dbgTable_.push_back(RayProbe::InstanceWord(partClass, draw.world ? 0u : RayProbe::kInstCharacter | (draw.npc ? RayProbe::kInstNpc : 0u), 0));
 				dbgTable_.push_back(0u);
 				if (dbgNames) {
 					RayProbe::InstanceName name;
 					name.name = draw.name ? draw.name : "";
 					name.category = kInstanceCategoryNames[kCategoryCharacter];
 					name.partClass = static_cast<std::uint8_t>(partClass);
-					name.character = true;
+					name.character = !draw.world;
 					name.npc = draw.npc;
 					name.tess = skin.tess;  // (54n E) its primitives are sub-triangles (parent = prim >> 2)
 					name.owner = draw.owner & 0xFFFFFFu;

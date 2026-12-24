@@ -7,6 +7,7 @@
 #include "Wind.h"
 #include "RtLaps.h"  // (S1.4a C3) gather sub-laps
 #include "SceneSnapshot.h"  // (54b) SnapshotMaterial / SnapshotTerrainMaterial
+#include "SceneWalk.h"
 #include "Utils/FrameTrace.h"
 #include "TruePBR/BSLightingShaderMaterialPBRLandscape.h"  // (53o) Shading Matches Screen: True PBR landscape tiles
 
@@ -595,6 +596,9 @@ namespace RayTracingScene
 		a_cell.filterRegistered = false;
 		Forget(a_cell.left);
 		a_cell.hidden.clear();
+		for (auto& entry : a_cell.skinned)
+			refGrave_.push_back(std::move(entry.ref));
+		a_cell.skinned.clear();
 		for (auto& shape : a_cell.ownShapes) {  // (45h)
 			IndexGeometry(shape.geometry.get(), false);
 			ReleaseShape(a_backend, shape);
@@ -1290,11 +1294,16 @@ namespace RayTracingScene
 		{
 			RE::BSGeometry* geometry;
 			RE::BSLightingShaderProperty* lighting;
+			bool skinned;
 			bool Invisible() const { return MaterialAlphaZero(lighting); }
 			bool Plant() const { return IsVegetation(geometry); }
 			bool WindowMask() const { return IsWindowMask(geometry); }
 			bool Readable() const
 			{
+				if (skinned) {  // its vertices are the skin partition's: read by the skinning capture
+					RawAlphaSource raw{};
+					return lighting && ReadAlphaSource(lighting, raw);
+				}
 				AlphaSource source;
 				return GetAlphaSource(geometry, source, true);
 			}
@@ -1309,7 +1318,13 @@ namespace RayTracingScene
 			bool Physics() const { return false; }
 			bool FacePart() const { return false; }
 		};
-		return RayTracingSceneTable::Classify(facts, a_switches, Reads{ a_geometry, lighting });
+		return RayTracingSceneTable::Classify(facts, a_switches, Reads{ a_geometry, lighting, facts.skinned });
+	}
+
+	namespace
+	{
+		/// Its triangles come through the skinning path (Characters): the scene names its reference, the characters hold its entry in the roll.
+		bool OnSkinPath(const RayTracingSceneTable::Answer& a_answer) { return a_answer.Traced() && RayTracingSceneTable::RowOf(a_answer.cls).source == RayTracingSceneTable::Source::Skin; }
 	}
 
 	MissReason BucketOf(RayTracingSceneTable::Class a_class)
@@ -1318,7 +1333,8 @@ namespace RayTracingScene
 		switch (a_class) {
 		case Class::OtherShader:
 			return MissReason::NotLighting;
-		case Class::Skinned:
+		case Class::Skin:
+		case Class::SkinCutout:
 			return MissReason::Skinned;
 		case Class::Decal:
 			return MissReason::Decal;
@@ -1353,7 +1369,8 @@ namespace RayTracingScene
 		case Class::OtherShader:
 			++skipped.notLighting;
 			break;
-		case Class::Skinned:
+		case Class::Skin:
+		case Class::SkinCutout:
 			++skipped.skinned;
 			break;
 		case Class::Decal:
@@ -1382,14 +1399,8 @@ namespace RayTracingScene
 
 	namespace
 	{
-		/// (45g) The child of a NiSwitchNode the game draws; -1 = draw all (not a switch node / unknown).
-		std::int32_t ActiveSwitchChild(RE::NiNode* a_node)
-		{
-			if (!netimmerse_cast<RE::NiSwitchNode*>(a_node))
-				return -1;
-			// NiSwitchNode::index (0x12C SE/AE, 0x154 VR): CommonLib's member offset is not valid in the multi-runtime build.
-			return REL::RelocateMember<std::int32_t>(a_node, 0x12C, 0x154);
-		}
+		using RayTracingSceneWalk::ActiveSwitchChild;
+		using RayTracingSceneWalk::ShownBySwitches;
 
 		/// RayTracingSceneTable::NodeWhy for a walk over a reference's 3D: true = not entered (counted).
 		bool Skips(RE::NiAVObject* a_object, SkipCounts& io_skipped)
@@ -1399,20 +1410,6 @@ namespace RayTracingScene
 			if (why != RayTracingSceneTable::Why::None)
 				++(why == RayTracingSceneTable::Why::Billboard ? io_skipped.billboard : io_skipped.hidden);
 			return why != RayTracingSceneTable::Why::None;
-		}
-
-		/// The game shows it: active at every switch node above it.
-		bool ShownBySwitches(const RE::NiAVObject* a_object)
-		{
-			for (const RE::NiAVObject* child = a_object; child && child->parent; child = child->parent) {
-				const std::int32_t active = ActiveSwitchChild(child->parent);
-				if (active < 0)
-					continue;
-				auto& children = child->parent->GetChildren();
-				if (active >= children.capacity() || children[static_cast<std::uint16_t>(active)].get() != child)
-					return false;
-			}
-			return true;
 		}
 
 		/// A static that needs instances of its own: a part the physics moves (a node below the root with its own collision object: hinged signs), or one
@@ -1501,14 +1498,21 @@ namespace RayTracingScene
 		}
 		const auto answer = Judge(a_geometry, TableSwitches());
 		Count(answer);
+		const bool solidWanted = RayTracingSceneTable::KindOn(Follow::Baked, false, KindSwitchesOf());
+		if (OnSkinPath(answer) && solidWanted) {
+			if (a_cell.skinned.empty() || a_cell.skinned.back().root.get() != gatherRoot_)
+				a_cell.skinned.push_back({ RE::NiPointer<RE::TESObjectREFR>(const_cast<RE::TESObjectREFR*>(gatherRef_)), RE::NiPointer<RE::NiAVObject>(const_cast<RE::NiAVObject*>(gatherRoot_)) });
+			return true;
+		}
 		auto* shape = answer.Traced() ? a_geometry->AsTriShape() : nullptr;
 		if (!shape) {
 			Leave(a_cell.left, a_geometry, answer.cls, answer.why);
 			return true;
 		}
-		const bool solidWanted = RayTracingSceneTable::KindOn(Follow::Baked, false, KindSwitchesOf());
 		auto why = RayTracingSceneTable::Why::KindOff;
-		if (answer.Cutout() || Sways(shape)) {
+		if (OnSkinPath(answer))
+			;  // skinned, its kind left to the shadow map
+		else if (answer.Cutout() || Sways(shape)) {
 			// (45h) Its own BLAS (shared per mesh) and instance, like an object.
 			// (S1.4a C3, fix SF2) It stays on the render thread in S1.4b (its BLAS is shared per mesh through the mesh cache; spec-s14 §8.1): Commit,
 			// its engine reads Read (Scene::CaptureAlphaShape).
@@ -1537,7 +1541,25 @@ namespace RayTracingScene
 		return true;
 	}
 
-	bool Scene::Sways(RE::BSGeometry* a_geometry)
+	std::vector<SkinnedRef> Scene::SkinnedRefs() const
+	{
+		std::vector<SkinnedRef> out;
+		ankerl::unordered_dense::set<const RE::TESObjectREFR*> seen;
+		auto add = [&](const RE::NiPointer<RE::TESObjectREFR>& a_ref, const RE::NiAVObject* a_root) {
+			if (a_ref && !a_ref->IsDisabled() && !a_ref->IsDeleted() && a_ref->Get3D() == a_root && seen.insert(a_ref.get()).second)
+				out.push_back({ a_ref, RE::NiPointer<RE::NiAVObject>(const_cast<RE::NiAVObject*>(a_root)) });
+		};
+		for (const auto& cell : cells_)
+			for (const auto& entry : cell->skinned)
+				add(entry.ref, entry.root.get());
+		for (const auto& object : objects_)
+			if (object->skinned)
+				add(object->ref, object->root);
+		return out;
+	}
+
+	bool Scene::Sways(
+RE::BSGeometry* a_geometry)
 	{
 		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(a_geometry->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get());
 		return lighting && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTreeAnim);
@@ -1719,11 +1741,15 @@ namespace RayTracingScene
 			const auto answer = Judge(a_geometry, TableSwitches());
 			Count(answer);
 			auto why = answer.why;
+			if (OnSkinPath(answer) && (solidWanted || a_kind == ObjectKind::Tree)) {
+				entry->skinned = true;
+				return true;
+			}
 			auto* shape = answer.Traced() ? a_geometry->AsTriShape() : nullptr;
 			ObjectShape own;
 			if (shape && !solidWanted && a_kind != ObjectKind::Tree)
 				why = RayTracingSceneTable::Why::KindOff;  // (a plant's leaves follow Foliage, not Trees)
-			else if (shape && CaptureOwn(a_backend, shape, answer, solidWanted, category, a_ref.get(), a_root, a_allowNewMeshes, own, why)) {
+			else if (shape && !OnSkinPath(answer) && CaptureOwn(a_backend, shape, answer, solidWanted, category, a_ref.get(), a_root, a_allowNewMeshes, own, why)) {
 				own.switched = a_switched;
 				entry->shapes.push_back(std::move(own));
 				return true;

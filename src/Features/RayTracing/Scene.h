@@ -187,6 +187,13 @@ namespace RayTracingScene
 	static_assert(std::size(kMissReasonNames) == static_cast<std::size_t>(MissReason::Count));
 	MissReason BucketOf(RayTracingSceneTable::Class a_class);
 
+	/// A reference with shapes its bones move (banners, chains, books), and its 3D: skinned by RayTracingCharacters::Characters.
+	struct SkinnedRef
+	{
+		RE::NiPointer<RE::TESObjectREFR> ref;
+		RE::NiPointer<RE::NiAVObject> root;
+	};
+
 	/// (45e) Objects with their own TLAS instances, moved every frame.
 	enum class ObjectKind : std::uint8_t
 	{
@@ -332,6 +339,20 @@ namespace RayTracingScene
 		/// global switch per transition instead of objects popping from the shadow map to RT one by one). Off: an item
 		/// is handed off as soon as it is ready (a whole cell at once), as while walking outdoors.
 		void SetHold(bool a_hold) { hold_ = a_hold; }
+		/// RayTracingSceneTable's answer for a shape (SceneTable.h Classify): the facts read here, the cut-out ones only when a rule asks.
+		static RayTracingSceneTable::Answer Judge(RE::BSGeometry* a_geometry, const RayTracingSceneTable::Switches& a_switches);
+		/// The user's switches as the table reads them. a_cutouts false: no shape traced as a cut-out.
+		[[nodiscard]] RayTracingSceneTable::Switches TableSwitches(bool a_cutouts = true) const
+		{
+			RayTracingSceneTable::Switches on;
+			on.foliage = a_cutouts && config_.foliage != FoliageMode::ShadowMap;
+			on.cutouts = a_cutouts && config_.cutouts;
+			on.windowMasks = a_cutouts && config_.windowMasks && gatherInterior_;
+			on.edgesAsSolid = config_.cutoutAsOpaque;
+			return on;
+		}
+		/// The references of the captured cells with skinned shapes, as they are now.
+		[[nodiscard]] std::vector<SkinnedRef> SkinnedRefs() const;
 		/// Any thread: the game set this reference's 3D (Hooks: TESObjectREFR's one setter).
 		static void NoteLoaded(RE::TESObjectREFR* a_ref);
 		/// (49c) Every reference of the complete cells has been taken (the hand-off waits for it), and how many wait.
@@ -562,6 +583,7 @@ namespace RayTracingScene
 			std::vector<ObjectShape> ownShapes;
 			std::vector<RE::NiPointer<RE::BSGeometry>> left;     // shapes met and not traced (held: their entries in the roll name them)
 			std::vector<RE::NiPointer<RE::NiAVObject>> hidden;  // nodes not entered because the game hides them
+			std::vector<SkinnedRef> skinned;                    // its baked references with skinned shapes
 			bool shown = false;  // (46g) handed off: its chunks are traced (all built), its shapes leave the cascades
 			bool filterRegistered = false;
 			bool replaces = false;   // (45e) a re-capture of a cell whose old capture is still live
@@ -698,8 +720,6 @@ namespace RayTracingScene
 		static constexpr float kWindRadiusMargin = 256.0f;
 		static constexpr float kWindReleaseScale = 1.15f;  // a wind BLAS is given back beyond radius x this + kWindRadiusMargin (hysteresis)
 		bool ReadMesh(RE::BSTriShape* a_shape, bool a_landscape, RawMesh& o_mesh);
-		/// RayTracingSceneTable's answer for a shape (SceneTable.h Classify): the facts read here, the cut-out ones only when a rule asks.
-		static RayTracingSceneTable::Answer Judge(RE::BSGeometry* a_geometry, const RayTracingSceneTable::Switches& a_switches);
 		void Count(const RayTracingSceneTable::Answer& a_answer);
 		/// (46c) A Window Shadows Ultimate window mask: its diffuse texture is under textures\masks\.
 		static bool IsWindowMask(RE::BSGeometry* a_geometry);
@@ -724,16 +744,6 @@ namespace RayTracingScene
 		void DropRecord(const RE::BSGeometry* a_geometry);
 		/// (46g) The engine draws it two-sided (BSLightingShaderProperty kTwoSided).
 		static bool IsTwoSided(const RE::BSGeometry* a_geometry);
-		/// The user's switches as the table reads them. a_cutouts false: no shape traced as a cut-out.
-		[[nodiscard]] RayTracingSceneTable::Switches TableSwitches(bool a_cutouts = true) const
-		{
-			RayTracingSceneTable::Switches on;
-			on.foliage = a_cutouts && config_.foliage != FoliageMode::ShadowMap;
-			on.cutouts = a_cutouts && config_.cutouts;
-			on.windowMasks = a_cutouts && config_.windowMasks && gatherInterior_;
-			on.edgesAsSolid = config_.cutoutAsOpaque;
-			return on;
-		}
 		[[nodiscard]] RayTracingSceneTable::KindSwitches KindSwitchesOf() const { return { config_.buildings, config_.objects, config_.trees }; }
 		bool gatherInterior_ = false;  // (46c) the cell being captured is an interior
 		bool interiorEnabled_ = false;  // (46c)
@@ -782,6 +792,7 @@ namespace RayTracingScene
 			std::vector<RE::NiPointer<RE::BSGeometry>> left;     // as Cell::left
 			std::vector<RE::NiPointer<RE::NiAVObject>> hidden;  // as Cell::hidden
 			bool starved = false;  // a shape was left out for the memory budget: captured anew when there is room
+			bool skinned = false;  // it has skinned shapes (SkinnedRefs)
 		};
 
 		void UpdateObjects(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes);

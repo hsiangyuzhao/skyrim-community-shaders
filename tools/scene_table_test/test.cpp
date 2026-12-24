@@ -78,6 +78,8 @@ namespace
 		w.diffusePathRead = f.lighting && !w.diffusePath.empty();
 		r.mask = RayTracingShapeClass::LegacyWindowMaskPath(w);
 		r.readable = s.contains("alpha") && s["alpha"].contains("rtMaterial") && s["alpha"]["rtMaterial"].value("traceable", false);
+		if (f.skinned)  // the recorded flag asks for the shape's own vertex buffer, which a skinned shape has not: its texture alone
+			r.readable = s.contains("alpha") && s["alpha"].contains("texture");
 		return out;
 	}
 

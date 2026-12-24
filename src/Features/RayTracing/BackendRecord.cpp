@@ -167,7 +167,7 @@ namespace RayTracingRT
 			p.z = a_d.z;
 			p.boneOffset = a_d.boneOffset;
 			p.alphaInfo = a_d.alphaInfo;
-			p.npc = a_d.npc ? 1 : 0;
+			p.npc = a_d.world ? 2 : (a_d.npc ? 1 : 0);  // 2: a world object
 			p.owner = a_d.owner;
 			p.reuse = a_d.reuse ? 1 : 0;
 			p.group = a_d.group;
@@ -1051,7 +1051,8 @@ namespace RayTracingRT
 				d.z = p.z;
 				d.boneOffset = p.boneOffset;
 				d.alphaInfo = p.alphaInfo;
-				d.npc = p.npc != 0;
+				d.npc = p.npc == 1;
+				d.world = p.npc == 2;
 				d.owner = p.owner;
 				d.reuse = p.reuse != 0;
 				d.group = p.group;

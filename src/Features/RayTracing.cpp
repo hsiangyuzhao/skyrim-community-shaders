@@ -833,7 +833,7 @@ void RayTracing::ArrivalLoop()
 		}
 		scene.Update(backend, overVramBudget ? 0.0f : kArrivalCaptureMs, globals::state->frameCount);
 		// Characters whose 3D is attached now (the teleport is over; the main thread, which attaches 3D, is ours). The rest come later.
-		if (settings.Characters && backend.SkinAvailable()) {
+		if (SkinsWanted()) {
 			float world[4];
 			if (scene.GetLoadedRect(world, true)) {
 				RE::NiPoint3 eye{};
@@ -841,7 +841,7 @@ void RayTracing::ArrivalLoop()
 				if (player)
 					eye = player->GetPosition();
 				characters.SetRelevance(nullptr);
-				characters.Update(backend, world, 10.0, 64u, player ? &eye : nullptr);
+				UpdateSkins(world, 10.0, 64u, player ? &eye : nullptr);
 			}
 		}
 		// 49b E (Reserve Shaders and Memory Up Front): the alpha record buffers at full size (D3D12 upload heaps), once.
@@ -1363,7 +1363,7 @@ void RayTracing::TransitionFrame()
 	}
 	scene.Update(backend, overVramBudget ? 0.0f : capture, globals::state->frameCount);
 	const std::int64_t charactersStart = Qpc();
-	if (settings.Characters && backend.SkinAvailable()) {
+	if (SkinsWanted()) {
 		float world[4];
 		if (scene.GetLoadedRect(world, true)) {
 			// (46k) Behind the loading screen the camera is still at the place left: actors are chosen around the player.
@@ -1372,7 +1372,7 @@ void RayTracing::TransitionFrame()
 			if (player)
 				eye = player->GetPosition();
 			characters.SetRelevance(nullptr);  // (47u) nothing traced here
-			characters.Update(backend, world, static_cast<double>(charactersMs), charactersMax, player ? &eye : nullptr);
+			UpdateSkins(world, static_cast<double>(charactersMs), charactersMax, player ? &eye : nullptr);
 		}
 	}
 	cpuLast.characters = static_cast<float>(static_cast<double>(Qpc() - charactersStart) * QpcMs());
@@ -1628,6 +1628,14 @@ void RayTracing::FillWind(RayTracingRT::FrameInput& a_input)
 	scene.UpdateWindPoses(backend, globals::state->frameCount, true, paused ? 0.0f : RE::GetSecondsSinceLastFrame(), true, CurrentRelevance());
 }
 
+bool RayTracing::SkinsWanted() const { return backend.SkinAvailable() && (settings.Characters || !scene.SkinnedRefs().empty()); }
+
+void RayTracing::UpdateSkins(const float a_rect[4], double a_budgetMs, std::uint32_t a_maxCaptures, const RE::NiPoint3* a_eye)
+{
+	characters.SetWorld(scene.SkinnedRefs(), scene.TableSwitches(), settings.Characters);
+	characters.Update(backend, a_rect, a_budgetMs, a_maxCaptures, a_eye);
+}
+
 const RayTracingRelevance::Region* RayTracing::CurrentRelevance()
 {
 	// (47u) Skip Updates That Cannot Affect the Image: the early region, built once a frame from last frame's exact rays (an exterior sun
@@ -1723,8 +1731,8 @@ void RayTracing::ResolveRelevance(const RayTracingRelevance::Region* a_exact, co
 	skinDraws.clear();
 	skinBones.clear();
 	characters.SetRelevance(nullptr);
-	if (a_world && settings.Characters && backend.SkinAvailable()) {
-		characters.Update(backend, a_world, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
+	if (a_world && SkinsWanted()) {
+		UpdateSkins(a_world, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
 		characters.CollectDraws(skinDraws, skinBones);
 	}
 	relNpcCulledThisFrame = 0;
@@ -1772,7 +1780,7 @@ void RayTracing::UpdateCharacters()
 		logger::warn("[RayTracing] Characters switched off: {}", charactersOffReason);
 	}
 	charactersRequested = settings.Characters;
-	if (!settings.Characters || !backend.SkinAvailable()) {
+	if (!SkinsWanted()) {
 		if (!characters.Empty())
 			characters.ReleaseAll(backend);
 		if (backend.IsReady() && backend.SkinIdle())
@@ -2819,13 +2827,13 @@ void RayTracing::RunEarlyPrep()
 	try {
 		skinDraws.clear();
 		skinBones.clear();
-		if (settings.Characters && backend.SkinAvailable()) {
+		if (SkinsWanted()) {
 			float world[4];
 			characters.SetRelevance(interior ? nullptr : CurrentRelevance());  // (47u)
 			if (interior)
-				characters.Update(backend, interiorRect, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
+				UpdateSkins(interiorRect, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
 			else if (scene.GetLoadedRect(world, false))
-				characters.Update(backend, world, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
+				UpdateSkins(world, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
 			characters.CollectDraws(skinDraws, skinBones);
 			charactersUpdatedEarly = true;
 		}
@@ -3542,7 +3550,7 @@ void RayTracing::PublishCpuSplit()
 			detail.windSharedCatchups = static_cast<int>(sw.catchupsShared);
 		}
 		// (47q) The NPC rule and tiny face parts (characters traced), static chunks (a statistic, refreshed every 120 frames).
-		if (settings.Characters && backend.SkinAvailable()) {
+		if (SkinsWanted()) {
 			const auto& ch = characters.GetStats();
 			detail.npcBodyOnly = static_cast<int>(ch.bodyOnlyActors);
 			detail.npcRefitSkipped = static_cast<int>(ch.refitsSkipped);
@@ -4000,7 +4008,7 @@ void RayTracing::RunFrame()
 	// (45i) Characters in the traced area: capture, bone matrices, draws (none with the switch off).
 	// Other actors at reduced quality only get fewer rays (they are skinned every frame like the player).
 	const std::int64_t charactersStart = Qpc();
-	const bool charactersWanted = settings.Characters && backend.SkinAvailable();
+	const bool charactersWanted = SkinsWanted();
 	if (charactersUpdatedEarly && charactersWanted) {
 		// (45n) Early Prep: already done at the frame start (skinDraws / skinBones are that frame's).
 		cpuLast.characters = earlyCharactersMs;
@@ -4012,11 +4020,11 @@ void RayTracing::RunFrame()
 		}
 		skinDraws.clear();
 		skinBones.clear();
-		if (settings.Characters && backend.SkinAvailable()) {
+		if (SkinsWanted()) {
 			float world[4];
 			characters.SetRelevance(CurrentRelevance());  // (47u)
 			if (scene.GetLoadedRect(world, false))
-				characters.Update(backend, world, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
+				UpdateSkins(world, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
 			// Every captured (and retiring) shape is traced, also on a frame without an update.
 			characters.CollectDraws(skinDraws, skinBones);
 		}
@@ -11958,7 +11966,7 @@ void RayTracing::RunInteriorFrame()
 
 	// Characters (as outdoors, within the interior's box).
 	const std::int64_t charactersStart = Qpc();
-	const bool charactersWanted = settings.Characters && backend.SkinAvailable();
+	const bool charactersWanted = SkinsWanted();
 	if (charactersUpdatedEarly && charactersWanted && backend.HasPrepared()) {
 		// (47j) Early RT Prep Indoors: already done at the frame start (skinDraws / skinBones are this frame's); the prepared
 		// context (builds, skinning) is used by ExecuteFrame as outdoors.
@@ -11974,7 +11982,7 @@ void RayTracing::RunInteriorFrame()
 		skinBones.clear();
 		if (charactersWanted) {
 			characters.SetRelevance(nullptr);  // (47u) interiors: nothing culled
-			characters.Update(backend, world, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
+			UpdateSkins(world, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
 			characters.CollectDraws(skinDraws, skinBones);
 		}
 		cpuLast.characters = static_cast<float>(static_cast<double>(Qpc() - charactersStart) * QpcMs());

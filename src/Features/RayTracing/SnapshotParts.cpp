@@ -4,6 +4,7 @@
 #include "PointLights.h"
 #include "Scene.h"
 #include "SceneSnapshot.h"
+#include "SceneWalk.h"
 #include "Wind.h"
 
 #include "Utils/LightCensus.h"
@@ -17,14 +18,6 @@ namespace
 	std::string Hex(std::uint64_t a_value) { return SnapshotIO::Hex(a_value); }
 	std::string Address(const void* a_pointer) { return SnapshotIO::Hex(reinterpret_cast<std::uintptr_t>(a_pointer)); }
 	json Vec3(const double a_v[3]) { return json::array({ a_v[0], a_v[1], a_v[2] }); }
-
-	/// NiSwitchNode::index (0x12C SE/AE, 0x154 VR), as Scene.cpp reads it; -1 = not a switch node.
-	std::int32_t ActiveSwitchChild(RE::NiNode* a_node)
-	{
-		if (!netimmerse_cast<RE::NiSwitchNode*>(a_node))
-			return -1;
-		return REL::RelocateMember<std::int32_t>(a_node, 0x12C, 0x154);
-	}
 
 	std::uint32_t LastUpdatedFrame(const RE::NiAVObject* a_object)
 	{
@@ -139,7 +132,7 @@ namespace RayTracingScene
 				const Why inherited = item.inherited != Why::None ? item.inherited :
 				                                                    item.inactive ? Why::InactiveBranch : RayTracingSceneTable::NodeWhy(hidden, node && netimmerse_cast<RE::NiBillboardNode*>(node));
 				if (node) {
-					const std::int32_t active = ActiveSwitchChild(node);
+					const std::int32_t active = RayTracingSceneWalk::ActiveSwitchChild(node);
 					auto& children = node->GetChildren();
 					// (S1.1 v4) The full slot range (capacity), as production iterates (range-for over begin() .. end()): after a DetachChild the array
 					// has null holes and size() (_size, the non-null count) no longer bounds the used slots. The minor-2 walk stopped at size() - 1
