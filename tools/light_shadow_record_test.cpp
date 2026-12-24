@@ -87,6 +87,7 @@ namespace
 			int kindFlags = 0, active = -1;
 			bool fadedOut = false;
 			bool ownWalk = false;  // as far as the scene says
+			bool turns = false, root = false;
 		};
 		struct ShapeState
 		{
@@ -97,6 +98,7 @@ namespace
 			bool solid = true, casts = true;
 			float spread = 1.0f;
 			std::shared_ptr<bool> measured;
+			bool root = false;
 		};
 		/// In the engine the fields of one kind are not there in the other.
 		static void Kind(Object a_object, bool a_shape) { Check(Alive(a_object)->shape == a_shape, "an object is read as what it is"); }
@@ -114,25 +116,32 @@ namespace
 		static bool Measured(const ShapeState& s) { return *s.measured; }
 		static bool Measure(Object a, const ShapeState& s) { Kind(a, true); return *s.measured = ++measures % 3 == 0; }
 		static inline int measures = 0;
-		static bool ByPlace(const NodeState& s) { return s.active >= 0; }
+		static bool ByPlace(const NodeState& s) { return s.active >= 0 || s.turns; }
 		static void ReadClass(Object a, NodeState& o) { o = {}; o.ownWalk = Alive(a)->ownWalk && a->known; }
 		static bool SameClass(Object a, const NodeState& s) { return !Alive(a)->shape && s.ownWalk == (a->ownWalk && a->known); }
 		static void ReadClass(Object a, ShapeState& o) { Kind(a, true); o = {}; }
 		static bool SameClass(Object a, const ShapeState&) { return Alive(a)->shape; }
 		static std::string Difference(Object a, const ShapeState&) { Alive(a); return "a field"; }
-		static void Read(Object a, NodeState& o) { Kind(a, false); o = { a->hidden, a->kindFlags, a->active, a->fade <= 0.0f, a->ownWalk && a->known }; }
-		static bool Same(Object a, const NodeState& s) { return !Alive(a)->shape && a->hidden == s.hidden && a->kindFlags == s.kindFlags && a->active == s.active && (a->fade <= 0.0f) == s.fadedOut; }
-		static void Read(Object a, ShapeState& o)
+		static void Read(Object a, NodeState& o, bool a_root)
+		{
+			Kind(a, false);
+			o = { a->hidden && !a_root, a->kindFlags, a->active, a->fade <= 0.0f, a->ownWalk && a->known, a->turns, a_root };
+		}
+		static bool Same(Object a, const NodeState& s)
+		{
+			return !Alive(a)->shape && (a->hidden && !s.root) == s.hidden && a->kindFlags == s.kindFlags && a->active == s.active && (a->fade <= 0.0f) == s.fadedOut && a->turns == s.turns;
+		}
+		static void Read(Object a, ShapeState& o, bool a_root)
 		{
 			Kind(a, true);
-			o = { a->hidden, a->bound, a->mesh, a->texture, a->flags, a->alpha, a->lod, a->uv, a->scale, a->material >= 1.0f, a->casts, a->spread, std::make_shared<bool>(false) };
+			o = { a->hidden && !a_root, a->bound, a->mesh, a->texture, a->flags, a->alpha, a->lod, a->uv, a->scale, a->material >= 1.0f, a->casts, a->spread, std::make_shared<bool>(false), a_root };
 		}
 		static bool Same(Object a, const ShapeState& s)
 		{
 			if (!Alive(a)->shape || a->skinned || a->spread != s.spread)
 				return false;
 			Kind(a, true);
-			return a->hidden == s.hidden && std::memcmp(&a->bound, &s.bound, sizeof(Sphere)) == 0 && a->mesh == s.mesh && a->texture == s.texture && a->flags == s.flags &&
+			return (a->hidden && !s.root) == s.hidden && std::memcmp(&a->bound, &s.bound, sizeof(Sphere)) == 0 && a->mesh == s.mesh && a->texture == s.texture && a->flags == s.flags &&
 			       a->alpha == s.alpha && a->lod == s.lod && a->uv == s.uv && a->scale == s.scale && (a->material >= 1.0f) == s.solid && a->casts == s.casts && !g_written.contains(a->mesh);
 		}
 		static void Mark(Object a, std::uint32_t a_bit)
@@ -276,7 +285,7 @@ namespace
 					if (!effect->hidden)
 						Walk(effect, a_light, a_rec, o_shapes, a_leaveOut);
 			} else if (a_thing->fade > 0.0f) {
-				const int count = static_cast<int>(a_thing->kids.size());
+				const int all = static_cast<int>(a_thing->kids.size()), count = a_thing->turns ? std::min(all, 2) : all;  // NiBSPNode: what is in the first two places
 				for (int n = 0; n < count; ++n) {
 					const int i = a_thing->turns && g_turned ? count - 1 - n : n;
 					if (a_thing->kids[i] && !a_thing->kids[i]->hidden && (a_thing->active < 0 || a_thing->active == i))
@@ -290,14 +299,19 @@ namespace
 
 	/// What the engine wrote down for the light and the frame, as it did: with nodes that come again. Empty: it walks the root.
 	std::vector<const Thing*> g_list;
+	bool g_nowhere = false;  // the walk goes to nothing
 
-	/// The whole walk (140D51650). It does not ask whether an entry of the list is hidden.
+	/// The whole walk (1412D6BB0). The first entry, or the root without a list, goes through a function that passes by what is hidden (140D516D7,
+	/// 140C57140); the others do not (140D51718).
 	void WalkAll(const Thing* a_root, const Light& a_light, Rec* a_rec, std::vector<const Thing*>& o_shapes, const std::set<const Thing*>* a_leaveOut = nullptr)
 	{
-		if (g_list.empty())
-			return Walk(a_root, a_light, a_rec, o_shapes, a_leaveOut);
-		for (const auto* start : g_list)
-			Walk(start, a_light, a_rec, o_shapes, a_leaveOut);
+		if (g_nowhere)
+			return;
+		if (g_list.empty() && !a_root->hidden)
+			Walk(a_root, a_light, a_rec, o_shapes, a_leaveOut);
+		for (std::size_t i = 0; i < g_list.size(); ++i)
+			if (i || !g_list[i]->hidden)
+				Walk(g_list[i], a_light, a_rec, o_shapes, a_leaveOut);
 	}
 
 	struct Key
@@ -339,8 +353,9 @@ namespace
 			std::copy_n(a_light.eye, 3, key.eye);
 			key.radius = a_light.radius, key.kind = a_light.kind, key.rooms = rooms;
 			const Map map = MakeMap(a_light);
-			static std::vector<const Thing*> roots;
-			again = RootsOf<const Thing*>(g_list, a_root, roots);
+			static LightShadow::Roots<const Thing*> roots;
+			RootsOf<const Thing*>(g_list, a_root, [](const Thing* a_thing) { return a_thing->hidden; }, roots);
+			again = roots.again;
 			auto& plan = cache.Begin(key, roots, a_frame, a_now, 1u, mayBegin);
 			auto& rec = cache.record;
 			const bool quiet = plan.kept && !plan.paintAll && plan.clear.empty();
@@ -742,7 +757,7 @@ namespace
 		Thing* outside;
 		std::vector<std::pair<Thing*, std::uint32_t>> always;
 		std::vector<char> seen;
-		bool twice = false, backwards = false, none = false;
+		bool twice = false, backwards = false, none = false, left = false;
 
 		explicit Cell(World& a_world) :
 			world(a_world), seen(a_world.rooms.size(), 1)
@@ -767,7 +782,10 @@ namespace
 		}
 		void Write()
 		{
-			g_list.clear();
+			if (!std::exchange(left, false))
+				g_list.clear();
+			else  // not drawn in the last frame: what the light was given stays
+				std::erase_if(g_list, [](const Thing* a_thing) { return a_thing->freed; });
 			if (none)
 				return;
 			for (std::size_t n = 0; n < seen.size(); ++n) {
@@ -788,11 +806,13 @@ namespace
 			if (std::exchange(twice, false))
 				g_list.insert(g_list.end(), g_list.begin(), g_list.end());
 		}
-		static constexpr int kChanges = 9;
+		static constexpr int kChanges = 11;
 		void Change(int a_what)
 		{
 			auto& rng = world.rng;
 			switch (a_what) {
+			case 9: left = true; break;
+			case 10: if (!g_list.empty()) { auto* t = const_cast<Thing*>(g_list[0]); t->hidden = !t->hidden; } break;
 			case 0: seen[rng() % seen.size()] ^= 1; break;  // a door
 			case 1: twice = true; break;
 			case 2: backwards = !backwards; break;
@@ -840,14 +860,15 @@ namespace
 				std::uint64_t h = 1469598103934665603ull;
 				const auto mix = [&h](const auto&... v) { ((h = (h ^ std::hash<std::remove_cvref_t<decltype(v)>>{}(v)) * 1099511628211ull, h ^= h >> 29), ...); };
 				const Thing& s = *shape;
-				mix(s.serial, s.hidden, s.bound.x, s.bound.y, s.bound.z, s.bound.r, s.mesh, s.texture, s.flags, s.alpha, s.lod, s.uv, s.material >= 1.0f, s.scale, s.spread, s.casts, s.skinned);
+				const auto hidden = [](const Thing* a_thing) { return a_thing->hidden && std::find(g_list.begin(), g_list.end(), a_thing) == g_list.end(); };
+				mix(s.serial, hidden(shape), s.bound.x, s.bound.y, s.bound.z, s.bound.r, s.mesh, s.texture, s.flags, s.alpha, s.lod, s.uv, s.material >= 1.0f, s.scale, s.spread, s.casts, s.skinned);
 				if (g_written.contains(s.mesh))
 					mix(a_now);
 				bool foreign = s.skinned;
 				for (int listed = 0; const auto* node : Path(shape))  // what hangs below a root that hangs below another root is drawn in every frame
 					foreign |= std::find(g_list.begin(), g_list.end(), node) != g_list.end() && ++listed > 1;
 				for (const auto* node = s.parent; node; node = node->parent) {
-					mix(node, node->serial, node->hidden, node->kindFlags, node->active, node->fade > 0.0f);
+					mix(node, node->serial, hidden(node), node->turns, node->kindFlags, node->active, node->fade > 0.0f);
 					foreign |= node->ownWalk;
 				}
 				if (foreign)
@@ -1040,11 +1061,120 @@ namespace
 	void Starts()
 	{
 		Thing a, b, c;
-		std::vector<const Thing*> roots{ &c };
-		Check(RootsOf<const Thing*>({}, &a, roots) == 0 && roots == std::vector<const Thing*>{ &a }, "L without a list: the scene's root");
-		Check(RootsOf<const Thing*>({}, nullptr, roots) == 0 && roots.empty(), "L nothing at all");
+		LightShadow::Roots<const Thing*> roots;
+		roots.each = { &c };
+		roots.again = 5;
+		const auto is = [&](std::span<const Thing* const> a_list, const Thing* a_root, std::vector<const Thing*> a_each, const Thing* a_passedBy, std::uint32_t a_again) {
+			RootsOf<const Thing*>(a_list, a_root, [](const Thing* a_thing) { return a_thing->hidden; }, roots);
+			return roots.each == a_each && roots.passedBy == a_passedBy && roots.again == a_again;
+		};
+		Check(is({}, &a, { &a }, nullptr, 0), "L without a list: the scene's root");
+		Check(is({}, nullptr, {}, nullptr, 0), "L nothing at all");
 		const std::vector<const Thing*> list{ &b, &a, &b, nullptr, &c, &a, &b };
-		Check(RootsOf<const Thing*>(list, &c, roots) == 3 && roots == std::vector<const Thing*>{ &b, &a, &c }, "L each once, in the order they first come");
+		Check(is(list, &c, { &b, &a, &c }, nullptr, 3), "L each once, in the order they first come");
+		a.hidden = c.hidden = true;
+		Check(is(list, &c, { &b, &a, &c }, nullptr, 3), "L an entry that is hidden counts");
+		Check(is({}, &a, {}, &a, 0), "L a hidden root does not");
+		b.hidden = true;
+		Check(is(list, &c, { &a, &b, &c }, &b, 2), "L nor does the first entry, but where it comes again");
+		const std::vector<const Thing*> one{ &b };
+		Check(is(one, &a, {}, &b, 0), "L then there may be none");
+	}
+
+	/// What another thread does between the comparison and the walk to the entry that is asked whether it is hidden; what a walk that comes to
+	/// nothing, or a list whose first entry changes, does to a record.
+	void FirstEntries()
+	{
+		for (int how = 0; how < 3; ++how) {
+			World world(41);
+			world.Build(60);
+			Cell cell(world);
+			cell.always.clear();
+			if (how == 2)
+				cell.seen.assign(cell.seen.size(), 0);
+			Rig rig;
+			const Light light = AnyLight(2);
+			double now = 1.0;
+			std::uint32_t frame = 1;
+			const auto run = [&](int a_frames, const char* a_what) {
+				for (int i = 0; i < a_frames; ++i) {
+					cell.Write();
+					if (how == 2)
+						g_list = { cell.outside };  // one entry, and that is it
+					CheckFrame(world, rig, light, frame++, now += 0.02, a_what);
+				}
+			};
+			run(80, "L before");
+			Check(rig.cache.ThisFrame().kept, "L a kept map before");
+			const auto restarts = rig.cache.restarts;
+			auto* const first = how == 2 ? cell.outside : world.rooms[0];
+			for (int round = 0; round < 6; ++round) {
+				if (how != 1) {  // hidden, or shown, while the light is walked
+					cell.Write();
+					if (how == 2)
+						g_list = { cell.outside };
+					rig.beforeWalk = [&] { first->hidden = !first->hidden; };
+					rig.Frame(world.root, light, frame++, now += 0.02);
+					rig.beforeWalk = nullptr;
+					g_quiet[&rig].Touch();
+					if (how == 2)
+						first->hidden = false;
+				} else {
+					cell.seen[0] ^= 1;  // the first entry goes and comes
+				}
+				run(30, "L the first entry");
+				Check(rig.cache.ThisFrame().kept, "L the first entry does not take the kept map away");
+			}
+			Check(rig.cache.restarts == restarts, "L nor the record");
+		}
+		World world(42);  // a walk that comes to nothing at all is not the one that was asked for
+		world.Build(60);
+		Rig rig;
+		const Light light = AnyLight(2);
+		std::uint32_t frame = 1;
+		for (; frame < 80; ++frame)
+			CheckFrame(world, rig, light, frame, 1.0 + frame * 0.02, "L before");
+		g_nowhere = true;
+		rig.Frame(world.root, light, frame, 1.0 + frame * 0.02);
+		g_nowhere = false;
+		Check(!rig.cache.ThisFrame().kept && rig.cache.Why() == Reason::kContradicted, "L a walk that comes to none of the roots is said");
+	}
+
+	/// A shape that is a root below another root: drawn in every frame, and its entry stays the same one.
+	void NestedStays()
+	{
+		World world(43);
+		world.Build(60);
+		Cell cell(world);
+		cell.always.clear();
+		Thing* shape = nullptr;
+		for (auto* s : world.shapes)
+			if (!s->skinned && !shape)
+				for (const Thing* above = s->parent; above; above = above->parent)
+					if (above == world.rooms[1])
+						shape = s;
+		shape->hidden = false;
+		cell.always.push_back({ shape, shape->serial });
+		Rig rig;
+		const Light light = AnyLight(2);
+		std::uint32_t frame = 1, entry = 0;
+		int others = 0;
+		for (; frame < 300; ++frame) {
+			cell.Write();
+			CheckFrame(world, rig, light, frame, 1.0 + frame * 0.02, "L a nested shape");
+			const auto& shapes = rig.cache.record.Shapes();
+			std::uint32_t here = UINT32_MAX;
+			for (std::uint32_t i = 0; i < shapes.size(); ++i)
+				if (shapes[i].kind != Rec::Kind::kDead && shapes[i].object == shape && shapes[i].always == kNested)
+					here = i;
+			if (frame > 80) {
+				Check(here != UINT32_MAX && shapes[here].kind == Rec::Kind::kLive, "L it is nested in every frame");
+				others += here != entry;
+				Check(rig.cache.record.Nodes()[0].known, "L and nothing is looked for because of it");
+			}
+			entry = here;
+		}
+		Check(others <= 1, "L its entry is not made anew");
 	}
 
 	/// Cells with rooms: whatever happens to the engine's list.
@@ -1128,13 +1258,34 @@ namespace
 			Check(rig.cache.ThisFrame().kept, "L a door does not take the kept map away");
 		}
 		Check(rig.cache.restarts == restarts, "L nor the record");
-		// Entries that are hidden themselves still cast; what is hidden below them does not.
-		world.rooms[0]->hidden = cell.shared[0]->hidden = true;
-		for (int i = 0; i < 100; ++i)
+		// A hidden entry is walked unless it is the first one. Hidden rooms trade that place: what comes into it goes from the map, what leaves it
+		// comes back, in the same frame and with nothing changed about either.
+		const auto reached = [&](const Thing* a_room) {
+			std::vector<const Thing*> shapes;
+			FromScratch(world.root, light, &shapes);
+			return std::any_of(shapes.begin(), shapes.end(), [&](const Thing* s) { while (s && s != a_room) s = s->parent; return s != nullptr; });
+		};
+		cell.seen.assign(cell.seen.size(), 1);
+		cell.backwards = false;
+		world.rooms[0]->hidden = world.rooms[2]->hidden = true;
+		for (int i = 0; i < 300; ++i) {
+			cell.backwards = i / 40 % 2 == 1;
+			cell.twice = i % 100 == 70;  // written twice: the first one comes again
+			cell.Write();
+			if (i % 40 == 20 && i % 100 != 70)
+				Check(!reached(world.rooms[cell.backwards ? 2 : 0]) && reached(world.rooms[cell.backwards ? 0 : 2]), "L the first entry is not walked if it is hidden, another one is");
 			CheckFrame(world, rig, light, ++frame, now += 0.02, "L hidden rooms");
-		std::vector<const Thing*> shapes;
-		FromScratch(world.root, light, &shapes);
-		Check(std::any_of(shapes.begin(), shapes.end(), [&](const Thing* s) { while (s && s != world.rooms[0]) s = s->parent; return s != nullptr; }), "L a hidden room is walked");
+		}
+		Check(rig.cache.ThisFrame().kept, "L hidden rooms do not take the kept map away");
+		world.root->hidden = true;  // and without a list the root is asked, too
+		cell.none = true;
+		cell.Write();
+		for (int i = 0; i < 80; ++i)
+			CheckFrame(world, rig, light, ++frame, now += 0.02, "L a hidden root");
+		world.root->hidden = false;
+		for (int i = 0; i < 80; ++i)
+			CheckFrame(world, rig, light, ++frame, now += 0.02, "L the root is shown");
+		cell.none = false;
 		// Another cell, all at once.
 		World other(32);
 		other.Build(50);
@@ -1722,6 +1873,8 @@ int main()
 	SingleChanges();
 	AtRest();
 	Starts();
+	FirstEntries();
+	NestedStays();
 	RoomsAtRest();
 	Rooms();
 	Races();

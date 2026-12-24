@@ -87,6 +87,7 @@ namespace
 		kSwitch,
 		kFade,
 		kRoom,
+		kCellRoom,
 		kBsp,
 		kBillboardWalk,
 		kDecal,
@@ -110,7 +111,7 @@ namespace
 			slots[0x34] = a_walk;
 		}
 	};
-	const Table g_node(kChildren, { 3 }), g_switch(kSwitch, { 3, 4 }), g_fade(kFade, { 3, 5 }), g_room(kRoom, { 3, 6 }), g_bsp(kBsp, { 3 }), g_billboard(kBillboardWalk, { 3 }),
+	const Table g_node(kChildren, { 3 }), g_switch(kSwitch, { 3, 4 }), g_fade(kFade, { 3, 5 }), g_room(kRoom, { 3, 6 }), g_cellRoom(kCellRoom, { 3, 6 }), g_bsp(kBsp, { 3 }), g_billboard(kBillboardWalk, { 3 }),
 		g_decal(kDecal, { 3 }), g_strange(kStrange, { 3 });
 	const Table g_shape(kShapeWalk, { 7 }), g_segments(kSegments, { 7 }), g_meshLod(kMeshLod, { 7 }), g_lodParts(kLodParts, { 7 }), g_strangeShape(kStrange, { 7 });
 	const Table g_lighting(kChildren, {}, Lighting), g_effect(kChildren, {}, Effect);
@@ -172,6 +173,7 @@ namespace
 		std::vector<Memory*> nodes, shapes;
 		std::vector<Memory*> homes;                         // where things are attached
 		std::vector<const void*> written;                      // what the engine wrote down for the lights and the frame; empty: they start from the root
+		std::set<const void*> volumes;                         // the rooms and shared nodes a portal-strict light sees through the doors
 		std::map<const void*, std::vector<Memory*>> lists;  // the arrays behind the nodes' children
 
 		explicit World(unsigned a_seed) :
@@ -228,13 +230,13 @@ namespace
 			} else if (&a_table == &g_switch) {
 				auto* revisions = heap.New(64);
 				Put(node, 0x140, revisions);
-			} else if (&a_table == &g_room) {
+			} else if (&a_table == &g_room || &a_table == &g_cellRoom) {
 				auto* bound = heap.New(0x20);
 				auto* box = heap.New(0x48);
 				Put(box, 0x1C, I(2) ? -1.0f : 1.0f);
 				Put(bound, 0x18, box);
 				Put(node, 0x128, bound);
-				Put(node, 0x130, I(2) ? 4 : 0);
+				Put(node, 0x130, &a_table == &g_room ? I(3) : 3);
 			}
 			nodes.push_back(node);
 			return node;
@@ -502,6 +504,7 @@ namespace
 		float radius;
 		int kind;  // 0 spot, 2 omni
 		std::uint32_t number;
+		bool strict = false;  // sees rooms through their doors only
 	};
 	bool Reaches(const Light& a_light, const Sphere& a_bound)
 	{
@@ -511,7 +514,10 @@ namespace
 		const float s = 0.70710678f;
 		return a_light.kind || ((p[2] - p[0]) * s > -a_bound.r && (p[2] + p[0]) * s > -a_bound.r && (p[2] - p[1]) * s > -a_bound.r && (p[2] + p[1]) * s > -a_bound.r);
 	}
-	/// 1412C7220 for a light's map.
+	// What follows was read again line by line from SkyrimSE.exe 1.5.97 for this unit; the addresses stand at what they say.
+
+	/// 1412C7220 (1412C7335 - 1412C779C) for a light's map: kinds of pass 0xD (spot, 14132D3A1) and 0xF (hemisphere, omni: 14132D988, 14132DB29).
+	/// An effect's texture counts for kind 0xC only (1412C745D). The setting at 141E0E2E8, by which shapes without the flag 9 may not cast, is 0.
 	bool Casts(const void* a_shape)
 	{
 		const void* property = Get<const void*>(a_shape, 0x128);
@@ -519,47 +525,63 @@ namespace
 			return false;
 		const auto flags = Get<std::uint64_t>(property, 0x38);
 		const void* alpha = Get<const void*>(a_shape, 0x120);
+		const bool blended = alpha && Get<std::uint16_t>(alpha, 0x30) & 1;
+		const bool decal = flags & 0x0C000000 && flags & 1ull << 18;  // 1412C73C1: such a decal casts only if it is blended and has the flag 32
+		if (decal && !(flags & 1ull << 32 && blended))
+			return false;
 		const void* fade = Get<const void*>(property, 0x60);
-		const void* effect = Get<const void*>(property, 0x68);
-		if (Get<float>(fade, 0x130) * Get<float>(Get<const void*>(property, 0x78), 0x80) < 1.0f || flags & 0x8004)
-			return false;
-		if (alpha && Get<std::uint16_t>(alpha, 0x30) & 1)
-			return false;
-		return !(effect && Get<const void*>(effect, 0x20));
+		return Get<float>(fade, 0x130) * Get<float>(Get<const void*>(property, 0x78), 0x80) >= 1.0f && !(flags & 0x8004) && (decal || !blended);
 	}
-	std::uint32_t LodTriangles(const void* a_shape, const void* a_fade)
+	/// 141330240 (type 5), 1413308F0 (type 6, for each of its two parts): the sum below the level, or with a_one that level's own number.
+	std::uint32_t LodTriangles(const void* a_shape, std::uint32_t a_level, bool a_one, std::uint32_t a_part = 0)
 	{
-		const std::uint32_t lod = Get<std::uint8_t>(a_fade, 0x152) & 0x0F;
 		const bool six = Get<std::uint8_t>(a_shape, 0x150) == 6;
-		std::uint32_t sum = 0;
-		for (std::uint32_t i = 0; i < lod && i < 4; ++i)
-			sum += six ? Get<std::uint32_t>(a_shape, 0x1D8 + i * 8) : Get<std::uint32_t>(a_shape, 0x160 + i * 4);
+		const auto number = [&](std::uint32_t a_index) { return six ? a_index < 4 ? Get<std::uint32_t>(a_shape, 0x1D8 + (a_part + a_index * 2) * 4) : 0u : a_index < 4 ? Get<std::uint32_t>(a_shape, 0x160 + a_index * 4) : 0u; };
+		std::uint32_t sum = a_one ? number(a_level) : 0u;
+		for (std::uint32_t i = 0; i < a_level && !a_one; ++i)
+			sum += number(i);
 		return sum;
 	}
+	/// 1413302C0, 141330760: whether a shape with levels of detail is handed over.
+	bool LodSeen(const void* a_shape, const void* a_fade)
+	{
+		const std::uint32_t level = Get<std::uint8_t>(a_fade, 0x152) & 0x0F;
+		const bool own = (Get<std::uint8_t>(a_fade, 0x153) & 0x70) != 0x20;
+		const auto part = [&](std::uint32_t a_part) { return LodTriangles(a_shape, level, false, a_part) || (own && LodTriangles(a_shape, level, true, a_part)); };
+		return part(0) && (Get<std::uint8_t>(a_shape, 0x150) != 6 || part(1));
+	}
 
-	/// The walk. a_flow answers in front of every object, as in LightShadowCache.cpp's thunks.
+	/// The walk. a_flow answers in front of every object, as in LightShadowCache.cpp's thunks. a_mode is the culling process' (+0x30198): 3, a
+	/// portal-strict light's 4 (141305301, 14132E3ED), 1 below a node that lets everything pass.
 	template <class Flow>
-	void Walk(const void* a_object, const Light& a_light, Flow* a_flow, std::vector<const void*>& o_shapes)
+	void Walk(const World& a_world, const void* a_object, const Light& a_light, Flow* a_flow, std::vector<const void*>& o_shapes, int a_mode)
 	{
 		typename Flow::Step step;
 		if (a_flow)
 			step = a_flow->Enter(a_object);
 		const auto flags = Get<std::uint32_t>(a_object, 0xF4);
+		const bool empty = Get<float>(a_object, 0xF0) == 0.0f && !(flags & 1u << 11);  // nothing in its bound, and not always drawn
+		// 140D50C80 (spot), 14132C2B0 (hemisphere, omni).
 		bool visible = step.forward && a_object != g_closed;
-		if (visible && g_preprocess && flags & 1u << 12)
-			visible = (flags & 1u << 20) != 0;
-		else if (visible && !(flags & 1u << 11))
-			visible = Reaches(a_light, Get<Sphere>(a_object, 0xE4));
+		if (visible && a_light.kind == 0 && empty)
+			visible = false;  // 140D50C92; the other process does not ask (14132C970)
+		else if (visible && a_mode != 1) {
+			if (g_preprocess && a_light.kind == 0 && a_mode != 4 && flags & 1u << 12)  // 140D50CF2; other lights ignore it (14132E41C)
+				visible = (flags & 1u << 20) != 0;
+			else if (!(flags & 1u << 11))
+				visible = Reaches(a_light, Get<Sphere>(a_object, 0xE4));
+		}
 		if (visible) {
+			const auto* const list = Get<const void* const*>(a_object, 0x118);
 			const auto kids = [&](auto&& a_each) {
-				const auto* list = Get<const void* const*>(a_object, 0x118);
 				for (int i = 0; i < Get<std::uint16_t>(a_object, 0x122); ++i)
 					if (list[i])
 						a_each(i, list[i]);
 			};
+			int below = a_mode;
 			const auto go = [&](const void* a_kid) {
 				if (!(Get<std::uint32_t>(a_kid, 0xF4) & 1))  // 140C57140
-					Walk(a_kid, a_light, a_flow, o_shapes);
+					Walk(a_world, a_kid, a_light, a_flow, o_shapes, below);
 			};
 			const auto hand = [&] {
 				if (Get<const void*>(a_object, 0x128) && a_object != g_unseen && (!a_flow || a_flow->Append(a_object)))
@@ -582,37 +604,42 @@ namespace
 					go(a_kid);
 				});
 				break;
-			case kFade:
-				if (Get<float>(a_object, 0x130) > 0.0f && Get<float>(a_object, 0x100) != 0.0f)
+			case kFade:  // 14129002C, then 140C58C70
+				if (Get<float>(a_object, 0x130) > 0.0f && Get<float>(a_object, 0x100) != 0.0f && !empty)
 					kids([&](int, const void* a_kid) { go(a_kid); });
 				break;
-			case kBsp:
-				if (g_turned) {
-					std::vector<const void*> all;
-					kids([&](int, const void* a_kid) { all.insert(all.begin(), a_kid); });
-					for (const void* kid : all)
-						go(kid);
-					break;
-				}
-				[[fallthrough]];
-			case kChildren:
+			case kBsp:  // 140C84692: the first two places, in either order
+				for (int n = 0; n < 2; ++n)
+					if (const int i = g_turned ? 1 - n : n; i < Get<std::uint16_t>(a_object, 0x122) && list[i])
+						go(list[i]);
+				break;
+			case kChildren:  // 140C58C80
 			case kBillboardWalk:
 			case kStrange:
 				if (Get<std::uint8_t>(a_object, 0x150) && !Get<const void*>(a_object, 0x118)) {
 					hand();
 					break;
 				}
-				kids([&](int, const void* a_kid) { go(a_kid); });
+				if (!empty)
+					kids([&](int, const void* a_kid) { go(a_kid); });
 				if (g_stranger && a_object == g_root)
 					go(g_stranger);
 				break;
-			case kRoom:
-				if (Get<std::uint32_t>(a_object, 0x130) != 4 || Get<float>(Get<const void*>(Get<const void*>(a_object, 0x128), 0x18), 0x1C) >= 0.0f)
+			case kRoom:  // 140D56260: a strict light tests the box (140D562D3); below one of mode 1 everything passes for it (140D5634F)
+				if (a_mode != 4 || flags & 1u << 11 || Get<float>(Get<const void*>(Get<const void*>(a_object, 0x128), 0x18), 0x1C) >= 0.0f) {
+					if (Get<std::uint32_t>(a_object, 0x130) == 1 && a_mode != 3)
+						below = 1;
+					kids([&](int, const void* a_kid) { go(a_kid); });
+				}
+				break;
+			case kCellRoom:  // 140D33C70, and a node rooms share, 140D4CFE0: a strict light walks those it has a volume for (140D33CD6, 140D4D038)
+				if (a_mode != 4 || a_world.volumes.contains(a_object))
 					kids([&](int, const void* a_kid) { go(a_kid); });
 				break;
-			case kDecal:
-				for (const void* effect : g_effects[a_object])
-					go(effect);
+			case kDecal:  // 1401B16D6
+				if (Get<float>(a_object, 0xF0) != 0.0f)
+					for (const void* effect : g_effects[a_object])
+						go(effect);
 				break;
 			case kShapeWalk:
 				hand();
@@ -624,7 +651,7 @@ namespace
 			case kMeshLod:
 			case kLodParts:
 				property = Get<const void*>(a_object, 0x128);
-				if (LodTriangles(a_object, Get<const void*>(property, 0x60)))
+				if (LodSeen(a_object, Get<const void*>(property, 0x60)))
 					hand();
 				break;
 			default:
@@ -635,16 +662,22 @@ namespace
 			a_flow->Leave(step);
 	}
 
-	/// The whole walk (140D51650). It does not ask whether an entry of the list is hidden.
+	/// The whole walk (1412D6BB0). The first entry of the list goes through the process' function +0xB8 (140D516D7), as the scene's root does
+	/// without a list (1412D6CDF): 140D50F80 and 14132C4B0 hand it to 140C57140, which passes by what is hidden. The other entries go straight
+	/// to +0xB0 (140D51718), and nothing asks whether they are hidden: the switch for that is off (request +0x61, 1412D6B7D).
 	template <class Flow>
 	void WalkAll(const World& a_world, const Light& a_light, Flow* a_flow, std::vector<const void*>& o_shapes)
 	{
+		const auto from = [&](const void* a_start, bool a_asked) {
+			if (!(a_asked && Get<std::uint32_t>(a_start, 0xF4) & 1))
+				Walk(a_world, a_start, a_light, a_flow, o_shapes, a_light.strict ? 4 : 3);
+		};
 		if (a_world.written.empty())
-			Walk(static_cast<const void*>(a_world.root), a_light, a_flow, o_shapes);
-		for (const void* start : a_world.written)
-			Walk(start, a_light, a_flow, o_shapes);
+			from(a_world.root, true);
+		for (std::size_t i = 0; i < a_world.written.size(); ++i)
+			from(a_world.written[i], i == 0);
 		if (g_intruder)
-			Walk(g_intruder, a_light, a_flow, o_shapes);
+			from(g_intruder, false);
 	}
 
 	/// A cell with rooms, and what the engine writes down in it for a light (1412BEAE0): each room the light sees, and after it the nodes it
@@ -662,14 +695,13 @@ namespace
 		Memory* outside;
 		std::vector<Memory*> always;
 		std::vector<char> seen;
-		bool twice = false, backwards = false, none = false;
+		bool twice = false, backwards = false, none = false, left = false;
 
 		explicit Cell(World& a_world, std::size_t a_rooms = 12, int a_always = 2) :
 			world(a_world), rooms(a_world.homes)
 		{
 			while (rooms.size() < a_rooms) {
-				rooms.push_back(world.Node(g_room));
-				Put(rooms.back(), 0x130, 3);
+				rooms.push_back(world.Node(g_cellRoom));
 				Fill(rooms.back());
 			}
 			seen.assign(rooms.size(), 1);
@@ -692,7 +724,7 @@ namespace
 		}
 		void Join(std::size_t a, std::size_t b)
 		{
-			doors.push_back({ a, b, world.Node() });
+			doors.push_back({ a, b, world.Node(g_cellRoom) });
 			Fill(doors.back().shared);
 		}
 		void Always()
@@ -702,7 +734,17 @@ namespace
 		}
 		void Write()
 		{
-			world.written.clear();
+			if (!std::exchange(left, false))
+				world.written.clear();
+			else  // not drawn in the last frame: what it was given stays (141305690 lets go of it), and more is added
+				std::erase_if(world.written, [this](const void* a_thing) { return !Exists(a_thing); });
+			world.volumes.clear();
+			for (std::size_t i = 0; i < rooms.size(); ++i)
+				if (seen[i])
+					world.volumes.insert(rooms[i]);
+			for (const auto& door : doors)
+				if (seen[door.a] || seen[door.b])
+					world.volumes.insert(door.shared);
 			if (none)
 				return;
 			for (std::size_t n = 0; n < rooms.size(); ++n) {
@@ -716,21 +758,28 @@ namespace
 			}
 			if (seen[0])
 				world.written.push_back(outside);
-			std::erase_if(always, [this](Memory* a_thing) {
-				return (std::find(world.nodes.begin(), world.nodes.end(), a_thing) == world.nodes.end() && std::find(world.shapes.begin(), world.shapes.end(), a_thing) == world.shapes.end()) || !world.InScene(a_thing);
-			});
+			std::erase_if(always, [this](Memory* a_thing) { return !Exists(a_thing) || !world.InScene(a_thing); });
 			world.written.insert(world.written.end(), always.begin(), always.end());
 			if (std::exchange(twice, false)) {
 				const auto once = world.written;
 				world.written.insert(world.written.end(), once.begin(), once.end());
 			}
 		}
+		bool Exists(const void* a_thing) const
+		{
+			return std::find(world.nodes.begin(), world.nodes.end(), a_thing) != world.nodes.end() || std::find(world.shapes.begin(), world.shapes.end(), a_thing) != world.shapes.end();
+		}
+		static void Flip(const void* a_thing)
+		{
+			auto* const thing = const_cast<Memory*>(static_cast<const Memory*>(a_thing));
+			Put(thing, 0xF4, Get<std::uint32_t>(thing, 0xF4) ^ 1u);
+		}
 		void Cross(Memory* a_thing)
 		{
 			world.Detach(a_thing);
 			world.Attach(world.I(2) ? doors[static_cast<std::size_t>(world.I(static_cast<int>(doors.size())))].shared : rooms[static_cast<std::size_t>(world.I(static_cast<int>(rooms.size())))], a_thing);
 		}
-		static constexpr int kChanges = 9;
+		static constexpr int kChanges = 11;
 		void Change(int a_what)
 		{
 			const auto any = [this](std::size_t a_count) { return static_cast<std::size_t>(world.I(static_cast<int>(a_count))); };
@@ -741,7 +790,9 @@ namespace
 			case 3: none = !none; break;
 			case 4: Always(); break;
 			case 5: if (!always.empty()) always.erase(always.begin() + static_cast<std::ptrdiff_t>(any(always.size()))); break;
-			case 6: { auto* room = rooms[any(rooms.size())]; Put(room, 0xF4, Get<std::uint32_t>(room, 0xF4) ^ 1u); } break;
+			case 6: Flip(rooms[any(rooms.size())]); break;
+			case 9: left = true; break;
+			case 10: if (!world.written.empty()) Flip(world.written[world.I(2) ? 0 : any(world.written.size())]); break;
 			default:  // somebody goes from a room to the next
 				if (auto* thing = world.AnyNode(g_fade); thing && std::find(world.written.begin(), world.written.end(), Get<const void*>(thing, 0x30)) != world.written.end())
 					Cross(thing);
@@ -797,11 +848,11 @@ namespace
 			mix(texture), mix(texture->version);
 		}
 		if (Get<std::uint32_t>(a_shape, 0xF4) & 1u << 27)
-			mix(static_cast<std::uint8_t>(Get<std::uint8_t>(fade, 0x152) & 0x0F));
+			mix(static_cast<std::uint8_t>(Get<std::uint8_t>(fade, 0x152) & 0x0F)), mix(static_cast<std::uint8_t>(Get<std::uint8_t>(fade, 0x153) & 0x80));  // 1412C72A4, 1412C72B5
 		switch (Get<std::uint8_t>(a_shape, 0x150)) {
 		case 5:
 		case 6:
-			mix(LodTriangles(a_shape, fade));
+			mix(LodTriangles(a_shape, Get<std::uint32_t>(a_shape, 0xF4) & 1u << 27 ? Get<std::uint8_t>(fade, 0x152) & 0x0Fu : 3u, false));  // 1412C7288: else level 3
 			break;
 		case 8:
 			for (std::uint32_t i = 0; i < Get<std::uint32_t>(a_shape, 0x168); ++i) {
@@ -970,8 +1021,13 @@ namespace
 	}
 
 	/// All memory that says how a shape looks and whether a walk that comes to its root comes to it, but for the nodes' bounds and lists. 0: never still.
-	std::uint64_t StillHash(const void* a_shape)
+	/// a_world: whose list says which of them are walked to hidden or not.
+	std::uint64_t StillHash(const World& a_world, const void* a_shape)
 	{
+		const auto flags = [&a_world](const void* a_object) {
+			const bool listed = std::find(a_world.written.begin(), a_world.written.end(), a_object) != a_world.written.end();
+			return Get<std::uint32_t>(a_object, 0xF4) & ~(listed ? 1u : 0u);
+		};
 		std::uint64_t hash = 1469598103934665603ull;
 		const auto mix = [&hash](const void* a_base, std::size_t a_from, std::size_t a_to) {
 			for (std::size_t at = a_from; a_base && at < a_to; at += 4)
@@ -982,7 +1038,8 @@ namespace
 		if ((type != 3 && (type < 5 || type > 8)) || Get<const void*>(a_shape, 0x130) || Get<const void*>(a_shape, 0) == &g_strangeShape ||
 			Get<std::uint64_t>(property, 0x38) & (1ull << 1 | 1ull << 33 | 1ull << 45 | 1ull << 61))
 			return 0;
-		mix(a_shape, 0, 8), mix(a_shape, 0x30, 0x200), mix(property, 0, 8), mix(property, 0x30, 0xA0);
+		const std::uint32_t own = flags(a_shape);
+		mix(&own, 0, 4), mix(a_shape, 0, 8), mix(a_shape, 0x30, 0xF4), mix(a_shape, 0xF8, 0x200), mix(property, 0, 8), mix(property, 0x30, 0xA0);
 		mix(Get<const void*>(property, 0x78), 0x08, 0xA0), mix(Get<const void*>(a_shape, 0x120), 0x30, 0x38), mix(Get<const void*>(property, 0x68), 0x20, 0x28);
 		const void* const mesh = Get<const void*>(a_shape, 0x138);
 		const void* const data = Get<const void*>(Get<const void*>(Get<const void*>(property, 0x78), 0x48), 0x48);
@@ -994,10 +1051,11 @@ namespace
 		bool fadeAbove = false;
 		for (const void* node = Get<const void*>(a_shape, 0x30); node; node = Get<const void*>(node, 0x30)) {
 			const void* const table = Get<const void*>(node, 0);
-			if ((table != &g_node && table != &g_switch && table != &g_fade && table != &g_room && table != &g_bsp) || (g_stranger && node == g_root))
+			if ((table != &g_node && table != &g_switch && table != &g_fade && table != &g_room && table != &g_cellRoom && table != &g_bsp) || (g_stranger && node == g_root))
 				return 0;
-			mix(&node, 0, 8), mix(node, 0, 8), mix(node, 0xF4, 0x104), mix(node, 0x128, 0x154);
-			if (table == &g_room)
+			const std::uint32_t above = flags(node);
+			mix(&above, 0, 4), mix(&node, 0, 8), mix(node, 0, 8), mix(node, 0xF8, 0x104), mix(node, 0x128, 0x154);
+			if (table == &g_room || table == &g_cellRoom)
 				mix(Get<const void*>(Get<const void*>(node, 0x128), 0x18), 0x1C, 0x3C);
 			fadeAbove |= node == fade;
 		}
@@ -1025,7 +1083,8 @@ namespace
 		double now = 1.0, step = 0.02;
 		int place = 0;
 		std::uint64_t rooms = 0;
-		const void* refused = nullptr;  // a light the caller does not Prepare()
+		const void* refused = nullptr;  // a light that is switched off
+		bool unreadable = false;        // no light's view can be read
 		bool mayKeep = true;            // NeedsMap says so
 		const void* undrawn = nullptr;  // a light that is walked and whose maps are not drawn
 		std::function<void()> beforeWalk, beforeDraws;
@@ -1044,9 +1103,47 @@ namespace
 					errors.push_back(a_text);
 			};
 		}
+		/// What Flow::Collect asks of the game (LightShadowCache.cpp: WalkCall).
+		template <class Since>
+		struct GameCall
+		{
+			Game& game;
+			const Light& light;
+			std::vector<const void*>& shapes;
+			bool& recorded;
+			const Since& since;
+
+			bool ReadKey(Key& o_key, bool& o_preprocess) const
+			{
+				std::memset(&o_key, 0, sizeof(o_key));
+				std::copy_n(light.eye, 3, o_key.eye);
+				o_key.radius = light.radius, o_key.kind = light.kind, o_key.rooms = game.rooms;
+				for (const void* seen : game.world.volumes)
+					o_key.rooms += light.strict ? reinterpret_cast<std::uintptr_t>(seen) * 0x9E3779B97F4A7C15ull : 0;
+				o_preprocess = g_preprocess;
+				return !game.unreadable;
+			}
+			template <class What>
+			float Check(const What& a_what) const
+			{
+				a_what();
+				game.prepared.push_back(since());
+				if (game.beforeWalk)
+					game.beforeWalk();
+				return 0.25f;
+			}
+			void Walk(bool a_recorded) const
+			{
+				recorded = a_recorded;
+				WalkAll(game.world, light, a_recorded ? &game.flow : nullptr, shapes);
+			}
+		};
+		/// 1412CA110: what has neither a mesh nor a skin gets none (1412CA16A).
 		static void Mark(const std::vector<const void*>& a_shapes, std::uint32_t a_bit)
 		{
 			for (const void* shape : a_shapes) {
+				if (!Get<const void*>(shape, 0x138) && !Get<const void*>(shape, 0x130))
+					continue;
 				auto* lit = Get<Memory*>(Get<const void*>(shape, 0x128), 0x70);
 				Put(lit, 0x1C, Get<std::uint32_t>(lit, 0x1C) | a_bit);
 			}
@@ -1096,7 +1193,7 @@ namespace
 			const auto& entry = *flow.Find(IdOf(a_light));
 			std::unordered_map<const void*, Quiet::Seen> next;
 			for (const void* shape : a_shapes)
-				if (const auto hash = Nested(shape) ? 0 : StillHash(shape)) {
+				if (const auto hash = Nested(shape) ? 0 : StillHash(world, shape)) {
 					const auto before = q.shapes.find(shape);
 					next[shape] = before != q.shapes.end() && before->second.hash == hash ? before->second : Quiet::Seen{ hash, now };
 				}
@@ -1132,40 +1229,19 @@ namespace
 			std::vector<std::vector<const void*>> handed(lights.size());
 			for (std::size_t i = 0; i < lights.size(); ++i) {
 				const auto& light = lights[i];
-				Lights::Request request;
-				std::memset(&request.key, 0, sizeof(request.key));
-				std::copy_n(light.eye, 3, request.key.eye);
-				request.key.radius = light.radius, request.key.kind = light.kind, request.key.rooms = rooms;
-				std::vector<const void*> roots;
-				request.again = RootsOf<const void*>(world.written, world.root, roots);
-				request.roots = roots;
-				request.mark = 1u << light.number;
-				request.preprocess = g_preprocess;
-				request.mayKeep = mayKeep;
 				auto& entry = *flow.Current(IdOf(light));
 				RewrittenResources::Take();
-				if (light.id == refused) {
-					flow.Refuse(&entry, Reason::kUnreadable);
-					WalkAll<Lights>(world, light, nullptr, handed[i]);
-					Mark(handed[i], 1u << light.number);
-					continue;
-				}
-				const auto start = std::chrono::steady_clock::now();
-				const auto walk = flow.Prepare(IdOf(light), entry, request);
-				prepared.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-				if (beforeWalk)
-					beforeWalk();
 				auto& shapes = handed[i];
 				shapes.reserve(world.shapes.size());
-				if (walk == Lights::Walk::kPlain) {
-					WalkAll<Lights>(world, light, nullptr, shapes);
-				} else {
-					do
-						WalkAll(world, light, &flow, shapes);
-					while (flow.AfterWalk(IdOf(light), entry) != Lights::Walk::kDone);
-				}
-				walked.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-				Check(!g_images || walk == Lights::Walk::kPlain || entry.starts.nested || g_intruder || std::set<const void*>(shapes.begin(), shapes.end()).size() == shapes.size(), "a shape is handed over once");
+				bool recorded = false;
+				const auto start = std::chrono::steady_clock::now();
+				const auto since = [start] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); };
+				const GameCall engine{ *this, light, shapes, recorded, since };
+				// As LightShadowCache::Collect: with what the engine wrote down for the light, whatever that is.
+				flow.Collect(IdOf(light), &entry, { .standing = StandingOf(true, light.id != refused, 0, false, true, true), .list = world.written, .sceneRoot = world.root, .number = light.number, .mayKeep = mayKeep }, engine);
+				walked.push_back(since());
+				// A list may give a shape twice to the game's own walk; and so do a root below another root and a walk that is not the one asked for.
+				Check(!g_images || !recorded || entry.starts.nested || g_intruder || std::set<const void*>(shapes.begin(), shapes.end()).size() == shapes.size(), "a shape is handed over once");
 				Mark(shapes, 1u << light.number);
 			}
 			std::vector<std::vector<char>> casts(lights.size());
@@ -1228,12 +1304,13 @@ namespace
 		}
 	};
 
-	Light MakeLight(int a_index, int a_kind) { return { reinterpret_cast<const void*>(static_cast<std::uintptr_t>(0x10000 + a_index * 0x100)), { a_index * 7.0f, 0.0f, -10.0f }, 130.0f, a_kind, static_cast<std::uint32_t>(a_index + 1) }; }
+	Light MakeLight(int a_index, int a_kind, bool a_strict = false) { return { reinterpret_cast<const void*>(static_cast<std::uintptr_t>(0x10000 + a_index * 0x100)), { a_index * 7.0f, 0.0f, -10.0f }, 130.0f, a_kind, static_cast<std::uint32_t>(a_index + 1), a_strict }; }
 
 	void Setup()
 	{
 		auto& classes = EngineScene::classes;
-		classes.nodeWalks = { kChildren, kSwitch, kFade, kRoom, kBsp };
+		classes.nodeWalks = { kChildren, kSwitch, kFade, kRoom, kCellRoom, kBsp };
+		classes.bspWalk = kBsp;
 		classes.billboardWalk = kBillboardWalk;
 		classes.shapeWalk = kShapeWalk;
 		classes.segmentsWalk = kSegments;
@@ -1315,9 +1392,9 @@ namespace
 			{ "switched off", [=](World&, Memory* s) { if (!isA(parent(s), g_switch)) return false; Put(parent(s), 0x12C, -1); return true; } },
 			{ "switched to another", [=](World& w, Memory* s) { if (!isA(parent(s), g_switch)) return false; w.Attach(parent(s), w.Shape(3, 0, 0, 40, fade(s))); w.Bounds(w.root); Put(parent(s), 0x12C, 1); return true; } },
 			{ "switch's child out of date", [=](World&, Memory* s) { if (!isA(parent(s), g_switch)) return false; Put(parent(s), 0x134, Get<int>(parent(s), 0x134) + 1); return true; } },
-			{ "room's mode", [=](World&, Memory* s) { if (!isA(parent(s), g_room)) return false; Put(parent(s), 0x130, Get<int>(parent(s), 0x130) ^ 4); return true; } },
-			{ "room's box", [=](World&, Memory* s) { if (!isA(parent(s), g_room)) return false; Put(parent(s), 0x130, 4); add(Get<Memory*>(Get<Memory*>(parent(s), 0x128), 0x18), 0x1C, -5.0f); return true; } },
-			{ "room's box, the mode having been set", [=](World&, Memory* s) { auto* room = parent(s); if (!isA(room, g_room) || Get<int>(room, 0x130) != 4) return false; add(Get<Memory*>(Get<Memory*>(room, 0x128), 0x18), 0x1C, -5.0f); return true; } },
+			{ "room's mode", [=](World&, Memory* s) { if (!isA(parent(s), g_room)) return false; Put(parent(s), 0x130, Get<int>(parent(s), 0x130) == 1 ? 2 : 1); return true; } },
+			{ "room's box", [=](World&, Memory* s) { if (!isA(parent(s), g_room)) return false; Put(parent(s), 0x130, 0); add(Get<Memory*>(Get<Memory*>(parent(s), 0x128), 0x18), 0x1C, -5.0f); return true; } },
+			{ "room's box, the mode having been set", [=](World&, Memory* s) { auto* room = parent(s); if (!isA(room, g_room) || Get<int>(room, 0x130) != 0) return false; add(Get<Memory*>(Get<Memory*>(room, 0x128), 0x18), 0x1C, -5.0f); return true; } },
 			{ "pre-processed answer", [=](World&, Memory* s) { if (!(Get<std::uint32_t>(s, 0xF4) & 1u << 12)) return false; flip(s, 0xF4, 1u << 20); return true; } },
 			{ "pre-processed away", [=](World&, Memory* s) { flip(s, 0xF4, 1u << 12); return true; } },
 			{ "pre-processed, seen", [=](World&, Memory* s) { flip(s, 0xF4, 1u << 12 | 1u << 20); return true; } },
@@ -1348,7 +1425,7 @@ namespace
 						if (seed >= 5)
 							cell.emplace(world, 4, 1);
 						Game game(world);
-						game.lights = { MakeLight(0, kind) };
+						game.lights = { MakeLight(0, kind, seed == 1 || seed == 3 || seed == 6) };
 						for (int i = 0; i < 60; ++i)
 							game.CheckFrame("1 before " + std::string(change.name));
 						Check(game.flow.UsesKeptMap(*game.flow.Find(IdOf(game.lights[0]))), "1 the light has a kept map");
@@ -1429,7 +1506,7 @@ namespace
 			if (seed >= 14)
 				cell.emplace(world, 6);
 			Game game(world);
-			game.lights = { MakeLight(0, 0), MakeLight(1, 2), MakeLight(2, 0) };
+			game.lights = { MakeLight(0, 0), MakeLight(1, 2, seed % 4 == 3), MakeLight(2, 0, seed % 3 == 0) };
 			game.now = 100.0;
 			static constexpr double steps[] = { 0.02, 0.004, 0.0167, 0.033, 0.06 };  // seconds in a frame
 			game.step = steps[seed % 5];
@@ -1458,7 +1535,8 @@ namespace
 					const auto race = [&] {
 						auto* s = world.AnyShape();
 						auto* f = Get<Memory*>(Get<const void*>(s, 0x128), 0x60);
-						switch (world.I(4)) {
+						switch (world.I(cell ? 5 : 4)) {
+						case 4: if (!world.written.empty()) Cell::Flip(world.written[world.I(2) ? 0u : static_cast<std::size_t>(world.I(static_cast<int>(world.written.size())))]); break;
 						case 0: Put(f, 0x130, Get<float>(f, 0x130) < 1.0f ? 1.0f : 0.4f); break;
 						case 3: { auto* hides = world.I(2) ? s : f; Put(hides, 0xF4, Get<std::uint32_t>(hides, 0xF4) ^ 1u); } break;
 						case 1: Put(f, 0x152, static_cast<std::uint8_t>(1 + world.I(3))); break;
@@ -2176,14 +2254,14 @@ namespace
 			const auto& light = s.game.lights[0];
 			std::copy_n(light.eye, 3, request.key.eye);
 			request.key.radius = light.radius, request.key.kind = light.kind, request.key.rooms = s.game.rooms;
-			const void* const roots[] = { s.world.root };
-			request.roots = roots;
+			const LightShadow::Roots<const void*> roots{ { s.world.root } };
+			request.roots = &roots;
 			s.game.flow.BeginFrame(s.game.now += 0.02, &s, false);
 			auto& seen = s.game.flow.See(IdOf(light));
 			std::vector<const void*> shapes;
 			Check(s.game.flow.Prepare(IdOf(light), seen, request) == Lights::Walk::kRecorded, "5 walked");
 			do
-				Walk(static_cast<const void*>(s.world.root), light, &s.game.flow, shapes);
+				WalkAll(s.world, light, &s.game.flow, shapes);
 			while (s.game.flow.AfterWalk(IdOf(light), seen) != Lights::Walk::kDone);
 			s.game.Frame();
 			Check(entry.why == Reason::kNotDrawn, "5 not drawn");
@@ -2498,8 +2576,7 @@ namespace
 			Check(s.Of(0).starts.roots == 12 + cell.doors.size() + 1 && s.Of(0).starts.again == s.Of(0).starts.roots + cell.doors.size() * 2, "7 what the walk started from is counted");
 			run(s, cell, 75, "settling");
 			all(s, "a second and a half later");
-			for (const auto& light : s.game.lights)
-				s.game.flow.TakeShares(IdOf(light));
+			s.game.flow.TakeTallies();
 			std::size_t drawn = 0, engine = 0;
 			for (int i = 0; i < 200; ++i) {
 				run(s, cell, 1, "at rest");
@@ -2508,17 +2585,23 @@ namespace
 					s.game.FromScratch(four[l], shapes);
 					engine += static_cast<std::size_t>(std::count_if(shapes.begin(), shapes.end(), Casts));
 					for (const void* shape : s.game.live[l])
-						drawn += Casts(shape), Check(!StillHash(shape), "7 at rest only what is never still is drawn");
+						drawn += Casts(shape), Check(!StillHash(s.world, shape), "7 at rest only what is never still is drawn");
 				}
 			}
-			for (const auto& light : s.game.lights)
-				Check(Lights::Effect(s.game.flow.TakeShares(IdOf(light))) == "in effect in 200 of 200 frames (100.0%)", "7 in every frame");
+			const auto tallies = s.game.flow.TakeTallies();
+			Check(tallies.size() == 4 && Lights::Effect(tallies) == "in effect for 4 of 4 lights with a shadow map, in more than half of their frames", "7 for every light: " + Lights::Effect(tallies));
+			for (const auto& tally : tallies) {
+				Check(Lights::Effect(tally.shares) == "in effect in 200 of 200 frames (100.0%)", "7 in every frame");
+				Check(tally.objects.still > 100 && tally.objects.still > tally.objects.never && !tally.objects.moving && !tally.objects.nested && tally.starts.roots && tally.starts.checkMs == 0.25f, "7 and what its map holds: " + Lights::Holds(tally.objects));
+			}
 			Check(s.game.flow.Look().nodes > 0 && s.Of(0).starts.again == cell.doors.size() && drawn * 2 < engine, "7 most is not drawn any more");
 			std::printf("7 twelve rooms, %zu doors, four lights at rest: %zu draws in a frame, the game's way %zu\n", cell.doors.size(), drawn / 200, engine / 200);
 			const auto restarts = s.Of(0).cache.restarts;
 			for (int i = 0; i < 300; ++i) {
 				if (i % 60 == 10)
-					cell.seen[static_cast<std::size_t>(i / 60) + 2] ^= 1;
+					cell.seen[static_cast<std::size_t>(i / 60) * 2] ^= 1;  // the first of the list as well
+				if (i % 80 == 5)
+					cell.left = true;
 				if (i % 7 == 0)
 					cell.backwards = !cell.backwards;
 				if (i % 90 == 50)
@@ -2539,6 +2622,19 @@ namespace
 				run(s, cell, 1, "a door, and who goes through it");
 			}
 			all(s, "after the door");
+			// The main view's walk hides what is always drawn for as long as it takes (1412B8E63, 1412B8F7E..): whoever looks sees now this, now that.
+			cell.always = { s.world.lists[cell.outside][0], s.world.lists[cell.rooms[2]][0] };
+			run(s, cell, 80, "something is always drawn");
+			const auto painted = [&] { return s.Total().parts + s.Total().wholeMaps; };
+			const auto before = painted();
+			for (int i = 0; i < 200; ++i) {
+				for (auto* thing : cell.always)
+					if (i % 3)
+						Cell::Flip(thing);
+				run(s, cell, 1, "what is always drawn is hidden now and then");
+			}
+			Check(painted() == before && s.Of(0).cache.record.Nodes()[0].known, "7 nothing is drawn again or looked for because of that");
+			all(s, "after that");
 		}
 		for (unsigned seed = 81; seed < 87; ++seed) {  // roots below other roots
 			Scene s(seed, { MakeLight(0, 0), MakeLight(1, 2) });
@@ -2568,7 +2664,7 @@ namespace
 			all(s, "after a root below another");
 			std::vector<Memory*> shapes;
 			for (auto* shape : s.world.shapes)
-				if (s.world.InScene(shape) && StillHash(shape))
+				if (s.world.InScene(shape) && StillHash(s.world, shape))
 					shapes.push_back(shape);
 			cell.always = { shapes[3], shapes[10], shapes[20] };  // shapes are roots, too
 			run(s, cell, 80, "shapes that are always drawn");
@@ -2649,6 +2745,11 @@ namespace
 	{
 		Standing all;
 		Check(Refusal(all) == Reason::kCount, "5 nothing is wrong with a light");
+		all = StandingOf(true, true, 0, false, true, true);
+		Check(Refusal(all) == Reason::kCount, "5 a light of the world");
+		Check(Refusal(StandingOf(true, true, 1, false, true, true)) == Reason::kOtherScene && Refusal(StandingOf(true, true, 0, true, true, true)) == Reason::kOtherScene, "5 a menu's scene, by its number or by the objects it is walked with");
+		Check(Refusal(StandingOf(true, true, 0, false, false, true)) == Reason::kNewLight && Refusal(StandingOf(true, true, 0, false, true, false)) == Reason::kUnreadable, "5 not in the list; not known");
+		Check(Refusal(StandingOf(true, false, 0, false, true, true)) == Reason::kOff && Refusal(StandingOf(false, true, 0, false, true, true)) == Reason::kNotInstalled, "5 off; not there");
 		all = { .installed = false, .enabled = false, .otherScene = true, .listed = false, .readable = false };
 		Check(Refusal(all) == Reason::kNotInstalled, "5 not installed");
 		all.installed = true;
@@ -2673,6 +2774,54 @@ namespace
 			some.lights = 3;
 			some.plain[static_cast<std::size_t>(Reason::kOff)] = 1;
 			Check(Lights::Effect(some) == "in effect for 3 of 4 lights with a shadow map", "5 how many: said");
+		}
+
+		{
+			Scene s(69, { MakeLight(0, 0), MakeLight(1, 2) });  // why a light is not in effect, counted for each; what is told of one that is refused; of one that is gone
+			s.game.flow.nameOf = [](const Nothing&) { return std::string("a light"); };
+			s.Run(100);
+			auto told = s.game.flow.TakeTallies();
+			Check(told.size() == 2 && told[0].name == "a light" && told[0].shares.kept + told[0].shares.plain[static_cast<std::size_t>(Reason::kNewLight)] + told[0].shares.plain[static_cast<std::size_t>(Reason::kWatching)] +
+						  told[0].shares.plain[static_cast<std::size_t>(Reason::kWaitsTurn)] == 100, "5 every frame of a light is counted, with its reason");
+			Check(s.game.flow.TakeTallies().empty(), "5 once");
+			s.game.refused = s.game.lights[0].id;
+			s.Run(30);
+			Check(s.Of(0).starts.roots == 0 && s.Of(1).starts.roots == 1, "5 nothing is told of a walk that was not looked at");
+			s.game.refused = nullptr;
+			s.game.unreadable = true;
+			s.Run(5);
+			s.game.unreadable = false;
+			told = s.game.flow.TakeTallies();
+			Check(told.size() == 2 && told[0].shares.plain[static_cast<std::size_t>(Reason::kOff)] == 30 && told[0].shares.plain[static_cast<std::size_t>(Reason::kUnreadable)] == 5 && told[0].shares.kept == 0 &&
+					  told[1].shares.plain[static_cast<std::size_t>(Reason::kUnreadable)] == 5 && told[1].shares.kept == 30, "5 the reasons of each light");
+			Check(Lights::Effect(told) == "in effect for 1 of 2 lights with a shadow map, in more than half of their frames", "5 how many: " + Lights::Effect(told));
+			s.Run(100);
+			const auto one = s.game.lights[1];
+			s.game.lights.pop_back();
+			s.Run(600);  // light 1 is forgotten
+			Check(!s.game.flow.Find(IdOf(one)), "5 it is gone");
+			told = s.game.flow.TakeTallies();
+			Check(told.size() == 2 && Lights::Effect(told).starts_with("in effect for 2 of 2"), "5 a light that is gone is told of all the same: " + Lights::Effect(told));
+			s.Run(10);
+			s.game.flow.Renew(s.Of(0));
+			Check(s.Of(0).shares.All() == 0 && s.Of(0).objects.still == 0 && s.game.flow.TakeTallies().size() == 1, "5 so is one another light has the address of");
+			Lights::Objects objects{ 10, 1, 12, 3 };
+			Check(Lights::Holds(objects) == "10 objects in the kept map, 13 drawn every frame (1 moving or just moved, 3 nested_root), MOST ARE DRAWN EVERY FRAME", "5 a kept map that is not of much use: " + Lights::Holds(objects));
+			objects.never = 9;
+			Check(Lights::Holds(objects) == "10 objects in the kept map, 10 drawn every frame (1 moving or just moved, 3 nested_root)", "5 one that is: " + Lights::Holds(objects));
+		}
+		{
+			Scene s(68, { MakeLight(0, 2) });  // shapes whose fade node is not above them are named
+			auto* const elsewhere = s.world.Node(g_fade);
+			auto* const fade = s.world.AnyNode(g_fade);
+			for (int i = 0; i < 3; ++i)
+				s.world.Attach(fade, s.world.Shape(3, 0, 0, 30, elsewhere));
+			s.world.Bounds(s.world.root);
+			s.Run(150);
+			std::uint32_t named = 0;
+			for (const auto& [name, count] : s.Of(0).named)
+				named += count, Check(name.find("'shape' < 'node'") != std::string::npos, "5 by their names: " + name);
+			Check(named == 3 && s.game.flow.Look().unkept[EngineScene::kForeignFade] == 3, "5 all of them: " + std::to_string(named));
 		}
 
 		Scene s(70, { MakeLight(0, 0) });

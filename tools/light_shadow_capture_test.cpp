@@ -220,8 +220,8 @@ namespace
 		static void ReadClass(Object, ShapeState&) {}
 		static bool SameClass(Object a, const NodeState&) { return !a->shape; }
 		static bool SameClass(Object a, const ShapeState&) { return a->shape; }
-		static void Read(Object, NodeState&) {}
-		static void Read(Object a, ShapeState& o) { o = { a->moved, a->shape->space }; }
+		static void Read(Object, NodeState&, bool) {}
+		static void Read(Object a, ShapeState& o, bool) { o = { a->moved, a->shape->space }; }
 		static bool Same(Object a, const NodeState&) { return !a->shape; }
 		static bool Same(Object a, const ShapeState& s) { return a->shape && a->moved == s.moved; }
 		static std::string Difference(Object, const ShapeState&) { return {}; }
@@ -261,7 +261,8 @@ namespace
 		using Cache = LightCache<Cell, RoomKey>;
 		Cache cache;
 		std::vector<std::uint16_t> kept(kSize * kSize, 0xFFFF);
-		std::vector<const Object*> list, roots, handed;
+		std::vector<const Object*> list, handed;
+		Roots<const Object*> roots;
 		const std::function<void(const Object*, bool)> walk = [&](const Object* a_object, bool a_recorded) {
 			typename Cache::Rec::Step step;
 			if (a_recorded)
@@ -304,7 +305,8 @@ namespace
 						list.push_back(shared[i - 1]);
 					list.push_back(shared[i]);
 				}
-			io_counts[0] += RootsOf<const Object*>(list, nullptr, roots);
+			RootsOf<const Object*>(list, nullptr, [](const Object*) { return false; }, roots);
+			io_counts[0] += roots.again;
 			const auto& plan = cache.Begin(RoomKey{ 1 }, roots, frame, frame * 0.02, 1, true);
 			handed.clear();
 			const bool recorded = plan.walk != Cache::Walk::kPlain;
@@ -340,7 +342,7 @@ namespace
 				for (const auto* shape : live)
 					put(image, shape);
 				std::vector<std::uint16_t> scratch(kSize * kSize, 0xFFFF);
-				for (const auto* start : roots)
+				for (const auto* start : roots.each)
 					for (const auto* shape : start->kids)
 						put(scratch, shape);
 				io_counts[1] += image != scratch;

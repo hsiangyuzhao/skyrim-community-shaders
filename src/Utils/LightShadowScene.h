@@ -235,6 +235,7 @@ namespace LightShadow
 		/// The walks (OnVisible, vfunc 0x34) that hand over a node's children and nothing else, whose conditions NodeState holds.
 		std::array<std::uintptr_t, 12> nodeWalks{};
 		std::uintptr_t billboardWalk = 0;  ///< the children, turned towards the camera by the main view's walk on another thread
+		std::uintptr_t bspWalk = 0;        ///< also one of nodeWalks: the children in the first two places
 		std::uintptr_t shapeWalk = 0, segmentsWalk = 0, meshLodWalk = 0, lodPartsWalk = 0;
 		const void* lightingRtti = nullptr;  ///< NiRTTI of BSLightingShaderProperty
 		/// The vertices of a shape in its own coordinates, three numbers each, from the engine's copy. False: they are not known.
@@ -277,6 +278,7 @@ namespace LightShadow
 			kForeignFade,   ///< its fade node is not above it, so nothing says that it still exists
 			kWhyCount
 		};
+		static constexpr std::uint8_t kNamed = kForeignFade;  ///< Flow::Light::named: which objects these are is not known from the code
 		static constexpr std::array<const char*, kWhyCount> kWhyNames = { "", "own_walk", "nested_root", "billboard", "character", "skinned", "particles", "dynamic_mesh", "land_lod", "instances",
 			"lines", "other_type", "shader_moves", "no_mesh", "rewritable_mesh", "drawn_texture", "foreign_fade" };
 
@@ -284,7 +286,8 @@ namespace LightShadow
 
 		// NiAVObject flags that matter: hidden (0), always draw (11), pre-processed and its answer (12, 20), ignore fade (15), mesh LOD (27).
 		static constexpr std::uint32_t kPreprocessFlags = 1u << 12 | 1u << 20;
-		static constexpr std::uint32_t kNodeFlags = 1u << 0 | 1u << 11 | 1u << 15;
+		static constexpr std::uint32_t kHiddenFlag = 1u << 0;
+		static constexpr std::uint32_t kNodeFlags = kHiddenFlag | 1u << 11 | 1u << 15;
 		static constexpr std::uint32_t kShapeFlags = kNodeFlags | 1u << 27;
 
 		struct NodeState
@@ -299,6 +302,8 @@ namespace LightShadow
 			std::uint8_t upToDate = 1;     ///< NiSwitchNode: the walk does not have to update the active child first (140C63B24)
 			std::uint8_t shown = 1;        ///< BSFadeNode: the walk goes on below it
 			std::uint8_t isSwitch = 0, isFade = 0, isMultiBound = 0;
+			std::uint8_t isBsp = 0;        ///< NiBSPNode: the walk goes to what is in the first two places
+			std::uint8_t isRoot = 0;       ///< the walk starts from it: whether it is hidden is no part of its state (RootsOf)
 
 			bool operator==(const NodeState&) const = default;
 		};
@@ -335,6 +340,7 @@ namespace LightShadow
 			std::uint8_t solid;       ///< not faded: only then does it cast
 			std::uint8_t effectOn;
 			std::uint8_t lighting;    ///< a BSLightingShaderProperty (nothing else casts in a light's map)
+			std::uint8_t root;        ///< as NodeState::isRoot
 		};
 		static_assert(std::is_trivially_copyable_v<Look>);
 		struct ShapeState
@@ -442,9 +448,12 @@ namespace LightShadow
 		std::uint8_t Unkept(Object a_object) const { return Unkept(a_object, IsShape(a_object)); }
 		std::uint8_t Unkept(Object a_object, bool a_isShape) const { return a_isShape ? UnkeptShape(a_object) : UnkeptNode(a_object); }
 
-		void Read(Object a_object, NodeState& o_state) const
+		/// a_root: the walk starts from it.
+		void Read(Object a_object, NodeState& o_state, bool a_root = false) const
 		{
 			o_state = {};
+			o_state.isRoot = a_root;
+			o_state.isBsp = WalkOf(a_object) == classes.bspWalk;
 			o_state.isSwitch = Ask(a_object, 4) != nullptr;
 			o_state.isFade = Ask(a_object, 5) != nullptr;
 			o_state.isMultiBound = Ask(a_object, 6) != nullptr;
@@ -455,12 +464,12 @@ namespace LightShadow
 			if (At<const void*>(a_object, 0) != a_state.table)
 				return false;  // another class: what follows would not be its fields
 			NodeState now;
-			now.isSwitch = a_state.isSwitch, now.isFade = a_state.isFade, now.isMultiBound = a_state.isMultiBound;
+			now.isSwitch = a_state.isSwitch, now.isFade = a_state.isFade, now.isMultiBound = a_state.isMultiBound, now.isBsp = a_state.isBsp, now.isRoot = a_state.isRoot;
 			ReadNode(a_object, now);
 			return now == a_state;
 		}
 		/// Which children the walk goes to depends on their place in the list.
-		static bool ByPlace(const NodeState& a_state) { return a_state.isSwitch; }
+		static bool ByPlace(const NodeState& a_state) { return a_state.isSwitch || a_state.isBsp; }
 		/// What Unkept's answer about a node depends on.
 		static void ReadClass(Object a_object, NodeState& o_state)
 		{
@@ -476,9 +485,9 @@ namespace LightShadow
 		}
 		static bool SameClass(Object a_object, const ShapeState& a_state) { return At<const void*>(a_object, 0) == a_state.look.table; }
 		/// Of a shape Unkept() has nothing against.
-		void Read(Object a_object, ShapeState& o_state) const
+		void Read(Object a_object, ShapeState& o_state, bool a_root = false) const
 		{
-			ReadLook(a_object, FadeNodeOf(a_object), o_state.look);
+			ReadLook(a_object, FadeNodeOf(a_object), a_root, o_state.look);
 			const auto use = [](const void* a_resource) { return a_resource ? RecordedResources::Use(RecordedResources::Of(a_resource)) : RecordedResources::Use(); };
 			o_state.indices = use(o_state.look.indices);
 			o_state.texture = use(o_state.look.textureData);
@@ -501,7 +510,7 @@ namespace LightShadow
 			if (At<const void*>(a_object, 0) != a_state.look.table)
 				return false;  // another class: what follows would not be its fields
 			Look now;
-			ReadLook(a_object, a_state.look.fadeNode, now);
+			ReadLook(a_object, a_state.look.fadeNode, a_state.look.root, now);
 			if (std::memcmp(&now, &a_state.look, sizeof(Look)) != 0)
 				return false;
 			return !RewrittenResources::Any() || !Rewritten(now);
@@ -512,7 +521,7 @@ namespace LightShadow
 			if (At<const void*>(a_object, 0) != a_state.look.table)
 				return "class";
 			Look now;
-			ReadLook(a_object, a_state.look.fadeNode, now);
+			ReadLook(a_object, a_state.look.fadeNode, a_state.look.root, now);
 			struct Field
 			{
 				const char* name;
@@ -555,8 +564,7 @@ namespace LightShadow
 				if (!groups || a_group >= At<std::uint32_t>(a_volume, 0x10))
 					return;
 				const auto* const group = groups + a_group * std::size_t{ 0x70 };
-				const auto on = At<std::uint32_t>(group, 0x60) & 0x3F;
-				Mix(hash, &on, sizeof(on));
+				const auto on = At<std::uint32_t>(group, 0x60);
 				for (std::size_t i = 0; i < 6; ++i)
 					if (on >> i & 1)
 						Mix(hash, group + i * 16, 16);
@@ -565,7 +573,7 @@ namespace LightShadow
 			const auto first = linked ? At<std::int32_t>(a_volume, 0xC0) : 0;
 			const std::int32_t tested = std::min(count, At<std::int32_t>(a_volume, 0x28));
 			const std::uint32_t head[4] = { static_cast<std::uint32_t>(count), static_cast<std::uint32_t>(first), At<std::uint8_t>(a_volume, 0xC4),
-				first >= count && first < At<std::int32_t>(a_volume, 0x28) ? word(first, 0) : 0u };  // the last: nothing to test, everything or nothing is seen
+				linked };  // nothing to test: `first` says whether everything is seen or nothing (140D5BC73)
 			Mix(hash, head, sizeof(head));
 			for (std::int64_t i = std::max(first, 0); i < tested; ++i) {
 				const std::uint32_t kind = word(i, 0);
@@ -798,7 +806,7 @@ namespace LightShadow
 		{
 			io_state.table = At<const void*>(a_object, 0);
 			io_state.reference = At<const void*>(a_object, 0xF8);
-			io_state.flags = At<std::uint32_t>(a_object, 0xF4) & (kNodeFlags | (preprocess ? kPreprocessFlags : 0u));
+			io_state.flags = At<std::uint32_t>(a_object, 0xF4) & (kNodeFlags | (preprocess ? kPreprocessFlags : 0u)) & ~(io_state.isRoot ? kHiddenFlag : 0u);
 			if (io_state.isSwitch) {
 				io_state.active = At<std::int32_t>(a_object, 0x12C);
 				const auto kids = Kids(a_object);
@@ -816,11 +824,12 @@ namespace LightShadow
 			}
 		}
 		/// a_fadeNode: the one that is known to exist; another one is not looked into.
-		void ReadLook(Object a_object, const void* a_fadeNode, Look& o_look) const
+		void ReadLook(Object a_object, const void* a_fadeNode, bool a_root, Look& o_look) const
 		{
 			std::memset(&o_look, 0, sizeof(o_look));
 			o_look.table = At<const void*>(a_object, 0);
-			o_look.flags = At<std::uint32_t>(a_object, 0xF4) & (kShapeFlags | (preprocess ? kPreprocessFlags : 0u));
+			o_look.root = a_root;
+			o_look.flags = At<std::uint32_t>(a_object, 0xF4) & (kShapeFlags | (preprocess ? kPreprocessFlags : 0u)) & ~(a_root ? kHiddenFlag : 0u);
 			std::memcpy(o_look.world, static_cast<const std::uint8_t*>(a_object) + 0x7C, sizeof(o_look.world));
 			o_look.bound = BoundOf(a_object);
 			o_look.drawFlags = At<std::uint8_t>(a_object, 0x109);

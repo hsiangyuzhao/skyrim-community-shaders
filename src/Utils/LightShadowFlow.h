@@ -36,6 +36,13 @@ namespace LightShadow
 		                           Reason::kCount;
 	}
 
+	/// a_scene: the shadow scene node the light is of (0: the world's); a_objects: the walk was asked for with objects of its own. Only the walk
+	/// of a menu's scene is (1408D2F80, of node 1).
+	[[nodiscard]] constexpr Standing StandingOf(bool a_installed, bool a_enabled, std::uint32_t a_scene, bool a_objects, bool a_listed, bool a_readable)
+	{
+		return { .installed = a_installed, .enabled = a_enabled, .otherScene = a_scene != 0 || a_objects, .listed = a_listed, .readable = a_listed && a_readable };
+	}
+
 	/// Why a round of the self-check says nothing. None of these is an inconsistency.
 	enum class Void : std::uint8_t
 	{
@@ -52,10 +59,10 @@ namespace LightShadow
 	/**
 	 * @brief All lights through a frame: what LightShadowCache does between the engine's calls, without the engine's calls.
 	 *
-	 * For each light: Prepare() compares its record with the scene and decides on its walk; the caller has the engine walk, with Enter(), Leave()
-	 * and Append() around it if the walk is recorded; AfterWalk() says whether the engine has to walk once more. BeginMap() / EndMap() stand around
-	 * the engine's draws of each of its maps, SortPass() / BindTarget() before each draw. A light with nothing to do here is Refuse()d with the
-	 * reason.
+	 * Collect() is a light's scene walk from the engine's call to its return. It refuses the light (Refuse, with the reason) or has Prepare()
+	 * compare its record with the scene and decide on its walk; the engine walks, with Enter(), Leave() and Append() around it if the walk is
+	 * recorded; AfterWalk() says whether it has to walk once more. BeginMap() / EndMap() stand around the engine's draws of each of the light's
+	 * maps, SortPass() / BindTarget() before each draw.
 	 *
 	 * The self-check takes one light at a time through a round: its still objects are drawn once more, some per frame, into a map of their own,
 	 * which is compared with the kept map, tile by tile; then the light's map of the frame is compared with the kept map it was copied from.
@@ -96,7 +103,25 @@ namespace LightShadow
 			std::uint32_t kept = 0;
 			std::array<std::uint32_t, static_cast<std::size_t>(Reason::kCount)> plain{};
 
-			[[nodiscard]] std::uint32_t All() const { return std::accumulate(plain.begin(), plain.end(), kept); }
+			/// Of a menu's scene is none of them.
+			[[nodiscard]] std::uint32_t All() const { return std::accumulate(plain.begin(), plain.end(), kept) - plain[static_cast<std::size_t>(Reason::kOtherScene)]; }
+		};
+		/// What the walk hands to a light with a kept map: what the map holds of it and what is drawn in every frame all the same.
+		struct Objects
+		{
+			std::uint32_t still = 0;
+			std::uint32_t moving = 0;  ///< or just moved
+			std::uint32_t never = 0;   ///< for one of Scene::Unkept's reasons
+			std::uint32_t nested = 0;  ///< of these: below a root that hangs below another one
+		};
+		/// A light over the time since TakeTallies().
+		struct Tally
+		{
+			std::string name;
+			Shares shares;
+			Starts starts;    ///< the last ones
+			Objects objects;  ///< a moment ago
+			std::uint32_t rounds = 0;
 		};
 		struct Light
 		{
@@ -111,7 +136,10 @@ namespace LightShadow
 			Reason why = Reason::kCount;   ///< the game's way in its last walk, and why; else kCount
 			Reason noMap = Reason::kCount; ///< why it could not be given a kept map in its last walk; else kCount
 			Starts starts;                 ///< of its last walk
-			Shares shares;                 ///< since TakeShares()
+			Shares shares;                 ///< since TakeTallies()
+			Objects objects;               ///< looked at once in a second
+			double objectsAt = -1.0e9;
+			std::map<std::string, std::uint32_t> named;  ///< those drawn for Scene::kNamed, and how many of each
 			// the self-check
 			double triedAt = 0.0;          ///< its last turn, however that ended
 			std::vector<typename Scene::Raw> rawNow;
@@ -135,11 +163,19 @@ namespace LightShadow
 		struct Request
 		{
 			Key key;
-			std::span<const Object> roots;  ///< RootsOf; not empty
-			std::uint32_t again = 0;        ///< what that returned
+			const Roots<Object>* roots = nullptr;  ///< RootsOf
 			std::uint32_t mark = 0;
 			bool mayKeep = true;     ///< a kept map may be begun
 			bool preprocess = true;  ///< Scene::preprocess
+		};
+		/// The engine's call for a light's walk.
+		struct Call
+		{
+			Standing standing;
+			std::span<const Object> list;  ///< what the engine wrote down for the light and the frame
+			Object sceneRoot{};
+			std::uint32_t number = 0;      ///< the light's in this frame
+			bool mayKeep = true;           ///< Request::mayKeep
 		};
 		enum class Walk : std::uint8_t
 		{
@@ -156,6 +192,7 @@ namespace LightShadow
 
 		Gpu gpu;
 		std::function<void(bool a_error, const std::string&)> log;
+		std::function<std::string(const User&)> nameOf;  ///< a light's name in a Tally
 
 		// ---- a frame ---------------------------------------------------------------------------------------------------------------------------
 
@@ -181,6 +218,7 @@ namespace LightShadow
 					if (light.cache.Now() == Cache::State::kPlain)
 						FreeMap(light);
 					if (light.seen + 1 < frame && now - light.seenAt >= kForgetSeconds) {
+						TakeTally(light, departed);
 						it = lights.erase(it);
 						continue;
 					}
@@ -219,9 +257,13 @@ namespace LightShadow
 			light->seenAt = now;
 			return *light;
 		}
-		/// Another light at the same address.
+		/// Another light at the same address: before the caller's part of it changes.
 		void Renew(Light& a_light)
 		{
+			TakeTally(a_light, departed);
+			a_light.objects = {};
+			a_light.objectsAt = -1.0e9;
+			a_light.named.clear();
 			a_light.cache.Restart(now, frame, Reason::kNewLight);
 			a_light.unpainted = false;
 			a_light.born = ++births;
@@ -240,6 +282,39 @@ namespace LightShadow
 
 		// ---- the walk --------------------------------------------------------------------------------------------------------------------------
 
+		/**
+		 * @brief A light's walk (LightShadowCache::Collect). a_light: null if it is not in this frame's list.
+		 *
+		 * a_engine: ReadKey(Key&, bool& o_preprocess) fills the key in zeroed memory, false if the light cannot be read; Check(what) calls
+		 * `what`, the comparison, and returns the milliseconds it took; Walk(recorded) is the engine's walk, from the light's number on.
+		 */
+		template <class Engine>
+		void Collect(LightId a_id, Light* a_light, const Call& a_call, Engine&& a_engine)
+		{
+			const auto refuse = [&](Reason a_why) {
+				Refuse(a_light, a_why);
+				a_engine.Walk(false);
+			};
+			if (const Reason why = Refusal(a_call.standing); why != Reason::kCount)
+				return refuse(why);
+			Request request;
+			if (!a_engine.ReadKey(request.key, request.preprocess))
+				return refuse(Reason::kUnreadable);
+			RootsOf<Object>(a_call.list, a_call.sceneRoot, [](Object a_object) { return Scene::Hidden(a_object); }, roots);
+			request.roots = &roots;
+			request.mark = a_call.number <= 0x1E ? 1u << a_call.number : 0u;  // as 14132CFD0 and 14132E140
+			request.mayKeep = a_call.mayKeep;
+			Walk walk = Walk::kPlain;
+			const float ms = a_engine.Check([&] { walk = Prepare(a_id, *a_light, request); });
+			a_light->starts.checkMs = ms;
+			if (walk == Walk::kPlain)
+				return a_engine.Walk(false);
+			// Twice if the first walk found that more has to be drawn. What it handed over stays registered (nothing at the start of a walk takes
+			// it back: 1412CC6A0 is empty, 1412D7200 and 140D51100 touch the culling process only).
+			do
+				a_engine.Walk(true);
+			while (AfterWalk(a_id, *a_light) != Walk::kDone);
+		}
 		void Refuse(Light* a_light, Reason a_why)
 		{
 			if (a_light) {
@@ -277,8 +352,8 @@ namespace LightShadow
 			}
 			const bool turn = turnFrame != frame && a_request.mayKeep;
 			a_light.noMap = turn && cache.Now() == Cache::State::kWatching ? GetMap(a_light) : Reason::kCount;
-			const auto& plan = cache.Begin(a_request.key, a_request.roots, frame, now, a_request.mark, turn && a_light.noMap == Reason::kCount);
-			a_light.starts = { static_cast<std::uint32_t>(a_request.roots.size()), a_request.again, cache.record.NestedRoots() };
+			const auto& plan = cache.Begin(a_request.key, *a_request.roots, frame, now, a_request.mark, turn && a_light.noMap == Reason::kCount);
+			a_light.starts = { static_cast<std::uint32_t>(a_request.roots->each.size()), a_request.roots->again, cache.record.NestedRoots() };
 			if (cache.Begins())
 				turnFrame = frame;
 			NameOdd(a_id, a_light);
@@ -489,11 +564,27 @@ namespace LightShadow
 		}
 		/// "in effect for 3 of 4 lights with a shadow map": the first thing anybody is told.
 		[[nodiscard]] static std::string Effect(const Now& a_now) { return std::format("in effect for {} of {} lights with a shadow map", a_now.lights, a_now.All()); }
-		/// The same over a while, of lights in the scene (a menu's are not counted), with every reason and its share. A reason with more than
-		/// half is said to be so: then the kept maps do not do here what they are for.
+		/// The same over a while, whatever became of the lights since.
+		[[nodiscard]] static std::string Effect(const std::vector<Tally>& a_tallies)
+		{
+			std::uint32_t kept = 0, all = 0;
+			for (const auto& tally : a_tallies)
+				if (const std::uint32_t frames = tally.shares.All())
+					++all, kept += tally.shares.kept * 2 > frames;
+			return std::format("in effect for {} of {} lights with a shadow map, in more than half of their frames", kept, all);
+		}
+		/// That a light has a kept map does not say that it is of much use: how much of what it reaches is in it.
+		[[nodiscard]] static std::string Holds(const Objects& a_objects)
+		{
+			const std::uint32_t drawn = a_objects.moving + a_objects.never;
+			return std::format("{} objects in the kept map, {} drawn every frame ({} moving or just moved, {} nested_root){}", a_objects.still, drawn, a_objects.moving, a_objects.nested,
+				drawn > a_objects.still ? ", MOST ARE DRAWN EVERY FRAME" : "");
+		}
+		/// In how many frames, with every reason and its share. A reason with more than half is said to be so: then the kept maps do not do here
+		/// what they are for.
 		[[nodiscard]] static std::string Effect(const Shares& a_shares)
 		{
-			const std::uint32_t menus = a_shares.plain[static_cast<std::size_t>(Reason::kOtherScene)], all = a_shares.All() - menus;
+			const std::uint32_t all = a_shares.All();
 			if (!all)
 				return "no light";
 			const auto share = [all](std::uint32_t a_count) { return 100.0 * a_count / all; };
@@ -503,11 +594,13 @@ namespace LightShadow
 					text += std::format(", {} {} ({:.1f}%{})", kReasonNames[i], count, share(count), count * 2 > all ? ", MORE THAN HALF" : "");
 			return text;
 		}
-		/// The shares of a light since the last call.
-		Shares TakeShares(LightId a_id) const
+		/// Every light that was walked since the last call, those that are gone as well.
+		std::vector<Tally> TakeTallies()
 		{
-			auto* light = Find(a_id);
-			return light ? std::exchange(light->shares, {}) : Shares{};
+			auto tallies = std::exchange(departed, {});
+			for (auto& [id, light] : lights)
+				TakeTally(*light, tallies);
+			return tallies;
 		}
 		[[nodiscard]] std::uint32_t Frame() const { return frame; }
 		[[nodiscard]] double Time() const { return now; }
@@ -601,9 +694,31 @@ namespace LightShadow
 			Count([](Stats& s) { ++s.keptFrames; });
 			++a_light.shares.kept;
 			a_light.why = Reason::kCount;
+			if (now - a_light.objectsAt >= 1.0)
+				LookAtObjects(a_light);
 			a_light.unpainted = plan.paintAll || !plan.clear.empty() || a_light.cache.record.Paints();
 		}
 
+		/// Right after a light's walk: the shapes it handed over may be looked at.
+		void LookAtObjects(Light& a_light)
+		{
+			const auto counts = a_light.cache.record.Count();
+			const std::uint32_t before = std::accumulate(a_light.named.begin(), a_light.named.end(), 0u, [](std::uint32_t a_sum, const auto& a_pair) { return a_sum + a_pair.second; });
+			a_light.objectsAt = now;
+			a_light.objects = { counts.still, counts.moving, std::accumulate(counts.unkept.begin(), counts.unkept.end(), 0u), counts.unkept[kNested] };
+			if (counts.unkept[Scene::kNamed] == before)
+				return;
+			a_light.named.clear();
+			for (const auto& shape : a_light.cache.record.Shapes())
+				if (shape.kind != Rec::Kind::kDead && shape.always == Scene::kNamed && shape.passFrame == frame)
+					++a_light.named[Scene::Describe(shape.object)];
+		}
+		void TakeTally(Light& a_light, std::vector<Tally>& o_tallies)
+		{
+			if (a_light.shares.All())
+				o_tallies.push_back({ nameOf ? nameOf(a_light.user) : std::string(), a_light.shares, a_light.starts, a_light.objects, a_light.Rounds() });
+			a_light.shares = {};
+		}
 		void FreeMap(Light& a_light)
 		{
 			if (a_light.kept)
@@ -864,6 +979,8 @@ namespace LightShadow
 		std::uint32_t births = 0;
 		/// Lights this knows nothing of, by reason: in this frame and the last.
 		std::array<std::array<std::uint32_t, static_cast<std::size_t>(Reason::kCount)>, 2> guests{};
+		std::vector<Tally> departed;  ///< lights that are gone, until the next TakeTallies()
+		Roots<Object> roots;          ///< of the light that is being walked
 		std::vector<std::unique_ptr<KeptMap>> freeMaps;
 		std::uint32_t frame = 0, turnFrame = 0, made = 0;
 		double now = 0.0;

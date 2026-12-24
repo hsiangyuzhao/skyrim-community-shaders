@@ -76,6 +76,8 @@ namespace LightShadowCache
 			float radius = 0.0f;
 		};
 		using Lights = Flow<EngineScene, ViewKey, MapGpu, Steady>;
+		/// A light's name in the log and the overlay.
+		std::string NameOf(const Steady& a_steady) { return std::format("{:08X} {}", a_steady.reference, a_steady.spot ? "spot" : "point"); }
 		Lights& g_flow = *new Lights;  // never destroyed: it holds objects of the game and of D3D, which are gone first when the game ends
 		std::string g_notRunning = "the game's code was not looked at yet";  ///< why nothing is kept; empty: installed
 
@@ -160,12 +162,12 @@ namespace LightShadowCache
 				auto& entry = g_flow.See(IdOf(a_light));
 				auto& steady = entry.user;
 				if (steady.niLight != a_light->light || steady.spot != a_light->IsSpotLight()) {  // new, or another light at the same address
+					g_flow.Renew(entry);
 					steady = {};
 					steady.niLight = a_light->light;
 					steady.spot = a_light->IsSpotLight();
 					const auto* reference = steady.niLight ? steady.niLight->GetUserData() : nullptr;
 					steady.reference = reference ? reference->GetFormID() : 0u;
-					g_flow.Renew(entry);
 				}
 				UpdateSteady(a_light, steady);
 			});
@@ -310,6 +312,39 @@ namespace LightShadowCache
 			return true;
 		}
 
+		/// Flow::Collect asks this of the game.
+		struct WalkCall
+		{
+			RE::BSShadowLight* light;
+			uint32_t* number;
+			uint32_t selected;
+			void* objects;
+			LightShadowCache::Walk walk;
+			const Lights::Light* known;
+			uint32_t first;  ///< the light's number: a walk leaves the next light's
+
+			bool ReadKey(ViewKey& o_key, bool& o_preprocess) const { return LightShadowCache::ReadKey(light, known->user, o_key, o_preprocess); }
+			template <class What>
+			float Check(const What& a_what) const
+			{
+				Util::GpuPhaseScope scope(Util::GpuScope::ShadowCheck);
+				const double start = Seconds();
+				RewrittenResources::Take();
+				a_what();
+				const auto ms = static_cast<float>((Seconds() - start) * 1000.0);
+				Util::GpuPhaseTimeline::GetSingleton()->NoteLightCheck(ms, known->cache.ThisFrame().kept);
+				return ms;
+			}
+			void Walk(bool a_recorded) const
+			{
+				*number = first;
+				std::optional<WalkScope> scope;
+				if (a_recorded)
+					scope.emplace(known->user.spot);
+				walk(light, number, selected, objects);
+			}
+		};
+
 		RE::NiAVObject* SceneRoot()
 		{
 			// The third child of the shadow scene node: where 141305240 and 14132E140 start.
@@ -442,49 +477,13 @@ namespace LightShadowCache
 	{
 		const SteadyScope steady(a_light);
 		auto* const light = Known(a_light);
-		const auto refuse = [&](Reason a_why) {
-			g_flow.Refuse(light, a_why);
-			a_walk(a_light, a_lightNumber, a_selected, a_objects);
-		};
 		const auto& data = a_light->GetRuntimeData();
-		// Only the walk of a menu's scene is given objects (1408D2F80, of shadowSceneNode[1]).
-		const Reason why = Refusal({ .installed = Installed() && g_flow.gpu.Ready(), .enabled = enabled, .otherScene = data.shadowSceneNodeIndex != 0 || a_objects, .listed = light != nullptr,
-			.readable = light && light->user.known });
-		if (why != Reason::kCount)
-			return refuse(why);
-		Lights::Request request;
-		static std::vector<EngineScene::Object> roots;
 		static_assert(sizeof(data.cullingObjects[0]) == sizeof(EngineScene::Object));
-		request.again = RootsOf<EngineScene::Object>({ reinterpret_cast<const EngineScene::Object*>(data.cullingObjects.data()), data.cullingObjects.size() }, SceneRoot(), roots);
-		request.roots = roots;
-		if (roots.empty() || !ReadKey(a_light, light->user, request.key, request.preprocess))
-			return refuse(Reason::kUnreadable);
-		request.mark = *a_lightNumber <= 0x1E ? 1u << *a_lightNumber : 0u;  // as 14132CFD0 and 14132E140
-		request.mayKeep = NeedsMap(a_light);
-
-		auto* const timeline = Util::GpuPhaseTimeline::GetSingleton();
-		Lights::Walk walk;
-		{
-			Util::GpuPhaseScope scope(Util::GpuScope::ShadowCheck);
-			const double start = Seconds();
-			RewrittenResources::Take();
-			walk = g_flow.Prepare(IdOf(a_light), *light, request);
-			light->starts.checkMs = static_cast<float>((Seconds() - start) * 1000.0);
-			timeline->NoteLightCheck(light->starts.checkMs, light->cache.ThisFrame().kept);
-		}
-		if (walk == Lights::Walk::kPlain) {
-			a_walk(a_light, a_lightNumber, a_selected, a_objects);
-			return;
-		}
-		// Twice if the first walk found that more has to be drawn. What it handed over stays registered (nothing at the start of a walk takes it
-		// back: 1412CC6A0 is empty, 1412D7200 and 140D51100 touch the culling process only).
-		const std::uint32_t number = *a_lightNumber;
-		do {
-			*a_lightNumber = number;
-			WalkScope scope(light->user.spot);
-			a_walk(a_light, a_lightNumber, a_selected, a_objects);
-		} while (g_flow.AfterWalk(IdOf(a_light), *light) != Lights::Walk::kDone);
-		timeline->NoteLightCheck(0.0f, light->cache.ThisFrame().kept);
+		const Lights::Call call{ .standing = StandingOf(Installed() && g_flow.gpu.Ready(), enabled, data.shadowSceneNodeIndex, a_objects != nullptr, light != nullptr, light && light->user.known),
+			.list = { reinterpret_cast<const EngineScene::Object*>(data.cullingObjects.data()), data.cullingObjects.size() }, .sceneRoot = SceneRoot(), .number = *a_lightNumber, .mayKeep = NeedsMap(a_light) };
+		g_flow.Collect(IdOf(a_light), light, call, WalkCall{ a_light, a_lightNumber, a_selected, a_objects, a_walk, light, *a_lightNumber });
+		if (light)
+			Util::GpuPhaseTimeline::GetSingleton()->NoteLightCheck(0.0f, g_flow.UsesKeptMap(*light));
 	}
 
 	void SetupResources()
@@ -533,6 +532,7 @@ namespace LightShadowCache
 		constexpr std::uint64_t nodeWalks[] = { 68956, 69227, 98848, 98937, 98953, 74713, 74147, 74931, 101139, 100929, 69945 };
 		static_assert(std::size(nodeWalks) < std::tuple_size_v<decltype(classes.nodeWalks)>);
 		std::transform(std::begin(nodeWalks), std::end(nodeWalks), classes.nodeWalks.begin(), [](std::uint64_t a_id) { return REL::ID(a_id).address(); });
+		classes.bspWalk = REL::ID(69945).address();
 		classes.billboardWalk = REL::ID(69683).address();
 		classes.shapeWalk = REL::ID(69542).address();
 		classes.segmentsWalk = REL::ID(75030).address();
@@ -540,6 +540,7 @@ namespace LightShadowCache
 		classes.lodPartsWalk = REL::ID(101673).address();
 		classes.lightingRtti = REL::Relocation<const RE::NiRTTI*>{ RE::BSLightingShaderProperty::Ni_RTTI }.get();
 		classes.positions = &Positions;
+		g_flow.nameOf = &NameOf;
 		g_flow.log = [](bool a_error, const std::string& a_text) {
 			if (a_error)
 				logger::error("[LightShadows] {}", a_text);
@@ -580,21 +581,12 @@ namespace LightShadowCache
 		{
 			return Lights::Report(g_flow.total, a_now, g_notRunning, enabled);
 		}
-		/// Of each light: whether its kept map is used, or why not; what its walk started from; what the comparison took; how many rounds of the
-		/// self-check its present record passed. a_window: over the time since the last call, else now.
-		std::string PerLight(const char* a_between, bool a_window)
+		/// Of a light: whether its kept map is used, or why not (a_effect); how much of what it reaches is in it; what its walk started from; what
+		/// the comparison took; how many rounds of the self-check its present record passed.
+		std::string PerLight(const char* a_between, const std::string& a_name, const std::string& a_effect, const Lights::Objects& a_objects, const Lights::Starts& a_starts, std::uint32_t a_rounds)
 		{
-			std::string text;
-			for (const auto& [id, light] : g_flow.Lights()) {
-				const auto shares = a_window ? g_flow.TakeShares(id) : Lights::Shares{};
-				if (a_window ? !shares.All() : light->walk + 1 < g_flow.Frame())
-					continue;
-				const auto& s = light->starts;
-				text += std::format("{}{:08X} {}: {}; {} roots, {} listed again, {} nested; check {:.2f} ms; {} rounds passed", a_between, light->user.reference, light->user.spot ? "spot" : "point",
-					a_window ? Lights::Effect(shares) : light->why == Reason::kCount ? "in effect" : std::format("not in effect: {}", kReasonNames[static_cast<std::size_t>(light->why)]), s.roots, s.again,
-					s.nested, s.checkMs, light->Rounds());
-			}
-			return text;
+			return std::format("{}{}: {}; {}; {} roots, {} listed again, {} nested; check {:.2f} ms; {} rounds passed", a_between, a_name, a_effect, Lights::Holds(a_objects), a_starts.roots, a_starts.again,
+				a_starts.nested, a_starts.checkMs, a_rounds);
 		}
 		template <class Names, class Numbers>
 		nlohmann::json Table(const Names& a_names, const Numbers& a_numbers)
@@ -613,9 +605,13 @@ namespace LightShadowCache
 		if (!Installed())
 			return std::format("kept maps and their self-check are not running: {}", g_notRunning);
 		const auto now = g_flow.Look();
-		return std::format("kept maps {}; since the last line {}{}; {} still objects ({} of unknown size), {} moving or just moved, never kept:{}; {} maps drawn whole, {} parts drawn again, "
+		const auto lights = g_flow.TakeTallies();
+		std::string perLight;
+		for (const auto& light : lights)
+			perLight += PerLight(" | ", light.name, Lights::Effect(light.shares), light.objects, light.starts, light.rounds);
+		return std::format("kept maps {}{}; at this moment {}; {} still objects ({} of unknown size), {} moving or just moved, never kept:{}; {} maps drawn whole, {} parts drawn again, "
 						   "{} still draws, {} second walks; self-check in this session: {}; since the last line: {} rounds passed, {} inconsistencies, rounds that say nothing:{}{}; {} draws; {:.0f} MB",
-			Lights::Effect(now), Lights::Effect(Lights::Shares{ s.keptFrames, s.plain }), PerLight(" | ", true), now.still, now.unmeasured, now.moving, List(EngineScene::kWhyNames, now.unkept),
+			Lights::Effect(lights), perLight, Lights::Effect(now), now.still, now.unmeasured, now.moving, List(EngineScene::kWhyNames, now.unkept),
 			s.wholeMaps, s.parts, s.stillDraws, s.secondWalks, SelfCheckText(now), s.rounds, s.unexplained, List(kVoidNames, s.voided),
 			s.voided[static_cast<std::size_t>(Void::kObjectChanged)] ? " (last: " + g_flow.lastVoid + ")" : "", s.probeDraws, Megabytes(now));
 	}
@@ -628,7 +624,10 @@ namespace LightShadowCache
 			return std::format("Kept light shadow maps: not running. Self-check: {}", SelfCheckText({}));
 		const auto now = g_flow.Look();
 		std::string text = std::format("Kept light shadow maps: {}", Lights::Effect(now));
-		text += PerLight("\n    ", false);
+		for (const auto& [id, light] : g_flow.Lights())
+			if (light->walk + 1 >= g_flow.Frame())
+				text += PerLight("\n    ", NameOf(light->user), light->why == Reason::kCount ? "in effect" : std::format("not in effect: {}", kReasonNames[static_cast<std::size_t>(light->why)]), light->objects,
+					light->starts, light->Rounds());
 		text += std::format("\n  {} still objects, {} moving or just moved, drawn every frame:{}", now.still, now.moving, List(EngineScene::kWhyNames, now.unkept));
 		text += std::format("\n  lights drawn the game's way:{}", List(kReasonNames, now.plain));
 		text += std::format("\n  self-check: {}", SelfCheckText(now));
@@ -651,7 +650,8 @@ namespace LightShadowCache
 			lights.push_back({ { "light", std::format("{:X}", static_cast<std::uintptr_t>(id)) }, { "reference", std::format("{:08X}", light->user.reference) }, { "spot", light->user.spot },
 				{ "kept", light->why == Reason::kCount }, { "why_not", light->why == Reason::kCount ? "" : kReasonNames[static_cast<std::size_t>(light->why)] },
 				{ "since_the_last_log_line", Lights::Effect(light->shares) }, { "roots", light->starts.roots }, { "roots_listed_again", light->starts.again },
-				{ "nested_roots", light->starts.nested }, { "check_ms", light->starts.checkMs }, { "self_check_rounds", light->Rounds() } });
+				{ "nested_roots", light->starts.nested }, { "check_ms", light->starts.checkMs }, { "self_check_rounds", light->Rounds() }, { "objects_in_the_kept_map", light->objects.still },
+				{ "objects_moving_or_just_moved", light->objects.moving }, { "objects_never_kept", light->objects.never }, { "objects_below_nested_roots", light->objects.nested }, { "foreign_fade_objects", light->named } });
 		}
 		return {
 			{ "installed", Installed() },
