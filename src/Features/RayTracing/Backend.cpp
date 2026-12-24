@@ -6536,6 +6536,9 @@ namespace RayTracingRT
 				else
 					std::memset(dst, 0, kPointFamilyRecords * 64);
 			}
+			// (R6) The group-only sources: as many as the header says; what lies behind them is not read.
+			if (a_input.pointLights->group && a_input.pointLights->sourceBytes <= kPointGroupRecord * 64)
+				std::memcpy(static_cast<std::byte*>(context.pointMapped) + kPointGroupRecord * 64, a_input.pointLights->group, std::min(a_input.pointLights->groupCount, kPointGroupRecords) * 64);
 		}
 		stats_.pointTracedLastFrame = pointFrame;
 		// (46m) Split Trace Sync: the sun alone in this list (the sun fence is signalled behind it), the point lights in

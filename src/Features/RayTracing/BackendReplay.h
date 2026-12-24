@@ -39,7 +39,7 @@ namespace RayTracingRT
 		std::vector<SkinDraw> skinDraws;
 		std::vector<float> bones;
 		PointLightInput point{};
-		std::vector<std::uint8_t> sources, pairs, openings;
+		std::vector<std::uint8_t> sources, pairs, openings, families, group;
 		HairInput hair{};
 		AOInput ao{};
 		ReflectInput reflect{};

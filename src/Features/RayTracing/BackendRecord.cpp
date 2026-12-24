@@ -606,9 +606,15 @@ namespace RayTracingRT
 			a_w.Pod<std::uint8_t>(pl->pairs ? 1 : 0);
 			if (pl->pairs)
 				a_w.Raw(pl->pairs, kPointPairs * 64);
-			a_w.Pod<std::uint8_t>(pl->openings ? 1 : 0);
+			a_w.Pod<std::uint8_t>((pl->openings ? 1 : 0) | (pl->families ? 2 : 0));  // (55c) 2: the family header and the group-only sources follow
 			if (pl->openings)
 				a_w.Raw(pl->openings, (kPointOpeningProbes + kPointOpenings) * 64);
+			if (pl->families) {
+				a_w.Raw(pl->families, kPointFamilyRecords * 64);
+				a_w.Pod(pl->group ? pl->groupCount : 0u);
+				if (pl->group && pl->groupCount)
+					a_w.Raw(pl->group, pl->groupCount * 64);
+			}
 		}
 		a_w.Pod<std::uint8_t>(a_in.hair ? 1 : 0);
 		if (a_in.hair)
@@ -1087,10 +1093,21 @@ namespace RayTracingRT
 				a_r.Raw(io_s.pairs.data(), io_s.pairs.size());
 				pl.pairs = io_s.pairs.data();
 			}
-			if (a_r.Pod<std::uint8_t>()) {
+			const std::uint8_t more = a_r.Pod<std::uint8_t>();
+			if (more & 1u) {
 				io_s.openings.resize((kPointOpeningProbes + kPointOpenings) * 64);
 				a_r.Raw(io_s.openings.data(), io_s.openings.size());
 				pl.openings = io_s.openings.data();
+			}
+			if (more & 2u) {  // (55c)
+				io_s.families.resize(kPointFamilyRecords * 64);
+				a_r.Raw(io_s.families.data(), io_s.families.size());
+				pl.families = io_s.families.data();
+				pl.groupCount = a_r.Pod<std::uint32_t>();
+				io_s.group.resize(static_cast<std::size_t>(pl.groupCount) * 64);
+				if (pl.groupCount)
+					a_r.Raw(io_s.group.data(), io_s.group.size());
+				pl.group = io_s.group.data();
 			}
 			o_in.pointLights = &pl;
 		}

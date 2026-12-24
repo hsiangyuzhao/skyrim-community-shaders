@@ -11,11 +11,11 @@
 // A kernel includes this file after its PLSource declaration and its `Sources` buffer.
 
 static const uint kFamHeaderRecord = 195u;   // Backend kPointHeaderRecord
-// (R6) Under kFamLightSelection the wall-test area holds the GROUP-ONLY sources (Backend kPointGroupRecord): valid lights past the table, full
-// PLSource records (keep byte = presence). They never take a slot; they join the ratio group (p C) and its CDF pick. Count: the header's
-// PosRadius.x (uint bits).
-static const uint kFamGroupRecord = 65u;     // Backend kPointGroupRecord
-static const uint kFamGroupRecords = 64u;    // Backend kPointGroupRecords
+// (R6) Under kFamLightSelection the GROUP-ONLY sources follow the header (Backend kPointGroupRecord): every light the frame lists that has no entry in
+// the table, full PLSource records. They never take a slot; they join the ratio group and its CDF pick. Count: the header's PosRadius.x (uint bits).
+static const uint kFamGroupRecord = 196u;    // Backend kPointGroupRecord
+static const uint kFamGroupRecords = 1024u;  // Backend kPointGroupRecords
+static const uint kFamGroupWords = 32u;      // a tile's mask of them: kFamGroupRecords / 32
 
 // Family bits (Info.x of the header). Each family runs alone; a bit is set only while its switch is on AND its producer runs this frame.
 static const uint kFamLightSelection = 1u;   // R6 (2): the point trace runs its PL_R6 variant

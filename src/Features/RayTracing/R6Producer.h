@@ -46,7 +46,7 @@ namespace RayTracingR6
 	};
 
 	/// Group-only records per frame (Backend.h kPointGroupRecords; static_assert in R6Producer.cpp).
-	inline constexpr std::uint32_t kGroupRecords = 64;
+	inline constexpr std::uint32_t kGroupRecords = 1024;
 
 	/// One frame's counts (F7 r6_* columns, the status readout).
 	struct FrameCounts

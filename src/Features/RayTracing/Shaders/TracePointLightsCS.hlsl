@@ -985,7 +985,11 @@ uint PointFamilyBits()
 
 groupshared float3 gsMin[64];
 groupshared float3 gsMax[64];
-groupshared uint gsMask[4];  // [0 - 1] the table's sources, (R6) [2 - 3] the group-only sources (kFamGroupRecord)
+groupshared uint gsMask[2];  // the table's sources that reach the tile
+#if defined(PL_R6)
+groupshared uint gsMaskG[kFamGroupWords];  // the group-only sources that do (kFamGroupRecord on)
+groupshared uint gsGroupWords;             // which words of gsMaskG have any
+#endif
 groupshared uint gsOpening[64];  // (53am) the probe group's ray codes (OpeningProbe), packed after the first barrier
 
 // (53am) Softness From the Opening: one probe ray (thread a_i of probe group j) of the record pr = Sources[kOpeningProbeBase + j]:
@@ -1149,7 +1153,7 @@ struct R6Pixel
 /// own ray alone and none that has one darkens the others. Shown light sum(w C V_slot) + R sum(g) has the expectation sum(C V). Group-only sources
 /// (records kFamGroupRecord.., the lights past the table) join the group and the pick: every light the frame lists is in the table or the group. The
 /// weights go to PLBand.
-RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], float a_slotC[6], R6Pixel a_px, float3 P, LampSurface a_surf, uint a_famBits, uint a_flags)
+RatioPick PickRatioLight(int2 p, uint2 a_mask, uint a_slots[6], float a_slotC[6], R6Pixel a_px, float3 P, LampSurface a_surf, uint a_famBits, uint a_flags)
 {
 	RatioPick r = (RatioPick)0;
 	// The group's weight: sum(s C) over the tile's lights (the ranking's pass) and the group-only sources, minus each slot's share w C (w quantized,
@@ -1178,32 +1182,40 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 		// The CDF walk: the table's lights in mask order (slotted: their g; others: s C), then the group-only sources (s C). Source id = record + 1.
 		const float target = RemainderPick(uint2(p), PLFrame(), (a_flags & kFlagBlueNoise) != 0u) * r.sum;
 		float acc = 0.0;
-		[loop] for (uint pw = 0u; pw < 4u; ++pw)
+		bool picked = false;
+		[loop] for (uint part = 0u; part < 2u && !picked; ++part)
 		{
-			uint pbits = pw < 2u ? a_mask[pw] : a_maskG[pw - 2u];
-			[loop] while (pbits != 0u)
+			uint words = part == 0u ? ((a_mask[0] != 0u ? 1u : 0u) | (a_mask[1] != 0u ? 2u : 0u)) : gsGroupWords;
+			[loop] while (words != 0u)
 			{
-				const uint pbit = firstbitlow(pbits);
-				pbits &= pbits - 1u;
-				const uint pIndex = pw < 2u ? pw * 32u + pbit : kFamGroupRecord + (pw - 2u) * 32u + pbit;
-				const uint pid = pIndex + 1u;
-				float pg = -1.0;
-				[unroll] for (uint sk = 0u; sk < 6u; ++sk)
-					pg = a_slots[sk] == pid ? gSlot[sk] : pg;
-				[branch] if (pg < 0.0)
+				const uint pw = firstbitlow(words);
+				words &= words - 1u;
+				uint pbits = part == 0u ? a_mask[pw] : gsMaskG[pw];
+				[loop] while (pbits != 0u)
 				{
-					const PLSource psrc = Sources[pIndex];
-					pg = GroupShare(psrc.Info.x) * Contribution(psrc, P, a_surf);
+					const uint pbit = firstbitlow(pbits);
+					pbits &= pbits - 1u;
+					const uint pIndex = (part == 0u ? 0u : kFamGroupRecord) + pw * 32u + pbit;
+					const uint pid = pIndex + 1u;
+					float pg = -1.0;
+					[unroll] for (uint sk = 0u; sk < 6u; ++sk)
+						pg = a_slots[sk] == pid ? gSlot[sk] : pg;
+					[branch] if (pg < 0.0)
+					{
+						const PLSource psrc = Sources[pIndex];
+						pg = GroupShare(psrc.Info.x) * Contribution(psrc, P, a_surf);
+					}
+					if (pg <= 0.0)
+						continue;
+					acc += pg;
+					r.id = pid;
+					if (acc >= target) {
+						picked = true;
+						pbits = 0u;
+						words = 0u;
+					}
 				}
-				if (pg <= 0.0)
-					continue;
-				acc += pg;
-				r.id = pid;
-				if (acc >= target)
-					pbits = 0u;
 			}
-			if (acc >= target)
-				break;
 		}
 		r.z = RemEncodeWeight(r.sum);  // the very sum the pick was drawn from: PointRemainderCS filters g V and g alike (Heitz, Hill & McGuire 2018)
 	}
@@ -1282,8 +1294,14 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 	// The group's box, then the sources whose sphere reaches it.
 	gsMin[gi] = valid ? P : float3(1e30, 1e30, 1e30);
 	gsMax[gi] = valid ? P : float3(-1e30, -1e30, -1e30);
-	if (gi < 4u)
+	if (gi < 2u)
 		gsMask[gi] = 0u;
+#if defined(PL_R6)
+	if (gi < kFamGroupWords)
+		gsMaskG[gi] = 0u;
+	if (gi == 0u)
+		gsGroupWords = 0u;
+#endif
 	GroupMemoryBarrierWithGroupSync();
 	// (53am) The probe group's words: token, then three 10-bit ray codes per word (BeamOpening.h Unpack).
 	[branch] if (openingGroup && openingRec.Info.x != 0u && gi < kOpeningWordsPerProbe)
@@ -1310,14 +1328,21 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 		if (src.Atten.w > 0.0 && dot(e, e) < src.PosRadius.w * src.PosRadius.w)
 			InterlockedOr(gsMask[gi >> 5], 1u << (gi & 31u));
 	}
-	// (R6) The group-only sources reaching the box (same test).
-	if (gi < groupScan && gsMin[0].x <= gsMax[0].x) {
-		const PLSource gsrc = Sources[kFamGroupRecord + gi];
-		const float3 c = clamp(gsrc.PosRadius.xyz, gsMin[0], gsMax[0]);
-		const float3 e = c - gsrc.PosRadius.xyz;
-		if (gsrc.Atten.w > 0.0 && dot(e, e) < gsrc.PosRadius.w * gsrc.PosRadius.w)
-			InterlockedOr(gsMask[2u + (gi >> 5)], 1u << (gi & 31u));
+#if defined(PL_R6)
+	// The group-only sources reaching the box (same test).
+	if (gsMin[0].x <= gsMax[0].x) {
+		[loop] for (uint g = gi; g < groupScan; g += 64u)
+		{
+			const PLSource gsrc = Sources[kFamGroupRecord + g];
+			const float3 c = clamp(gsrc.PosRadius.xyz, gsMin[0], gsMax[0]);
+			const float3 e = c - gsrc.PosRadius.xyz;
+			if (gsrc.Atten.w > 0.0 && dot(e, e) < gsrc.PosRadius.w * gsrc.PosRadius.w) {
+				InterlockedOr(gsMaskG[g >> 5u], 1u << (g & 31u));
+				InterlockedOr(gsGroupWords, 1u << (g >> 5u));
+			}
+		}
 	}
+#endif
 	GroupMemoryBarrierWithGroupSync();
 
 	if (!inside)
@@ -1327,8 +1352,12 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 	// (R6, D9-55) the extra ranks past K keep the crowding test (their light holds kExtraShare of the pixel's point light) unless
 	// New Rules: Extra Ranks Without Crowding Test (kFamExtraNoCrowd, A/B, default off). Without it the extra ranks were traced 5 x as often.
 	const bool r6Crowd = kR6 && (famBits & kFamExtraNoCrowd) == 0u;
-	const uint2 maskG = kR6 ? uint2(gsMask[2], gsMask[3]) : uint2(0u, 0u);  // (R6) group-only sources of the tile
 	const uint2 mask = uint2(gsMask[0], gsMask[1]);
+#if defined(PL_R6)
+	const bool unlit = all(mask == 0u) && gsGroupWords == 0u;  // no light of the table or the group reaches the tile
+#else
+	const bool unlit = all(mask == 0u);
+#endif
 #if defined(PL_DEBUG)
 	// (53z) The diagnostics' mode (DebugTools.hlsli table header): which output this frame wants.
 	const uint dbgMode = DbgTableMode();
@@ -1345,7 +1374,7 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 		DbgHeaderStore(0u, kProbeMagic);
 		DbgHeaderStore(1u, DbgTable.Load(kDbgWordSerial * 4u));
 		DbgHeaderStore(2u, uint(p.x) | (uint(p.y) << 16u));
-		DbgHeaderStore(3u, (valid ? 1u : 0u) | (all(mask == 0u) ? 256u : 0u));
+		DbgHeaderStore(3u, (valid ? 1u : 0u) | (unlit ? 256u : 0u));
 		DbgHeaderStore3(4u, P);
 		DbgHeaderStore(7u, asuint(DepthMask[p]));
 		DbgHeaderStore(8u, asuint(length(P)));
@@ -1360,10 +1389,10 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 			DbgProbe.Store((kProbeLightBase + dl * kProbeLightWords + 1u) * 4u, 0u);
 		}
 	}
-	if (dbgPixelOut && (!valid || all(mask == 0u)))
+	if (dbgPixelOut && (!valid || unlit))
 		DbgPixel[p] = uint2(0x80000000u, 0u);  // no traced light here
 #endif
-	if (!valid || all(mask == 0u)) {
+	if (!valid || unlit) {
 		RL_UNANSWERED_ADD(0u, valid ? 1u : 0u);  // (S3.1a) N1
 		PLVis[p] = 1.0;
 		PLIdx[p] = 0.0;
@@ -1601,9 +1630,12 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 	// traced and joins the group whole. The group's weights use the quantized w, so both match exactly.
 	uint r6Band = 0u;  // 6 x 5-bit quantized w of the planned slots
 #if defined(PL_R6)
-	[loop] for (uint gw = 0u; gw < 2u; ++gw)
+	uint gwords = gsGroupWords;
+	[loop] while (gwords != 0u)
 	{
-		uint gbits = maskG[gw];
+		const uint gw = firstbitlow(gwords);
+		gwords &= gwords - 1u;
+		uint gbits = gsMaskG[gw];
 		[loop] while (gbits != 0u)
 		{
 			const uint gbit = firstbitlow(gbits);
@@ -1735,7 +1767,7 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 			R6Pixel px;
 			px.sumPC = r6SumPC;
 			px.band = r6Band;
-			pick = PickRatioLight(p, mask, maskG, idxA, bestC, px, P, lamp, famBits, flags);
+			pick = PickRatioLight(p, mask, idxA, bestC, px, P, lamp, famBits, flags);
 #else
 			pick = PickRatioLight(p, mask, idxA, P, lamp, max(C.Extra.y, sunGate), flags);
 #endif

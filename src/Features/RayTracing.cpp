@@ -7204,7 +7204,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	if (r6) {
 		scan = RayTracingPointLights::SelectOnEngineR6(pointSelector, pointR6, config, camera, worldRect, globals::state->frameCount, pointSources.data());
 		groupCount = std::min(pointR6.GroupCount(), RayTracingR6::kGroupRecords);
-		std::copy_n(pointR6.Group(), RayTracingR6::kGroupRecords, pointGroup.begin());
+		std::copy_n(pointR6.Group(), groupCount, pointGroup.begin());
 		pointR6ThisFrame = true;
 		const auto& counts = pointR6.Counts();
 		r6Trace.enter += counts.enter;
@@ -7452,9 +7452,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointInput.sourceBytes = static_cast<std::uint32_t>(sizeof(pointSources));
 	// (S2.2 C7) The wall-test records stay zero (Merge Far Lights: Not Through Walls deleted; the shader treats them as none).
 	pointInput.pairs = pointPairs.data();
-	// (R6) Under the header's kFamLightSelection the wall-test area holds the group-only records (Backend.h kPointGroupRecord).
-	if (pointR6ThisFrame)
-		pointInput.pairs = pointGroup.data();
+	pointInput.group = pointR6ThisFrame ? pointGroup.data() : nullptr;  // (R6) the group-only records
+	pointInput.groupCount = pointR6ThisFrame ? groupCount : 0u;
 	pointInput.families = pointFamilies.data();  // (R6 / R7) the family header and records (zeros: no family this frame)
 	pointInput.scan = scan;
 	// (46d) Outdoors too (leaves, bushes, cut-outs as the per-kind menu traces them), with the switch.
@@ -8602,6 +8601,10 @@ void RayTracing::NotePointTrace(const RayTracingRT::FrameInput& a_input, bool a_
 				std::memcpy(upload.data() + RayTracingRT::kPointPairRecord * 64, pl.pairs, RayTracingRT::kPointPairs * 64);
 			if (pl.openings && pl.sourceBytes <= RayTracingRT::kPointOpeningProbeRecord * 64)  // (53am) the opening probes / records
 				std::memcpy(upload.data() + RayTracingRT::kPointOpeningProbeRecord * 64, pl.openings, (RayTracingRT::kPointOpeningProbes + RayTracingRT::kPointOpenings) * 64);
+			if (pl.families && pl.sourceBytes <= RayTracingRT::kPointHeaderRecord * 64)
+				std::memcpy(upload.data() + RayTracingRT::kPointHeaderRecord * 64, pl.families, RayTracingRT::kPointFamilyRecords * 64);
+			if (pl.group && pl.sourceBytes <= RayTracingRT::kPointGroupRecord * 64)
+				std::memcpy(upload.data() + RayTracingRT::kPointGroupRecord * 64, pl.group, std::min(pl.groupCount, RayTracingRT::kPointGroupRecords) * 64);
 			std::uint32_t traceFlags = 0;
 			std::memcpy(&traceFlags, &pl.constants.params[2], sizeof(traceFlags));
 			json info;

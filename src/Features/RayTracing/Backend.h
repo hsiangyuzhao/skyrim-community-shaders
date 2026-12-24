@@ -544,9 +544,11 @@ namespace RayTracingRT
 		// source slot; RayTracingBeamOpening::Record), appended at record kPointOpeningProbeRecord (null = zeros: no probe, no opening).
 		const void* openings = nullptr;
 		// (R6 / R7, spec-r6-r8 0.2) The family header (record kPointHeaderRecord), appended after the opening records.
-		// Null = zeros: no family runs. Not in the pair
-		// recording.
+		// Null = zeros: no family runs.
 		const void* families = nullptr;
+		// (R6) groupCount group-only sources (record kPointGroupRecord on; 0 without New Rules: Light Selection).
+		const void* group = nullptr;
+		std::uint32_t groupCount = 0;
 	};
 	/// (53aj) Hair: Own Shadow Rays (TraceHairCS, the point root signature): its own copy of the point constants (TraceHairCS header comment
 	/// for the fields it reads) and what it traces. Recorded after the point trace (its list), or after the sun on a frame without one.
@@ -568,13 +570,6 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kHairSkinReliefShift = 19u;    // (contract T) TraceHairCS bits 19 - 26: SkinReliefCode, thousandths of a unit
 	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the 64 sources and the unused record 64)
 	inline constexpr std::uint32_t kPointPairs = 64;            // (53s) TracePointLightsCS kPairRecords (= RayTracingPointLights::kPairRays)
-	// (R6, spec-r6-r8 2.3 "lights past the table also read R") Under the header's kFamLightSelection the wall-test area (deleted from the new
-	// arm) holds the GROUP-ONLY sources: the valid lights past the table, strongest first, full GpuSource records (keep byte = presence, strength
-	// byte 0), passed in PointLightInput::pairs. They never take a slot (no PLIdx id, no tag source, no denoiser history); they join the ratio
-	// group (weight p C) and its CDF pick. Their count is the header record's PosRadius.x (uint bits, 0 - kPointGroupRecords). The trace's
-	// PL_R6 variant has no wall test. TracePointLightsCS / RayLibFamilies.hlsli kFamGroupRecord / kFamGroupRecords.
-	inline constexpr std::uint32_t kPointGroupRecord = kPointPairRecord;  // 65
-	inline constexpr std::uint32_t kPointGroupRecords = kPointPairs;      // 64
 	inline constexpr std::uint32_t kPointOpeningProbeRecord = 129;  // (53am) TracePointLightsCS kOpeningProbeBase (after the wall tests)
 	inline constexpr std::uint32_t kPointOpeningProbes = 2;         // (53am) TracePointLightsCS kOpeningProbeSlots (= BeamOpening kProbeSlots)
 	inline constexpr std::uint32_t kPointOpeningRecord = 131;       // (53am) TracePointLightsCS kOpeningRecordBase (+ the source slot)
@@ -584,7 +579,14 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kPointHeaderRecord = kPointOpeningRecord + kPointOpenings;  // 195
 	inline constexpr std::uint32_t kPointFamilyRecords = 1;
 	static_assert(kPointHeaderRecord == 195);
-	inline constexpr std::uint32_t kPointSourceBufferBytes = (kPointHeaderRecord + kPointFamilyRecords) * 64;  // (53am) + the opening probes / records (R6 / R7) + the family header
+	// (R6, spec-r6-r8 2.3 "lights past the table also read R") After the header, under its kFamLightSelection: the GROUP-ONLY sources, every light the
+	// frame lists that has no entry in the table, strongest first, full GpuSource records (keep byte = presence, strength byte 0):
+	// PointLightInput::group. They never take a slot (no PLIdx id, no tag source, no denoiser history); they join the ratio group and its CDF pick.
+	// Their count is the header record's PosRadius.x (uint bits). RayLibFamilies.hlsli kFamGroupRecord / kFamGroupRecords (same numbers).
+	inline constexpr std::uint32_t kPointGroupRecord = kPointHeaderRecord + kPointFamilyRecords;  // 196
+	inline constexpr std::uint32_t kPointGroupRecords = 1024;  // as many lights as Light Limit Fix can hand to Lighting (its MAX_LIGHTS): none that lights a surface is left out
+	static_assert(kPointGroupRecord == 196);
+	inline constexpr std::uint32_t kPointSourceBufferBytes = (kPointGroupRecord + kPointGroupRecords) * 64;  // (53am) + the opening probes / records (R6 / R7) + the family header + the group
 
 	/// (49b) RT fog (TraceFogCS root constants b0, 48 DWORDs): the volumetric fog's near froxel grid seen from this frame's camera.
 	struct FogTraceConstants
