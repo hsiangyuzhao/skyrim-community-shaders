@@ -16,14 +16,14 @@ namespace RayTracingScene
 /**
  * @brief (45i, RT characters) Skinned characters for the ray-traced sun shadows.
  *
- * Off (both switches off, the default) nothing here runs and the scene is exactly 45h's.
+ * With Characters off (or no skinning) the characters are met all the same and none is taken: their shapes have their reason in the roll.
  *
  * Which actors: every one with a loaded 3D inside the traced area (the captured cells), as far as the skinning memory goes (Backend kSkinBudgetBytes;
  * RayTracingSceneTable::Admit: the player, then those a ray of the frame may meet, then the nearer; who lacks what is named). Their
  * third-person 3D (also for the player in first person: that model is the one the game casts the shadow with). And the world objects with skinned
  * shapes the scene names (Scene::SkinnedRefs): banners, chains, books.
  *
- * Which shapes: what the scene table takes (SceneTable.h Classify), of everything under the actor's 3D; the others have their reason in the roll:
+ * Which shapes: what the scene table takes (SceneTable.h Judge), of everything under the actor's 3D; the others have their reason in the roll:
  *  - skinned BSTriShape / BSDynamicTriShape (body, head, clothes, armour): vertices, bone indices
  *    and weights from the skin partition's CPU copy (dismembered partitions left out); a
  *    BSDynamicTriShape (the face) takes its morphed positions once, when captured;
@@ -171,15 +171,11 @@ namespace RayTracingCharacters
 		/// Process exit: the game's objects are not released (its memory manager may be gone already).
 		~Characters();
 
-		/// a_physics: HDT-SMP / HDT-PE parts (capes, skirts); a_hair (45j): hair, split from the physics
-		/// parts; a_alpha: alpha-tested parts with their cut-out (the alpha pipeline exists);
-		/// a_firstPersonPlayer (45j): the player is traced in first person too (off: in first person it stays
-		/// in the shadow map). A change of the first three drops everything (next Update).
+		/// (45j) The player is traced in first person too (off: in first person it stays in the shadow map).
 		/// (46m, always since 47m) The per-actor reads run on a few read lanes (joined before anything uses them); an
 		/// actor's 3D is scanned in full only when it may have changed (equip, a new actor) and every kRescanFrames
 		/// frames, the known shapes are checked every frame; an actor's opaque shapes are one merged BLAS.
-		/// (47p) a_dropTiny: tiny face parts (eyes, brows, mouth) are not traced (a change drops everything, like the first three).
-		void Configure(bool a_physics, bool a_hair, bool a_alpha, bool a_firstPersonPlayer, bool a_dropTiny);
+		void SetFirstPersonPlayer(bool a_on) { firstPersonPlayer_ = a_on; }
 		/// (47p) Bone matrices within float noise of the ones the traced BLAS holds count as a still pose (no re-skinning).
 		void SetBonesTolerant(bool a_on) { bonesTolerant_ = a_on; }
 		/// (49m) "Refresh Changed Character Shapes": a sparse vertex sample per skinned / face shape on each full scan; a changed one is re-captured
@@ -257,8 +253,10 @@ namespace RayTracingCharacters
 		/// still at the place left, so the loading pump passes the player's position).
 		void Update(RayTracingRT::Backend& a_backend, const float a_rect[4], double a_budgetMs = 1.0, std::uint32_t a_maxCaptures = 6,
 			const RE::NiPoint3* a_eye = nullptr);
-		/// The world objects whose skinned shapes the next Update takes (Scene::SkinnedRefs), the characters the scene met (Scene::LoadedActors) and the scene's switches; a_actors false: these alone (Characters off).
-		void SetWorld(std::vector<RayTracingScene::SkinnedRef> a_refs, std::vector<RE::NiPointer<RE::TESObjectREFR>> a_loadedActors, const RayTracingSceneTable::Switches& a_switches, const RayTracingSceneTable::KindSwitches& a_kinds, bool a_actors);
+		/// What the next Update takes: the world objects with skinned shapes (Scene::SkinnedRefs), the characters the scene met (Scene::LoadedActors), and the
+		/// state the scene table judges their shapes by (a change judges them anew: SceneTable.h Judge). With Characters off, or without the skinning, the
+		/// characters are met all the same: their shapes have their reason in the roll.
+		void SetWorld(std::vector<RayTracingScene::SkinnedRef> a_refs, std::vector<RE::NiPointer<RE::TESObjectREFR>> a_loadedActors, const RayTracingSceneTable::State& a_state);
 		/// This frame's draws (retiring ones too) and their bone matrices.
 		void CollectDraws(std::vector<RayTracingRT::SkinDraw>& o_draws, std::vector<float>& o_bones) const;
 		/// (46e) The characters of the last CollectDraws: reference -> key (SkinDraw::owner, 1..), sorted by pointer.
@@ -350,6 +348,7 @@ namespace RayTracingCharacters
 			RayTracingRT::AlphaTexture texture = RayTracingRT::kInvalidAlphaTexture;
 			std::uint32_t info = RayTracingRT::kInvalidAlphaInfo;
 			std::uint16_t material = RayTracingRT::kNoMaterial;  // (48g) Capture Materials: its diffuse texture (per NPC for faces)
+			std::uint8_t also = 0;          // RayTracingSceneTable::Also
 			bool registered = false;
 			bool held = false;              // its entry in the roll (RayTracingSceneTable::Roll)
 			bool drawable = false;          // in the TLAS (an alpha part only once its texture is ready)
@@ -433,7 +432,8 @@ namespace RayTracingCharacters
 			bool world = false;  // a world object: its skinned shapes alone, no character key, a BLAS per shape
 			std::vector<std::unique_ptr<Shape>> shapes;
 			std::vector<std::unique_ptr<Shape>> retiringShapes;  // not traced any more, released in EndFrame
-			RayTracingSceneTable::Kind kind;  // a world object: its reference's kind (its switch: RayTracingSceneTable::WithKind)
+			RayTracingSceneTable::Kind kind;  // whose shapes they are (RayTracingSceneTable::Judge)
+			RayTracingSceneTable::Why off = RayTracingSceneTable::Why::None;  // why none of its shapes is taken, whatever they are (WholeOff)
 			ankerl::unordered_dense::map<std::uint64_t, RayTracingSceneTable::Why> refused;  // signatures of shapes judged and not taken, and why (counted once)
 			ankerl::unordered_dense::map<std::uint64_t, RayTracingSceneTable::Room> sizes;   // what a shape took or needs, by signature (measured)
 			std::vector<std::pair<RE::NiPointer<RE::BSGeometry>, RayTracingSceneTable::Why>> left;  // shapes met and not traced: their entries in the roll
@@ -561,18 +561,13 @@ namespace RayTracingCharacters
 		mutable std::vector<std::pair<const void*, std::uint32_t>> owners_;  // (46e) CollectDraws
 		mutable float collectMs_ = 0.0f;  // (46m)
 		std::atomic<bool> flushRequested_{ false };
-		bool physics_ = false;
-		bool hair_ = false;               // (45j)
 		bool firstPersonPlayer_ = false;  // (45j)
-		bool alpha_ = false;
-		bool dropTiny_ = false;  // (47p)
 		bool bonesTolerant_ = false;  // (47p) "Ray tracing: ignore bone noise"
 		bool strictAlpha_ = true;     // (49h)
 		bool refreshShapes_ = true;   // (49m)
 		std::vector<RayTracingScene::SkinnedRef> world_;
-		RayTracingSceneTable::Switches worldSwitches_{};
-		RayTracingSceneTable::KindSwitches worldKinds_;
-		bool actorsWanted_ = true;
+		RayTracingSceneTable::State state_;
+		bool worldStale_ = false;  // the state changed for the placed objects: entered anew
 		float bodyOnlyDistance_ = 0.0f;  // (47q) 0 = no limit
 		bool materials_ = false;         // (48g)
 		std::uint32_t stillReused_ = 0;  // (45n)

@@ -23,7 +23,7 @@
  *    superset moves each frustum plane out to the ball's support. Beam / aimed sources (interiors only) make it everything;
  *  - kAnywhere: a reflection ray goes any way from its pixel, and from what it hits rays go to the sun and to lamps.
  *
- * A new kind of ray is a new row of kRayKinds: the rows are checked against Rays below, and tools\scene_exits.pl checks that every trace shader is named.
+ * A new kind of ray is a new row of kRayKinds: the rows are checked against Rays below, and tools\scene_table_test checks that every trace shader is named.
  */
 namespace RayTracingRelevance
 {

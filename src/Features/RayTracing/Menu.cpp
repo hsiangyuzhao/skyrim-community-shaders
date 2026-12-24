@@ -598,8 +598,10 @@ void RayTracing::DrawObjectRows()
 			RtErrorLine("Sway in RT Shadows was switched off automatically", windOffReason);
 		ImGui::Unindent();
 	}
-	row("Cut-outs", settings.Cutouts, "Fences, grilles, static (non-animated) banners and other non-plant cut-outs (default: Shadow map).",
+	row("Cut-outs", settings.Cutouts, "Fences, grilles, banners and flags (moved by bones or not), hanging signs and other non-plant cut-outs, except of doors and loose items (Objects) (default: Shadow map).",
 		"Ray traced: traced with their cut-out (the holes stay lit). (47h) Blended-only shapes with a fully opaque material (an arch, a trellis) are traced as cut-outs at half alpha.");
+	if ((settings.Cutouts || settings.Foliage != 0) && !LampCutouts(false))
+		ImGui::TextDisabled("Outdoors the point lights' rays pass through leaves and cut-outs (Point Lights: quality); the sun's and RT AO's do not.");
 	row("Characters", settings.Characters, "The player and nearby NPCs and creatures: body, clothes, armour, weapons (default: Ray traced).",
 		"Every loaded character inside the ray-traced area, posed every frame, as far as their memory budget goes (who is left out: Diagnostics).");
 	{

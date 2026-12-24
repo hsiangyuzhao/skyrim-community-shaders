@@ -68,7 +68,13 @@ namespace RayTracingSceneTable
 	Standing Roll::Find(Id a_shape) const
 	{
 		const auto it = entries_.find(a_shape);
-		return it != entries_.end() ? it->second.Now() : Standing{};
+		return it != entries_.end() ? NowOf(it->second) : Standing{};
+	}
+
+	void Roll::SetLampCutouts(bool a_on)
+	{
+		changed_ = changed_ || a_on != lampCutouts_;
+		lampCutouts_ = a_on;
 	}
 
 	void Roll::Publish(std::uint32_t a_frame)
@@ -78,7 +84,7 @@ namespace RayTracingSceneTable
 			auto standings = std::make_shared<View::Map>();
 			standings->reserve(entries_.size());
 			for (const auto& [shape, entry] : entries_)
-				standings->emplace(shape, entry.Now());
+				standings->emplace(shape, NowOf(entry));
 			view->standings_ = std::move(standings);
 			changed_ = false;
 		} else

@@ -1281,7 +1281,7 @@ namespace RayTracingScene
 		return RayTracingSceneCore::AcquireTerrain(a_backend, switches, layers, RayTracingSceneCore::TerrainTint(&a_land.colors[a_quad][0][0]), pad);
 	}
 
-	RayTracingSceneTable::Answer Scene::Judge(RE::BSGeometry* a_geometry, const RayTracingSceneTable::Switches& a_switches)
+	RayTracingSceneTable::Answer Scene::Judge(RE::BSGeometry* a_geometry, const RayTracingSceneTable::Kind& a_owner, const RayTracingSceneTable::State& a_on)
 	{
 		const auto& runtime = a_geometry->GetGeometryRuntimeData();
 		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
@@ -1325,7 +1325,7 @@ namespace RayTracingScene
 			bool Physics() const { return false; }
 			bool FacePart() const { return false; }
 		};
-		return RayTracingSceneTable::Classify(facts, a_switches, Reads{ a_geometry, lighting, facts.skinned });
+		return RayTracingSceneTable::Judge(facts, a_owner, a_on, Reads{ a_geometry, lighting, facts.skinned });
 	}
 
 
@@ -1444,7 +1444,7 @@ namespace RayTracingScene
 	{
 		// The table's answer for a shape the walk met, and its entry in the roll when it is not taken here.
 		using RayTracingSceneTable::Why;
-		auto answer = RayTracingSceneTable::WithKind(Judge(a_met.geometry, TableSwitches()), a_kind, KindSwitchesOf());
+		auto answer = Judge(a_met.geometry, a_kind, TableState());
 		Count(answer);
 		if (a_met.hiddenBy) {
 			if (io_hidden.empty() || io_hidden.back().get() != a_met.hiddenBy)
@@ -1453,7 +1453,7 @@ namespace RayTracingScene
 			answer.why = RayTracingSceneTable::NotDrawn(true, false);  // taken when it shows (Unhidden)
 		}
 		if (OnSkinPath(answer))
-			Leave(io_left, a_met.geometry, answer.cls, Why::SkinningOff);  // the characters' path has its entry from here on, while it runs
+			Leave(io_left, a_met.geometry, answer.cls, Why::Building);  // the characters' path says from here on what becomes of it
 		else if (!answer.Traced())
 			Leave(io_left, a_met.geometry, answer.cls, answer.why);
 		return answer;
@@ -1674,6 +1674,7 @@ RE::BSGeometry* a_geometry)
 	{
 		using RayTracingSceneTable::Why;
 		auto cls = a_answer.cls;
+		auto also = a_answer.also;
 		if (a_answer.Cutout()) {
 			// (45h) Traced with its cut-out; if that is not possible the table answers for it without one.
 			// (S1.1b; review SF2: the filter reads the accept decision's value) (S1.2 review S3) the record first; (S6) the reference and root
@@ -1682,18 +1683,19 @@ RE::BSGeometry* a_geometry)
 			if (CaptureAlphaShape(a_backend, a_shape, a_allowNewMeshes, record, o_shape)) {
 				AddRecord(a_shape, std::move(record));
 				o_shape.foliage = a_answer.plant;
+				o_shape.also = a_answer.also;
 				RayTracingSceneTable::TheRoll().Hold(a_shape, cls, Why::Building);
 				return true;
 			}
 			o_why = captureWhy_;
-			const auto judged = Judge(a_shape, TableSwitches(false));
-			const auto solid = RayTracingSceneTable::WithKind(judged, a_kind, KindSwitchesOf());
+			const auto solid = Judge(a_shape, a_kind, TableState(false));
 			if (!solid.Traced()) {
-				if (judged.Traced())
+				if (solid.why == Why::KindOff)
 					o_why = solid.why;
 				return false;
 			}
 			cls = solid.cls;
+			also = solid.also;
 		}
 		auto* data = a_shape->GetGeometryRuntimeData().rendererData;
 		const auto& counts = a_shape->GetTrishapeRuntimeData();
@@ -1715,6 +1717,7 @@ RE::BSGeometry* a_geometry)
 		}
 		o_shape = ObjectShape{};
 		o_shape.geometry = RE::NiPointer<RE::BSGeometry>(a_shape);
+		o_shape.also = also;
 		o_shape.key = key;
 		o_shape.blas = it->second.blas;
 		o_shape.twoSided = IsTwoSided(a_shape);  // (46g)
@@ -1833,7 +1836,7 @@ RE::BSGeometry* a_geometry)
 		return true;
 	}
 
-	void Scene::Settle(const RayTracingRT::Backend& a_backend, ObjectShape& a_shape, bool a_forward)
+	void Scene::Settle(const RayTracingRT::Backend& a_backend, ObjectShape& a_shape)
 	{
 		using RayTracingSceneTable::Why;
 		auto& roll = RayTracingSceneTable::TheRoll();
@@ -1848,9 +1851,7 @@ RE::BSGeometry* a_geometry)
 		                                                                                              Why::None;
 		const bool traced = a_shape.shown && a_shape.away == Why::None;
 		if (traced && !a_shape.registered) {
-			// (45j) Foliage "Both": traced, and still drawn into the cascades (the darker of both wins).
-			namespace Also = RayTracingSceneTable::Also;
-			roll.Trace(geometry, static_cast<std::uint8_t>((a_shape.foliage && config_.foliage == FoliageMode::Both ? Also::kCascades : 0) | (a_forward ? Also::kForward : 0)));
+			roll.Trace(geometry, a_shape.also);
 			a_shape.registered = true;
 		} else if (!traced && a_shape.registered) {
 			roll.Untrace(geometry, a_shape.away);
@@ -1932,8 +1933,7 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 		stats_.objects.registeredShapes = 0;
 		for (auto& object : objects_) {
 			for (auto& shape : object->shapes) {
-				// (47z) The forward cascades may keep it: not foliage, not trees and plants.
-				Settle(a_backend, shape, !shape.foliage && object->kind != ObjectKind::Tree);
+				Settle(a_backend, shape);
 				if (shape.registered)
 					++stats_.objects.registeredShapes;
 			}
@@ -1961,7 +1961,7 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 	bool Scene::Gather(RayTracingRT::Backend& a_backend, Cell& a_cell, std::int64_t a_deadline)
 	{
 		gatherBackend_ = &a_backend;
-		gatherInterior_ = a_cell.interior;  // (46c) window masks with their cut-out (TableSwitches)
+		gatherInterior_ = a_cell.interior;  // (46c) window masks with their cut-out (TableState)
 		const std::int64_t start = Qpc();
 		auto& skipped = stats_.skipped;
 
@@ -2318,7 +2318,7 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 				cell->shown = true;  // (46g) else at HandOff
 			if (built && cell->shown && !cell->filterRegistered) {
 				for (const auto& geometry : cell->geometries)
-					RayTracingSceneTable::TheRoll().Trace(geometry.get(), RayTracingSceneTable::Also::kForward);  // (47z)
+					RayTracingSceneTable::TheRoll().Trace(geometry.get(), RayTracingSceneTable::AlsoOf({ Follow::Baked }, false, false));
 				cell->filterRegistered = true;
 			}
 			if (built && cell->replaces) {
@@ -2327,7 +2327,7 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 			}
 			// (45h) The cell's alpha shapes, each once its BLAS and texture are ready (then traced).
 			for (auto& shape : cell->ownShapes) {
-				Settle(a_backend, shape, !shape.foliage);  // (47z) a non-foliage cut-out may stay in the forward cascades
+				Settle(a_backend, shape);
 			}
 		}
 		if (!replaced.empty()) {
@@ -2619,34 +2619,38 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 			auto* parent = ref ? ref->GetParentCell() : nullptr;
 			const bool persistentCell = parent && parent == sky;
 			const Cell* square = ref ? CapturedCellOf(ref) : nullptr;
+			using RayTracingSceneTable::Verdict;
 			const auto standing = roll.Find(geometry);
-			MissReason bucket = BucketOf(standing.cls);
+			const bool actor = ref && FollowOf(ref) == Follow::Actor;
+			MissReason bucket = actor ? MissReason::Character : BucketOf(standing.cls);
 			std::string verdict = RayTracingSceneTable::Text(standing.why);
 			bool pending = false;
 			if (!ref) {
 				bucket = MissReason::NoOwner;
 				verdict = "no owning reference found (not part of a placed object)";
-			} else if (FollowOf(ref) == Follow::Actor) {
-				bucket = MissReason::Character;
-			} else if (standing.why == Why::NotSeen) {
-				if (!square) {
-					bucket = persistentCell ? MissReason::PersistentUnmatched : MissReason::NeverCaptured;
-					verdict = persistentCell ? "persistent reference whose square has no captured cell" : "its cell is not captured";
-				} else if (square->gathering || square->replacing || !cellRefs_.empty() || missAsked_.insert(geometry).second) {
-					// Its cell is being captured, or its reference is taken (again) now; judged when that does not take it either.
-					pending = true;
-					if (!square->gathering && !objectIndex_.contains(ref))
-						loaded_.push_back(RE::NiPointer<RE::TESObjectREFR>(ref));
-				} else {
-					bucket = root != ref->Get3D() ? MissReason::RootMismatch : MissReason::NeverCaptured;
-					verdict = root != ref->Get3D() ? "it hangs under other 3D than its reference's" : "the reference's 3D was walked and this shape was not met";
+			} else if (standing.why == Why::NotSeen && !square) {
+				bucket = persistentCell ? MissReason::PersistentUnmatched : MissReason::NeverCaptured;
+				verdict = persistentCell ? "persistent reference whose square has no captured cell" : "its cell is not captured";
+			} else {
+				// THE check by the result (VerdictOf). Changing: its structure is being built (it goes on being asked), its cell is being captured, or it was
+				// noted a moment ago (the walks and scans have their turn; one the scene never met is taken once more meanwhile).
+				constexpr std::uint32_t kMissSettles = 120;
+				const bool building = standing.Traced() || standing.why == Why::Building || standing.why == Why::HeldBack;
+				const auto [asked, first] = missAsked_.try_emplace(geometry, currentFrame_);
+				const bool changing = building || currentFrame_ - asked->second < kMissSettles || (square && (square->gathering || square->replacing)) || !cellRefs_.empty();
+				const auto found = standing.Traced() ? Verdict::Pending : RayTracingSceneTable::VerdictOf(standing, changing);  // (traced: since the game drew it)
+				pending = found == Verdict::Pending;
+				if (pending && first && standing.why == Why::NotSeen && !actor && !square->gathering && !objectIndex_.contains(ref))
+					loaded_.push_back(RE::NiPointer<RE::TESObjectREFR>(ref));
+				if (found == Verdict::Unanswered) {
+					const bool other3D = root != ref->Get3D();
+					bucket = other3D && !actor ? MissReason::RootMismatch : MissReason::NoAnswer;
+					verdict = other3D ? "it hangs under other 3D than its reference's" : std::format("no answer: '{}', and the game draws it", verdict);
+				} else if (!actor && standing.why == Why::KindOff) {
+					bucket = MissReason::ByChoice;
+				} else if (!actor && standing.why >= Why::CutoutUnread && standing.why <= Why::Budget) {
+					bucket = MissReason::ShapeSkipped;
 				}
-			} else if (standing.Traced() || standing.why == Why::Building || standing.why == Why::HeldBack || standing.why == Why::Hidden || standing.why == Why::InactiveBranch) {
-				pending = true;  // being built, or it changed since the game drew it
-			} else if (standing.why == Why::KindOff) {
-				bucket = MissReason::ByChoice;
-			} else if (standing.why >= Why::CutoutUnread && standing.why <= Why::Budget) {
-				bucket = MissReason::ShapeSkipped;
 			}
 
 			if (pending) {

@@ -596,24 +596,14 @@ namespace RayTracingCharacters
 		new std::vector<std::unique_ptr<Actor>>(std::move(retiring_));
 	}
 
-	void Characters::Configure(bool a_physics, bool a_hair, bool a_alpha, bool a_firstPersonPlayer, bool a_dropTiny)
-	{
-		if (a_physics != physics_ || a_hair != hair_ || a_alpha != alpha_ || a_dropTiny != dropTiny_)
-			RequestFlush();
-		dropTiny_ = a_dropTiny;  // (47p)
-		physics_ = a_physics;
-		hair_ = a_hair;
-		alpha_ = a_alpha;
-		firstPersonPlayer_ = a_firstPersonPlayer;
-	}
-
-	void Characters::SetWorld(std::vector<RayTracingScene::SkinnedRef> a_refs, std::vector<RE::NiPointer<RE::TESObjectREFR>> a_loadedActors, const RayTracingSceneTable::Switches& a_switches, const RayTracingSceneTable::KindSwitches& a_kinds, bool a_actors)
+	void Characters::SetWorld(std::vector<RayTracingScene::SkinnedRef> a_refs, std::vector<RE::NiPointer<RE::TESObjectREFR>> a_loadedActors, const RayTracingSceneTable::State& a_state)
 	{
 		loadedActors_ = std::move(a_loadedActors);
 		world_ = std::move(a_refs);
-		worldSwitches_ = a_switches;
-		worldKinds_ = a_kinds;
-		actorsWanted_ = a_actors;
+		if (!a_state.SameForCharacters(state_))
+			RequestFlush();
+		worldStale_ = worldStale_ || a_state != state_;
+		state_ = a_state;
 	}
 
 	void Characters::NoteEquip(const void* a_reference)
@@ -673,8 +663,11 @@ namespace RayTracingCharacters
 			same = same && at < a_actor.left.size() && a_actor.left[at].first.get() == found.geometry && a_actor.left[at].second == now.back().second;
 			++at;
 		}
-		if (same && at == a_actor.left.size())
+		if (same && at == a_actor.left.size()) {
+			for (const auto& [geometry, why] : a_actor.left)
+				roll.Set(geometry.get(), why);  // (the scene's entry of a world object may have been made anew)
 			return;
+		}
 		std::vector<std::pair<RE::NiPointer<RE::BSGeometry>, Why>> next;
 		next.reserve(now.size());
 		for (const auto& [geometry, why] : now) {
@@ -688,7 +681,7 @@ namespace RayTracingCharacters
 	void Characters::ReleaseActor(RayTracingRT::Backend& a_backend, Actor& a_actor)
 	{
 		// (a world object's shapes keep the scene's entry)
-		const auto left = a_actor.world ? RayTracingSceneTable::Why::SkinningOff : RayTracingSceneTable::Why::None;
+		const auto left = a_actor.world ? RayTracingSceneTable::Why::Building : RayTracingSceneTable::Why::None;
 		DropLeft(a_actor, left);
 		for (auto* shapes : { &a_actor.shapes, &a_actor.retiringShapes }) {
 			for (auto& shape : *shapes)
@@ -1029,7 +1022,7 @@ namespace RayTracingCharacters
 					kind += ", face";
 				if (shape->remappedVertices > 0)  // (54j)
 					kind += std::format(", bones read differently by the old rule ({} of {} vertices)", shape->remappedVertices, shape->vertices);
-				const char* state = "TRACED";
+				const char* state = RayTracingSceneTable::TheRoll().Find(shape->geometry.get()).Lamps() ? "TRACED" : "TRACED, but not by the point lights (their quality leaves cut-outs out outdoors)";
 				if (actor->bodyOnly && !shape->BodyPart())
 					state = "left out: a part of a far character";
 				else if (!shape->registered)
@@ -1098,6 +1091,8 @@ namespace RayTracingCharacters
 			// (49m) Refresh Changed Character Shapes: the vertex sample of the shapes already captured (a new one is sampled at its capture).
 			Found entry{ geometry, 0, 0 };
 			entry.why = RayTracingSceneTable::NotDrawn(a_met.hiddenBy != nullptr, a_met.inactive);
+			if (entry.why == RayTracingSceneTable::Why::None)
+				entry.why = a_actor.off;
 			entry.billboard = a_met.billboard;
 			if (a_content && entry.why == RayTracingSceneTable::Why::None && std::any_of(a_actor.shapes.begin(), a_actor.shapes.end(), [&](const std::unique_ptr<Shape>& a_shape) { return a_shape->geometry.get() == geometry; }))
 				entry.content = ContentHash(geometry, entry.samples, &entry.face);  // (53k) + the decoded sample
@@ -1496,19 +1491,13 @@ namespace RayTracingCharacters
 			return tiny = RayTracingShapeClass::LegacyTinyFace(classFacts, strictAlpha_);
 		};
 		RayTracingSceneTable::Facts tableFacts;
-		tableFacts.character = true;
 		tableFacts.type = static_cast<std::uint8_t>(a_geometry->GetType().get());
 		tableFacts.lighting = lighting != nullptr;
 		tableFacts.shaderFlags = lighting ? static_cast<std::uint64_t>(lighting->flags.underlying()) : 0;
 		tableFacts.skinned = runtime.skinInstance != nullptr;
 		tableFacts.alphaTest = alphaTested;
 		tableFacts.alphaBlend = alphaProperty && alphaProperty->GetAlphaBlending();
-		RayTracingSceneTable::Switches switches;
-		switches.hair = hair_;
-		switches.physics = physics_;
-		switches.characterCutouts = alpha_ && a_backend.SkinAlphaAvailable();
-		switches.dropFaceParts = dropTiny_;
-		const auto answer = a_actor.world ? RayTracingSceneTable::WithKind(RayTracingScene::Scene::Judge(a_geometry, worldSwitches_), a_actor.kind, worldKinds_) : RayTracingSceneTable::Classify(tableFacts, switches, reads);
+		const auto answer = a_actor.world ? RayTracingScene::Scene::Judge(a_geometry, a_actor.kind, state_) : RayTracingSceneTable::Judge(tableFacts, a_actor.kind, state_, reads);
 		if (!OnSkinPath(answer)) {
 			using RayTracingSceneTable::Why;
 			o_why = answer.Traced() ? Why::GeometryUnread : answer.why;
@@ -1537,6 +1526,7 @@ namespace RayTracingCharacters
 		auto shape = std::make_unique<Shape>();
 		shape->geometry = RE::NiPointer<RE::BSGeometry>(a_geometry);
 		shape->signature = a_signature;
+		shape->also = answer.also;
 		{
 			auto& record = shape->record;
 			record.recordId = ++recordSerial_;
@@ -1758,12 +1748,12 @@ namespace RayTracingCharacters
 				churnWindowStart_ = start;
 			}
 		}
-		if (flushRequested_.exchange(false))
+		if (flushRequested_.exchange(false)) {
+			auto world = std::move(world_);
+			auto loaded = std::move(loadedActors_);
 			ReleaseAll(a_backend);
-		if (!a_backend.SkinAvailable()) {
-			if (!Empty())
-				ReleaseAll(a_backend);
-			return;
+			world_ = std::move(world);  // what SetWorld gave for this Update stays
+			loadedActors_ = std::move(loaded);
 		}
 		++frame_;
 
@@ -1786,9 +1776,8 @@ namespace RayTracingCharacters
 				candidates.push_back(a_actor);
 		};
 		auto* player = RE::PlayerCharacter::GetSingleton();
-		if (actorsWanted_)
-			consider(player);
-		if (auto* processLists = actorsWanted_ ? RE::ProcessLists::GetSingleton() : nullptr) {
+		consider(player);
+		if (auto* processLists = RE::ProcessLists::GetSingleton()) {
 			for (auto& handle : processLists->highActorHandles) {
 				auto actor = handle.get();
 				if (actor)
@@ -1796,8 +1785,7 @@ namespace RayTracingCharacters
 			}
 		}
 		for (const auto& ref : loadedActors_)  // those of no high process too: the dead, the far
-			if (actorsWanted_)
-				consider(ref->As<RE::Actor>());
+			consider(ref->As<RE::Actor>());
 		stats_.inRange = static_cast<std::uint32_t>(candidates.size());
 
 		// The world objects with skinned shapes, whatever their distance: their 3D now.
@@ -1813,7 +1801,7 @@ namespace RayTracingCharacters
 				auto* ref = actor->ref.get();
 				if (actor->world) {
 					const auto it = worldNow.find(ref);
-					if (it != worldNow.end() && it->second == actor->root.get()) {
+					if (it != worldNow.end() && it->second == actor->root.get() && !worldStale_) {
 						worldNow.erase(it);
 						if (keep != a)
 							actors_[keep] = std::move(actor);
@@ -1839,14 +1827,16 @@ namespace RayTracingCharacters
 				}
 			}
 			actors_.resize(keep);
+			worldStale_ = false;
 		}
-		auto enter = [&](RE::NiPointer<RE::TESObjectREFR> a_ref, RE::NiPointer<RE::NiAVObject> a_root, bool a_player, bool a_world, const RayTracingSceneTable::Kind& a_kind = {}) {
+		auto enter = [&](RE::NiPointer<RE::TESObjectREFR> a_ref, RE::NiPointer<RE::NiAVObject> a_root, bool a_player, const RayTracingSceneTable::Kind& a_kind) {
 			auto entry = std::make_unique<Actor>();
 			entry->ref = std::move(a_ref);
 			entry->root = std::move(a_root);
 			entry->player = a_player;
-			entry->world = a_world;
+			entry->world = !a_kind.Character();
 			entry->kind = a_kind;
+			entry->off = RayTracingSceneTable::WholeOff(a_kind, true, state_);
 			if (++actorSerial_ == 0)
 				++actorSerial_;  // (46m) never 0 (0 = no merged BLAS)
 			entry->serial = actorSerial_;
@@ -1855,10 +1845,10 @@ namespace RayTracingCharacters
 		};
 		for (RE::Actor* actorPtr : candidates)
 			if (seen.contains(actorPtr))
-				enter(RE::NiPointer<RE::TESObjectREFR>(actorPtr), RE::NiPointer<RE::NiAVObject>(actorPtr->Get3D(false)), actorPtr == player, false);
+				enter(RE::NiPointer<RE::TESObjectREFR>(actorPtr), RE::NiPointer<RE::NiAVObject>(actorPtr->Get3D(false)), actorPtr == player, { RayTracingSceneTable::Follow::Actor });
 		for (const auto& entry : world_)
 			if (worldNow.contains(entry.ref.get()))  // not tracked yet
-				enter(entry.ref, entry.root, false, true, entry.kind);
+				enter(entry.ref, entry.root, false, entry.kind);
 		// (46m) Equip / unequip since the last frame: those actors' 3D is scanned in full for the next frames.
 		{
 			std::vector<const void*> equipped;
@@ -2306,7 +2296,7 @@ namespace RayTracingCharacters
 		// 5. Caster filter: a shape leaves the sun cascades once it is traced.
 		const std::int64_t filterStart = Qpc();
 		stats_.worldObjects = static_cast<std::uint32_t>(std::count_if(actors_.begin(), actors_.end(), [](const auto& a_actor) { return a_actor->world; }));
-		stats_.actors = static_cast<std::uint32_t>(actors_.size()) - stats_.worldObjects;
+		stats_.actors = static_cast<std::uint32_t>(std::count_if(actors_.begin(), actors_.end(), [](const auto& a_actor) { return !a_actor->world && a_actor->off == RayTracingSceneTable::Why::None; }));
 		stats_.worldTraced = 0;
 		stats_.shapes = stats_.registered = stats_.skinnedShapes = stats_.rigidShapes = stats_.physicsShapes = stats_.alphaShapes = 0;
 		stats_.vertices = 0;
@@ -2354,7 +2344,7 @@ namespace RayTracingCharacters
 					}
 				} else {
 					if (!shape->registered && ready) {
-						roll.Trace(shape->geometry.get(), actor->world ? RayTracingSceneTable::Also::kForward : RayTracingSceneTable::Also::kCharacter);
+						roll.Trace(shape->geometry.get(), shape->also);
 						shape->registered = true;
 					} else if (!shape->registered)
 						roll.Set(shape->geometry.get(), Why::Building);
@@ -2481,6 +2471,8 @@ namespace RayTracingCharacters
 			RayTracingCharacterCore::AddDraw(shape, actor, a_npc, a_owner, o_draws, o_bones);
 		};
 		for (const auto& actor : actors_) {
+			if (actor->off != RayTracingSceneTable::Why::None)
+				continue;  // met for the roll alone
 			// (46e) One key per reference.
 			const void* ref = actor->ref.get();
 			std::uint32_t owner = 0;
@@ -2650,7 +2642,7 @@ const Actor& a_actor, double o_lo[2][3], double o_hi[2][3])
 		double oc[3]{};
 		double orad = 0.0;
 		for (const auto& actor : actors_) {
-			if (!actor || !actor->root || actor->world)
+			if (!actor || !actor->root || actor->world || actor->off != RayTracingSceneTable::Why::None)
 				continue;
 			const auto& bound = actor->root->worldBound;
 			const auto& translate = actor->root->world.translate;

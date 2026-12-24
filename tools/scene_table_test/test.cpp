@@ -1,16 +1,21 @@
 // Offline check of src/Features/RayTracing/SceneTable.h (the plugin's own file): the class of every shape of recorded captures against the game's
-// light-shadow rule, and the roll under random sequences. No game, no device.
-//   run.sh <output folder> <capture folder>...
+// light-shadow rule, every state of the switches and of what is switched off by itself against every kind of object, the shapes the game draws that have no
+// answer, the shaders' masks, and the roll under random sequences. No game, no device.
+//   run.sh <output folder> <capture folder>...          TABLE_21E: the tree has 21e7a0459's rules (what its callers did is written in Old21e below)
+#include "Features/RayTracing/Relevance.h"
 #include "Features/RayTracing/SceneTable.h"
 #include "Features/RayTracing/ShapeClassify.h"
 
 #include <nlohmann/json.hpp>
 
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <random>
 #include <set>
+#include <regex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -19,6 +24,7 @@ using json = nlohmann::json;
 namespace T = RayTracingSceneTable;
 namespace F = T::ShaderFlag;
 using T::Class;
+using T::Follow;
 using T::Why;
 
 namespace
@@ -26,9 +32,23 @@ namespace
 	int g_failures = 0;
 	void Fail(const std::string& a_what)
 	{
-		if (++g_failures <= 40)
+		if (++g_failures <= 90)
 			std::printf("FAIL %s\n", a_what.c_str());
 	}
+
+#if defined(TABLE_21E)
+#	include "old_21e.h"
+#else
+	using State = T::State;
+	using Answer = T::Answer;
+	using T::Unanswered;
+	template <class R>
+	T::Answer Judge(const T::Facts& a_facts, const T::Kind& a_owner, const State& a_on, const R& a_reads)
+	{
+		return T::Judge(a_facts, a_owner, a_on, a_reads);
+	}
+	bool Skins(const State&, const T::Kind&) { return true; }
+#endif
 
 	struct Reads
 	{
@@ -101,7 +121,7 @@ namespace
 	{
 		std::map<std::string, std::map<std::string, long>> moved;  // what 54z recorded -> what the table says -> shapes
 		std::map<std::string, long> notTraced;                     // cast by the game, not traced: the reason
-		long shapes = 0, casts = 0, castsTraced = 0, given = 0;
+		long shapes = 0, casts = 0, castsTraced = 0, given = 0, parts = 0, unanswered = 0;
 		for (int a = 0; a < a_count; ++a) {
 			const std::string dir = a_folders[a];
 			std::ifstream manifestFile(dir + "/manifest.json"), metaFile(dir + "/meta.json"), in(dir + "/geometry/shapes.jsonl");
@@ -114,11 +134,26 @@ namespace
 			for (const auto& section : manifest["sections"])
 				if (section.value("name", "") == "geometry" && section.contains("config"))
 					config = section["config"];
-			T::Switches on;
+			State on;
 			on.foliage = config.value("foliage", 0) != 0;
 			on.cutouts = config.value("cutouts", false);
 			on.windowMasks = config.value("windowMasks", false) && meta.contains("cell") && meta["cell"].value("interior", false);
 			on.edgesAsSolid = config.value("cutoutAsOpaque", true);
+			on.buildings = config.value("buildings", true);
+			on.objects = config.value("objects", true);
+			on.trees = config.value("trees", false);
+			on.foliageBoth = config.value("foliage", 0) == 2;
+			on.hair = on.physics = on.characterCutouts = true;
+			T::Roll roll;
+			std::vector<const void*> drawn;
+			std::vector<std::unique_ptr<char>> ids;
+			auto met = [&](const T::Answer& a_answer) {
+				ids.push_back(std::make_unique<char>());
+				drawn.push_back(ids.back().get());
+				roll.Hold(drawn.back(), a_answer.cls, a_answer.why);
+				if (a_answer.Traced())
+					roll.Trace(drawn.back(), 0);
+			};
 			std::string line;
 			while (std::getline(in, line)) {
 				const json s = json::parse(line);
@@ -129,7 +164,10 @@ namespace
 					continue;
 				}
 				const Shape shape = Read(s);
-				const auto answer = T::Classify(shape.facts, on, shape.reads);
+				const std::string kind = s.value("refKind", std::string("cell"));
+				const auto answer = Judge(shape.facts, { kind == "cell" ? Follow::Baked : kind == "tree" ? Follow::Plant : Follow::Movable }, on, shape.reads);
+				if (GameCasts(shape))
+					met(answer);
 				if (answer.Traced() != (answer.why == Why::None))
 					Fail("an answer neither traced nor with a reason");
 				const std::string now = answer.Traced() ? (answer.Cutout() ? "traced, cut-out" : "traced, solid") : T::Text(answer.why);
@@ -146,8 +184,25 @@ namespace
 						++notTraced[now];
 				}
 			}
+			std::ifstream people(dir + "/characters/shapes.jsonl");
+			while (std::getline(people, line)) {
+				const json s = json::parse(line);
+				Shape shape = Read(s);
+				const auto& legacy = s["record"]["legacy"];
+				shape.reads.hair = legacy.value("hairKind", 0) != 0;
+				shape.reads.physics = legacy.value("physics", false);
+				const auto answer = Judge(shape.facts, { Follow::Actor }, on, shape.reads);
+				++parts;
+				if (!answer.Traced())
+					Fail(dir + " " + s.value("shape", "") + ": a character's part traced before, now " + T::Text(answer.why));
+				met(answer);
+			}
+			unanswered += static_cast<long>(Unanswered(drawn, [&](const void* a_id) { return roll.Find(a_id); }, [](const void*) { return false; }).size());
 		}
-		std::printf("captures: %ld shapes (%ld with a reason of the walk); the game casts %ld, traced %ld\n", shapes, given, casts, castsTraced);
+		std::printf("captures: %ld shapes (%ld with a reason of the walk); the game casts %ld, traced %ld; %ld parts of characters; without an answer %ld\n", shapes, given, casts, castsTraced, parts,
+			unanswered);
+		if (unanswered != 0)
+			Fail("captures: shapes the game draws without an answer");
 		for (const auto& [why, n] : notTraced)
 			std::printf("  cast by the game and not traced: %7ld  %s\n", n, why.c_str());
 		for (const auto& [before, to] : moved)
@@ -256,64 +311,261 @@ namespace
 			Fail("roll: a reader saw a frame's standing with another frame's number");
 	}
 
-	/// What the walks and the switches once decided by themselves: the geometry type of a character's part, a camera-facing node, a reference's kind.
-	void Kinds()
+	/// An object of the matrix: whose it is and what the rules read of it.
+	struct Object
 	{
-		auto is = [](const T::Answer& a_answer, Why a_why, const char* a_what) {
-			if (a_answer.why != a_why || a_answer.Traced() != (a_why == Why::None))
-				Fail(std::string(a_what) + ": " + (a_answer.Traced() ? "traced" : T::Text(a_answer.why)));
-		};
-		T::Switches on;
-		on.foliage = on.cutouts = on.hair = on.physics = on.characterCutouts = true;
-		T::Facts part;
-		part.character = part.lighting = part.skinned = true;
-		part.shaderFlags = T::ShaderFlag::kCastShadows | T::ShaderFlag::kSkinned;
+		const char* name;
+		T::Kind owner;
+		T::Facts facts;
 		Reads reads;
-		reads.readable = true;
-		for (const std::uint8_t type : { T::GeometryType::kTriShape, T::GeometryType::kDynamicTriShape, T::GeometryType::kMeshLODTriShape, T::GeometryType::kMultiIndexTriShape,
-				 T::GeometryType::kSubIndexTriShape }) {
-			part.type = type;
-			part.character = true;
-			is(T::Classify(part, on, reads), Why::None, "a character's part of any triangle type");
-			part.character = false;
-			is(T::Classify(part, on, reads), Why::None, "a world object's skinned shape of any triangle type");
-		}
-		part.character = true;
-		part.type = T::GeometryType::kParticles;
-		is(T::Classify(part, on, reads), Why::Particles, "a character's particles");
-		part.type = T::GeometryType::kTriShape;
-		reads.billboard = true;
-		is(T::Classify(part, on, reads), Why::Billboard, "a character's part under a camera-facing node");
-		reads.billboard = false;
-		part.character = part.skinned = false;
-		is(T::Classify(part, on, reads), Why::MissingBone, "the skinned flag without bones");
+	};
+	std::vector<Object> Objects()
+	{
+		std::vector<Object> out;
+		enum
+		{
+			kBones = 1,
+			kTest = 2,
+			kBlend = 4,
+			kLeaf = 8,
+			kHair = 16,
+			kCape = 32,
+			kFace = 64,
+			kBig = 128
+		};
+		auto add = [&](const char* a_name, T::Kind a_owner, int a_what) {
+			Object o{ a_name, a_owner, {}, {} };
+			o.facts.type = T::GeometryType::kTriShape;
+			o.facts.lighting = true;
+			o.facts.shaderFlags = F::kCastShadows | ((a_what & kBones) ? F::kSkinned : 0);
+			o.facts.skinned = (a_what & kBones) != 0;
+			o.facts.alphaTest = (a_what & kTest) != 0;
+			o.facts.alphaBlend = (a_what & kBlend) != 0;
+			o.facts.alphaThreshold = 100;
+			o.facts.radius = (a_what & kBig) ? 300.0f : 60.0f;
+			o.reads.readable = true;
+			o.reads.plant = (a_what & kLeaf) != 0;
+			o.reads.hair = (a_what & kHair) != 0;
+			o.reads.physics = (a_what & kCape) != 0;
+			o.reads.face = (a_what & kFace) != 0;
+			out.push_back(o);
+		};
+		const T::Kind baked{ Follow::Baked }, moved{ Follow::Movable, true }, movable{ Follow::Movable }, plant{ Follow::Plant }, person{ Follow::Actor };
+		add("wall", baked, 0);
+		add("roof tile", baked, kTest | kBig);
+		add("hinged sign", moved, 0);
+		add("its cut-out", moved, kTest);
+		add("door", movable, 0);
+		add("its grille", movable, kTest);
+		add("trunk", plant, 0);
+		add("trunk, bones", plant, kBones);
+		add("leaves", plant, kTest | kLeaf);
+		add("leaves, bones", plant, kTest | kLeaf | kBones);
+		add("ivy on a wall", baked, kTest | kLeaf);
+		add("fence", baked, kTest);
+		add("banner", baked, kTest | kBones);
+		add("chain", baked, kBones);
+		add("flag, movable", movable, kTest | kBones);
+		add("trellis", baked, kBlend);
+		add("body", person, kBones);
+		add("fur trim", person, kBones | kTest);
+		add("hair", person, kBones | kTest | kHair);
+		add("cape", person, kBones | kCape);
+		add("eyes", person, kBones | kTest | kFace);
+		add("sword", person, 0);
+		return out;
+	}
 
-		// Trees off: solids of plants stay out, with bones or without; their leaves follow Foliage.
-		using T::Follow;
-		T::KindSwitches kinds;
-		kinds.trees = false;
-		for (const bool skinned : { false, true }) {
-			T::Facts trunk;
-			trunk.type = T::GeometryType::kTriShape;
-			trunk.lighting = true;
-			trunk.skinned = skinned;
-			trunk.shaderFlags = T::ShaderFlag::kCastShadows;
-			const auto solid = T::Classify(trunk, on, reads);
-			is(T::WithKind(solid, { Follow::Plant }, kinds), Why::KindOff, "a plant's solid with Trees off");
-			is(T::WithKind(solid, { Follow::Movable }, kinds), Why::None, "a door with Trees off");
-			trunk.alphaTest = true;
-			Reads leaf;
-			leaf.plant = leaf.readable = true;
-			is(T::WithKind(T::Classify(trunk, on, leaf), { Follow::Plant }, kinds), Why::None, "leaves with Trees off and Foliage ray traced");
+	/// Every state against every object: T = traced, with who draws it besides (f: forward cascades, c: sun cascades, p: a character's), else the reason.
+	void Matrix()
+	{
+		const std::map<std::string, Why> reasons = { { "Kind", Why::KindOff }, { "Leaf", Why::PlantsOff }, { "Cut", Why::CutoutsOff }, { "Blend", Why::Blended },
+			{ "Hair", Why::HairOff }, { "Cape", Why::PhysicsOff }, { "ChCut", Why::CharacterCutoutsOff }, { "Face", Why::FacePart }, { "Skin", Why::SkinningOff },
+#if defined(TABLE_21E)
+			{ "Chars", Why::Count }
+#else
+			{ "Chars", Why::CharactersOff }
+#endif
+		};
+		const auto objects = Objects();
+		State all;
+		all.trees = all.foliage = all.cutouts = all.hair = all.physics = all.characterCutouts = all.dropFaceParts = true;
+		auto with = [&](auto&& a_change) {
+			State on = all;
+			a_change(on);
+			return on;
+		};
+		struct Line
+		{
+			const char* name;
+			State on;
+			const char* expected;
+		};
+		//                                        wall tile sign cut  door gril trnk trnB leaf lefB ivy  fenc bann chain flag trel | body trim hair cape eyes sword
+		const Line lines[] = {
+			{ "everything on", all, "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Tp Tp Tp Tp Face Tp" },
+			{ "Buildings off", with([](State& s) { s.buildings = false; }), "Kind Tf Kind Tf Tf Tf T T T T T Tf Tf Kind Tf Tf Tp Tp Tp Tp Face Tp" },
+			{ "Objects off", with([](State& s) { s.objects = false; }), "Tf Tf Tf Tf Kind Kind T T T T T Tf Tf Tf Kind Tf Tp Tp Tp Tp Face Tp" },
+			{ "plants: shadow map", with([](State& s) { s.trees = s.foliage = false; }), "Tf Tf Tf Tf Tf Tf Kind Kind Leaf Leaf Leaf Tf Tf Tf Tf Tf Tp Tp Tp Tp Face Tp" },
+			{ "plants: trunks only", with([](State& s) { s.foliage = false; }), "Tf Tf Tf Tf Tf Tf T T Leaf Leaf Leaf Tf Tf Tf Tf Tf Tp Tp Tp Tp Face Tp" },
+			{ "plants: both", with([](State& s) { s.foliageBoth = true; }), "Tf Tf Tf Tf Tf Tf T T Tc Tc Tc Tf Tf Tf Tf Tf Tp Tp Tp Tp Face Tp" },
+			{ "Cut-outs off", with([](State& s) { s.cutouts = false; }), "Tf Tf Tf Cut Tf Cut T T T T T Cut Cut Tf Cut Blend Tp Tp Tp Tp Face Tp" },
+			{ "Cut-outs, Buildings off", with([](State& s) { s.cutouts = s.buildings = false; }), "Kind Kind Kind Cut Tf Cut T T T T T Cut Cut Kind Cut Blend Tp Tp Tp Tp Face Tp" },
+			{ "Characters off", with([](State& s) { s.characters = false; }), "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Chars Chars Chars Chars Chars Chars" },
+			{ "no skinning", with([](State& s) { s.skinning = false; }), "Tf Tf Tf Tf Tf Tf T Skin T Skin T Tf Skin Skin Skin Tf Skin Skin Skin Skin Skin Skin" },
+			{ "no skinning, Characters off", with([](State& s) { s.skinning = s.characters = false; }), "Tf Tf Tf Tf Tf Tf T Skin T Skin T Tf Skin Skin Skin Tf Skin Skin Skin Skin Skin Skin" },
+			{ "cut-out fault", with([](State& s) { s.foliage = s.cutouts = s.characterCutouts = false; }), "Tf Tf Tf Cut Tf Cut T T Leaf Leaf Leaf Cut Cut Tf Cut Blend Tp ChCut ChCut Tp ChCut Tp" },
+			{ "Hair off", with([](State& s) { s.hair = false; }), "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Tp Tp Hair Tp Face Tp" },
+			{ "Physics parts off", with([](State& s) { s.physics = false; }), "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Tp Tp Tp Cape Face Tp" },
+			{ "tiny face parts kept", with([](State& s) { s.dropFaceParts = false; }), "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Tp Tp Tp Tp Tp Tp" },
+			{ "everything off", with([](State& s) { s = State{}; s.buildings = s.objects = s.characters = false; }),
+				"Kind Kind Kind Cut Kind Cut Kind Kind Leaf Leaf Leaf Cut Cut Kind Cut Blend Chars Chars Chars Chars Chars Chars" },
+		};
+		int cells = 0, wrong = 0, unanswered = 0;
+		for (const auto& line : lines) {
+			std::istringstream in(line.expected);
+			T::Roll roll;
+			std::vector<const void*> drawn;
+			for (const auto& object : objects) {
+				std::string expected;
+				in >> expected;
+				const auto answer = Judge(object.facts, object.owner, line.on, object.reads);
+				++cells;
+				std::string got = answer.Traced() ? "T" : "";
+				if (answer.Traced())
+					got += answer.also == T::Also::kForward ? "f" : answer.also == T::Also::kCascades ? "c" : answer.also == T::Also::kCharacter ? "p" : answer.also == 0 ? "" : "?";
+				else {
+					got = std::string("'") + T::Text(answer.why) + "'";
+					for (const auto& [name, why] : reasons)
+						if (why == answer.why)
+							got = name;
+				}
+				if (got != expected) {
+					++wrong;
+					Fail(std::string("matrix: ") + line.name + ", " + object.name + ": " + got + ", should be " + expected);
+				}
+				drawn.push_back(&object);
+				if (!Skins(line.on, object.owner))
+					continue;  // its path does not run: nobody meets it
+				roll.Hold(&object, answer.cls, answer.why);
+				if (answer.Traced())
+					roll.Trace(&object, answer.also);
+			}
+			const auto open = Unanswered(drawn, [&](const void* a_id) { return roll.Find(a_id); }, [](const void*) { return false; });
+			unanswered += static_cast<int>(open.size());
+			for (const void* id : open)
+				Fail(std::string("no answer: ") + line.name + ", " + static_cast<const Object*>(id)->name);
 		}
-		kinds = { false, true, true };
-		is(T::WithKind(T::Answer{ Class::Solid }, { Follow::Baked }, kinds), Why::KindOff, "a wall with Buildings off");
-		is(T::WithKind(T::Answer{ Class::Cutout }, { Follow::Baked }, kinds), Why::None, "a fence with Buildings off and Cut-outs on");
-		is(T::WithKind(T::Answer{ Class::Solid }, { Follow::Movable, true }, kinds), Why::KindOff, "a hinged sign with Buildings off");
-		is(T::WithKind(T::Answer{ Class::UntracedCutout, Why::CutoutsOff }, { Follow::Baked }, kinds), Why::CutoutsOff, "an answer that is no keeps its reason");
+		std::printf("matrix: %d cells, %d wrong; drawn by the game without an answer: %d\n", cells, wrong, unanswered);
+
+		// Every combination of the switches: what must hold in all of them.
+		long states = 0;
+		for (unsigned bits = 0; bits < (1u << 13); ++bits) {
+			State on;
+			bool* flags[] = { &on.buildings, &on.objects, &on.trees, &on.foliage, &on.foliageBoth, &on.cutouts, &on.windowMasks, &on.characters, &on.hair, &on.physics,
+				&on.characterCutouts, &on.dropFaceParts, &on.skinning };
+			for (unsigned b = 0; b < 13; ++b)
+				*flags[b] = (bits >> b) & 1u;
+			if (on.foliageBoth && !on.foliage)
+				continue;
+			++states;
+			std::map<std::string, Answer> a;
+			for (const auto& object : objects) {
+				auto& answer = a[object.name] = Judge(object.facts, object.owner, on, object.reads);
+				if (answer.Traced() != (answer.why == Why::None) || (!answer.Traced() && answer.also != 0))
+					Fail(std::string("every state: neither traced nor with a reason: ") + object.name);
+				if (answer.why == Why::NotSeen)
+					Fail(std::string("every state: no answer: ") + object.name);
+				for (const std::uint8_t type : { T::GeometryType::kMeshLODTriShape, T::GeometryType::kMultiIndexTriShape, T::GeometryType::kSubIndexTriShape }) {
+					auto facts = object.facts;
+					facts.type = type;
+					if (Judge(facts, object.owner, on, object.reads).why != answer.why)
+						Fail(std::string("every state: the triangle type decides: ") + object.name);
+				}
+			}
+			auto same = [&](const char* a_one, const char* a_other, const char* a_what) {
+				if (a[a_one].why != a[a_other].why || a[a_one].also != a[a_other].also)
+					Fail(std::string("every state: ") + a_what);
+			};
+			if (on.skinning) {
+				same("trunk", "trunk, bones", "bones change a trunk's answer");
+				same("leaves", "leaves, bones", "bones change leaves' answer");
+				same("fence", "banner", "bones change a cut-out's answer");
+				same("wall", "chain", "bones change a solid's answer");
+				same("its grille", "flag, movable", "bones change a movable cut-out's answer");
+			}
+			same("fence", "its cut-out", "a cut-out of a static that moves is no other than one that stands");
+		}
+		std::printf("every state: %ld states\n", states);
+	}
+
+	/// The lamps' rays pass through cut-outs outdoors at the lower qualities: a standing must say so.
+	void Lamps()
+	{
+#if defined(TABLE_21E)
+		Fail("lamps: a standing cannot say that the lamps' rays leave a cut-out out");
+#else
+		const char ids[3]{};
+		T::Roll roll;
+		const Class classes[3] = { Class::Solid, Class::Cutout, Class::BodyCutout };
+		for (int i = 0; i < 3; ++i) {
+			roll.Hold(&ids[i], classes[i], Why::Building);
+			roll.Trace(&ids[i], T::Also::kForward);
+		}
+		for (const bool on : { true, false, true }) {
+			roll.SetLampCutouts(on);
+			roll.Publish(1);
+			for (int i = 0; i < 3; ++i)
+				if (const auto s = roll.Current()->Find(&ids[i]); !s.Traced() || s.Lamps() != (on || i == 0) || s != roll.Find(&ids[i]))
+					Fail("lamps: a standing does not say whether the lamps' rays meet it");
+		}
+#endif
+	}
+
+	/// Markers of the editor: the game hides them (SkyrimSE 1401D17D0), and hidden is a reason of its own, whatever the shape.
+	void NotDrawn()
+	{
 		if (T::NotDrawn(true, true) != Why::Hidden || T::NotDrawn(false, true) != Why::InactiveBranch || T::NotDrawn(false, false) != Why::None)
 			Fail("what is not drawn");
-		std::printf("kinds, types and nodes checked\n");
+		T::Facts broken;
+		broken.type = T::GeometryType::kTriShape;
+		broken.lighting = true;
+		broken.shaderFlags = F::kCastShadows | F::kSkinned;
+		if (Judge(broken, { Follow::Baked }, State{}, Reads{}).why != Why::MissingBone)
+			Fail("the skinned flag without bones");
+	}
+
+	/// The shaders say the same: the instance masks, and every shader that traces the scene is a kind of ray.
+	void Shaders(const std::string& a_tree)
+	{
+		const std::string rt = a_tree + "/src/Features/RayTracing/";
+		auto text = [](const std::string& a_path) {
+			std::ifstream in(a_path, std::ios::binary);
+			return std::string(std::istreambuf_iterator<char>(in), {});
+		};
+		std::smatch m;
+		const std::string constants = text(rt + "Shaders/RayLibConstants.hlsli");
+		auto value = [&](const char* a_name) {
+			return std::regex_search(constants, m, std::regex(std::string(a_name) + " = (0x[0-9A-Fa-f]+)u")) ? static_cast<std::uint32_t>(std::stoul(m[1].str(), nullptr, 16)) : ~0u;
+		};
+		if (value("kSceneMask") != T::Mask::kWorld || value("kCharacterMasks") != (T::Mask::kPlayer | T::Mask::kNpc) || value("kNpcMask") != T::Mask::kNpc)
+			Fail("shaders: RayLibConstants.hlsli has other instance masks than SceneTable.h");
+		std::set<std::string> named, traces;
+		for (const auto& kind : RayTracingRelevance::kRayKinds)
+			named.insert(kind.shader);
+		std::error_code error;
+		for (const auto& file : std::filesystem::directory_iterator(rt + "Shaders", error)) {
+			const auto name = file.path().stem().string();
+			if (file.path().extension() != ".hlsl" || name == "SelfTestCS")  // (a triangle of its own)
+				continue;
+			const auto code = text(file.path().string());
+			if (std::regex_search(code, std::regex("TraceRayInline|RayLib\\w*\\.(hlsli|inl)|Visibility\\.hlsli")) &&
+				std::regex_search(code, std::regex("RaytracingAccelerationStructure|TraceRayInline|LightVisibility|ClosestHit")))
+				traces.insert(name);
+		}
+		if (traces.empty() || named != traces)
+			Fail("shaders: the shaders that trace the scene are not those of kRayKinds");
+		std::printf("shaders: %zu trace the scene\n", traces.size());
 	}
 
 	void Rows()
@@ -334,8 +586,11 @@ int main(int argc, char** argv)
 {
 	Rows();
 	Rolls();
-	Kinds();
-	Captures(argc - 1, argv + 1);
+	Matrix();
+	Lamps();
+	NotDrawn();
+	Shaders(argc > 1 ? argv[1] : ".");
+	Captures(argc - 2, argv + 2);
 	std::printf(g_failures ? "%d FAILED\n" : "all passed\n", g_failures);
 	return g_failures != 0;
 }

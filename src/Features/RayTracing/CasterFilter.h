@@ -30,8 +30,8 @@ namespace RE
  * (47z) "Keep Buildings in the Game's Sun Shadow Map" (Latch a_keep): forward (blended) surfaces that are not the depth-buffer surface
  * (glass, blend-only arches such as Solitude's strellis01, banners, particles, water) read the cascades at their own position
  * (Lighting.hlsl's 47h depth check, Effect / Water / Volumetric Shadows / fog), so the casters RT took over were missing for them. With
- * the switch, a traced caster of Also::kForward (SceneTable.h: captured statics / landscape / doors / movable statics and non-foliage
- * cut-outs; never foliage, trees or characters) whose live bound radius is at least kKeepMinRadius is not skipped in the near cascades
+ * the switch, a traced caster of Also::kForward (SceneTable.h AlsoOf: statics, doors, movable statics, items and their cut-outs, with bones or
+ * without; never plants, their leaves or characters) whose live bound radius is at least kKeepMinRadius is not skipped in the near cascades
  * (slices < kKeepSlices) but drawn into a second depth array of the same size (the DSV swapped around its draw: Decide() kRedirect,
  * BeginRedirect / EndRedirect). The engine's own cascades -- so its shadow mask, CombineCS's min(mask, rt) and every deferred
  * (depth-buffer) surface -- stay exactly as in 47y. Deferred::CopyShadowData then merges both (RayTracing::ForwardShadowMap: per texel

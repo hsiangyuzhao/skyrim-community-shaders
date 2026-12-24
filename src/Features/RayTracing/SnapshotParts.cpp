@@ -101,6 +101,7 @@ namespace RayTracingScene
 					refs.push_back({ tracked.ref.get(), -1, { RayTracingSceneTable::Follow::Baked } });
 		}
 		std::uint32_t shapes = 0, accepted = 0, captured = 0, meshErrors = 0, no3D = 0;
+		std::vector<const void*> drawn;                    // not hidden, not switched off
 		std::unordered_set<const RE::BSGeometry*> walked;  // (S1.1 v4) the unreachable_from_3d cross-check
 		std::map<std::string, std::uint32_t> skipped;
 		const std::size_t meshesBefore = a_context.meshes.size();
@@ -162,12 +163,16 @@ namespace RayTracingScene
 				if (const auto away = RayTracingSceneTable::NotDrawn(hiddenHere, item.inactive); away != RayTracingSceneTable::Why::None)
 					answer.why = away;
 				else
-					answer = RayTracingSceneTable::WithKind(Judge(geometry, TableSwitches()), entry.tableKind, KindSwitchesOf());
+					answer = Judge(geometry, entry.tableKind, TableState());
 				const char* reason = answer.Traced() ? nullptr : RayTracingSceneTable::Text(answer.why);
 				const bool inRt = capturedGeometries_.contains(geometry);
+				const auto standing = RayTracingSceneTable::TheRoll().Find(geometry);  // the frame's true answer, beside the one judged here
+				if (!hiddenHere && !item.inactive)
+					drawn.push_back(geometry);
 				captured += inRt ? 1u : 0u;
 				json s = ShapeRecord(a_context, geometry, entry.ref, true);
 				s["refKind"] = entry.kind < 0 ? "cell" : (entry.kind == static_cast<int>(ObjectKind::Tree) ? "tree" : (entry.kind == static_cast<int>(ObjectKind::Item) ? "item" : "movable"));
+				s["roll"] = json{ { "why", RayTracingSceneTable::Text(standing.why) }, { "traced", standing.Traced() }, { "also", standing.also } };
 				s["accepted"] = reason == nullptr;
 				if (reason) {
 					s["skipReason"] = reason;
@@ -258,7 +263,7 @@ namespace RayTracingScene
 		for (const auto& [reason, count] : skipped)
 			reasons[reason] = count;
 		a_context.folder->WriteJson("geometry/terrain_summary.json", json{ { "cells", terrainCells }, { "inRtTerrain", terrainInRt }, { "terrainSwitch", terrain_ } });
-		return json{ { "references", refs.size() }, { "terrainCells", terrainCells }, { "terrainInRt", terrainInRt }, { "terrainSwitch", terrain_ }, { "referencesWithout3D", no3D }, { "unreachableFrom3D", unreachable }, { "shapes", shapes }, { "accepted", accepted }, { "inRtScene", captured },
+		return json{ { "references", refs.size() }, { "terrainCells", terrainCells }, { "terrainInRt", terrainInRt }, { "terrainSwitch", terrain_ }, { "referencesWithout3D", no3D }, { "unreachableFrom3D", unreachable }, { "withoutAnswer", RayTracingSceneTable::Unanswered(drawn, [](const void* a_shape) { return RayTracingSceneTable::TheRoll().Find(a_shape); }, [](const void*) { return false; }).size() }, { "shapes", shapes }, { "accepted", accepted }, { "inRtScene", captured },
 			{ "skippedByReason", reasons }, { "meshesWritten", a_context.meshes.size() - meshesBefore }, { "meshErrors", meshErrors },
 			{ "cells", cells_.size() }, { "interior", stats_.interior },
 			{ "config", { { "buildings", config_.buildings }, { "objects", config_.objects }, { "trees", config_.trees }, { "foliage", static_cast<int>(config_.foliage) },
@@ -360,6 +365,7 @@ namespace RayTracingCharacters
 				s["grouped"] = a_shape.grouped;
 				s["drawable"] = a_shape.drawable;
 				s["registered"] = a_shape.registered;
+				s["rollWhy"] = RayTracingSceneTable::Text(RayTracingSceneTable::TheRoll().Find(geometry).why);
 				s["signature"] = Hex(a_shape.signature);
 				s["content"] = Hex(a_shape.content);
 				s["restCaptureSerial"] = json{ { "capturedFrame", a_shape.capturedFrame }, { "skinHandle", a_shape.handle } };
@@ -504,7 +510,7 @@ namespace RayTracingCharacters
 		for (const char* name : { "characters/actors.jsonl", "characters/shapes.jsonl", "characters/skipped.jsonl", "characters/rest_vertices.jsonl" })
 			a_context.folder->Close(name);
 		return json{ { "actors", actorCount }, { "shapes", shapeCount }, { "skinnedShapes", skinned }, { "skippedShapes", skippedCount }, { "skinFrameReference", skinReference },
-			{ "config", { { "physics", physics_ }, { "hair", hair_ }, { "alpha", alpha_ }, { "firstPersonPlayer", firstPersonPlayer_ }, { "dropTiny", dropTiny_ },
+			{ "config", { { "characters", state_.characters }, { "skinning", state_.skinning }, { "physics", state_.physics }, { "hair", state_.hair }, { "alpha", state_.characterCutouts }, { "firstPersonPlayer", firstPersonPlayer_ }, { "dropTiny", state_.dropFaceParts },
 							{ "skipOverlays", true }, { "skinWideBones", skinWideBones_ }, { "bodyOnlyDistance", bodyOnlyDistance_ } } } };
 	}
 }

@@ -17,7 +17,7 @@
  * BLASes of up to kChunkTriangles each, positions relative to the cell's south-west corner, so a
  * cell needs exactly one TLAS instance per chunk with an identity rotation.
  *
- * What goes in: whatever the scene table takes (SceneTable.h Classify), of every reference of the captured cells -- a cell's own and (45f) the persistent
+ * What goes in: whatever the scene table takes (SceneTable.h Judge), of every reference of the captured cells -- a cell's own and (45f) the persistent
  * ones standing in its square. A shape that is not traced has its reason in the table's roll (RayTracingSceneTable::TheRoll). (45f) Landscape is not
  * captured (kCaptureLandscape): it only receives.
  *
@@ -162,13 +162,14 @@ namespace RayTracingScene
 		Billboard,
 		Character,
 		NoOwner,              // not part of a placed reference
+		NoAnswer,             // the game draws it and the roll has no answer (RayTracingSceneTable::VerdictOf): expected 0
 		ByChoice,             // (45j) its kind is left to the shadow map (Ray Tracing > Advanced)
 		Other,                // other shape rules (no shadow flag, geometry type, LOD flag, refraction, ...)
 		Count
 	};
 	inline constexpr const char* kMissReasonNames[] = { "never captured", "captured but shape skipped", "3D root mismatch",
 		"persistent, no captured square", "alpha-tested", "decal", "skinned", "not Lighting shader", "billboard", "character",
-		"no owning reference", "left to the shadow map (Objects in Ray Tracing)", "other shape rule" };
+		"no owning reference", "NO ANSWER", "left to the shadow map (Objects in Ray Tracing)", "other shape rule" };
 	static_assert(std::size(kMissReasonNames) == static_cast<std::size_t>(MissReason::Count));
 	MissReason BucketOf(RayTracingSceneTable::Class a_class);
 
@@ -177,7 +178,7 @@ namespace RayTracingScene
 	{
 		RE::NiPointer<RE::TESObjectREFR> ref;
 		RE::NiPointer<RE::NiAVObject> root;
-		RayTracingSceneTable::Kind kind;  // its kind's switch applies to its skinned shapes too (RayTracingSceneTable::WithKind)
+		RayTracingSceneTable::Kind kind;  // its owner's switch applies to its skinned shapes too (RayTracingSceneTable::Judge)
 	};
 
 	/// (45e) Objects with their own TLAS instances, moved every frame.
@@ -325,14 +326,17 @@ namespace RayTracingScene
 		/// global switch per transition instead of objects popping from the shadow map to RT one by one). Off: an item
 		/// is handed off as soon as it is ready (a whole cell at once), as while walking outdoors.
 		void SetHold(bool a_hold) { hold_ = a_hold; }
-		/// RayTracingSceneTable's answer for a shape (SceneTable.h Classify): the facts read here, the cut-out ones only when a rule asks.
-		[[nodiscard]] RayTracingSceneTable::KindSwitches KindSwitchesOf() const { return { config_.buildings, config_.objects, config_.trees }; }
-		static RayTracingSceneTable::Answer Judge(RE::BSGeometry* a_geometry, const RayTracingSceneTable::Switches& a_switches);
-		/// The user's switches as the table reads them. a_cutouts false: no shape traced as a cut-out.
-		[[nodiscard]] RayTracingSceneTable::Switches TableSwitches(bool a_cutouts = true) const
+		/// RayTracingSceneTable's answer for a shape of a placed object (SceneTable.h Judge): the facts read here, the cut-out ones only when a rule asks.
+		static RayTracingSceneTable::Answer Judge(RE::BSGeometry* a_geometry, const RayTracingSceneTable::Kind& a_owner, const RayTracingSceneTable::State& a_on);
+		/// The scene's part of the state the table reads. a_cutouts false: no shape traced as a cut-out.
+		[[nodiscard]] RayTracingSceneTable::State TableState(bool a_cutouts = true) const
 		{
-			RayTracingSceneTable::Switches on;
+			RayTracingSceneTable::State on;
+			on.buildings = config_.buildings;
+			on.objects = config_.objects;
+			on.trees = config_.trees;
 			on.foliage = a_cutouts && config_.foliage != FoliageMode::ShadowMap;
+			on.foliageBoth = on.foliage && config_.foliage == FoliageMode::Both;
 			on.cutouts = a_cutouts && config_.cutouts;
 			on.windowMasks = a_cutouts && config_.windowMasks && gatherInterior_;
 			on.edgesAsSolid = config_.cutoutAsOpaque;
@@ -534,6 +538,7 @@ namespace RayTracingScene
 		{
 			RE::NiPointer<RE::BSGeometry> geometry;  // holds the mesh (the key) alive too
 			bool switched = false;                   // under a switch node: the game shows it or not
+			std::uint8_t also = 0;                   // RayTracingSceneTable::Also
 			RayTracingSceneTable::Why away = RayTracingSceneTable::Why::None;  // why the game does not draw it now (Settle); None: it does
 		};
 
@@ -644,7 +649,7 @@ namespace RayTracingScene
 			RayTracingSceneTable::Why& o_why);
 		RayTracingSceneTable::Why captureWhy_ = RayTracingSceneTable::Why::BadData;  // why the last read, placement or record failed
 		/// This frame's state of a shape with an instance of its own: built, handed off, drawn by the game; the roll follows. a_forward: Also::kForward.
-		void Settle(const RayTracingRT::Backend& a_backend, ObjectShape& a_shape, bool a_forward);
+		void Settle(const RayTracingRT::Backend& a_backend, ObjectShape& a_shape);
 		/// (45j) Captures a reference, or the part of it that fits before a_deadline (at least one
 		/// shape); false = not finished, resumed from the next shape on the next frame.
 		bool CaptureResumable(Cell& a_cell, const RE::TESObjectREFR* a_ref, RE::NiAVObject* a_root, std::int64_t a_deadline);
@@ -833,7 +838,7 @@ namespace RayTracingScene
 		static constexpr double kMissedLogWindowMs = 10000.0;
 		ankerl::unordered_dense::set<const RE::BSGeometry*> missedJudged_;  // judged in this area (counted once)
 		ankerl::unordered_dense::set<std::uint64_t> missedLogged_;          // reference + shape name, whole session
-		ankerl::unordered_dense::set<const RE::BSGeometry*> missAsked_;  // missed shapes whose reference was taken once more
+		ankerl::unordered_dense::map<const RE::BSGeometry*, std::uint32_t> missAsked_;  // missed shapes: the frame they were noted first
 		std::deque<std::string> missedBacklog_;  // judged misses waiting for the log's rate limit
 		std::int64_t missedWindowStart_ = 0;
 		std::uint32_t missedWindowCount_ = 0;

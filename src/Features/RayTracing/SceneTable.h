@@ -73,6 +73,7 @@ namespace RayTracingSceneTable
 		HairOff,
 		PhysicsOff,
 		CharacterCutoutsOff,
+		CharactersOff,
 		// not drawn
 		Hidden,
 		InactiveBranch,
@@ -104,7 +105,7 @@ namespace RayTracingSceneTable
 		"not drawn with the Lighting shader", "decal", "material alpha 0 (invisible helper)", "LOD shader flag", "does not cast shadows",
 		"refraction (heat haze)", "under a camera-facing billboard node", "alpha-blended", "tiny face part (eyes, brows, mouth)", "class: overlay (not traced)",
 		"alpha-tested plant with Foliage on the shadow map", "alpha-tested with Cut-outs on the shadow map", "hair with Hair on the shadow map", "physics part (HDT) with physics parts off",
-		"alpha-tested with alpha-tested casters off", "hidden node", "inactive child of a switch node", "alpha-tested, its texture or texture coordinates cannot be read", "no CPU copy of its vertices / indices",
+		"alpha-tested with alpha-tested casters off", "a character, and Characters is on the shadow map", "hidden node", "inactive child of a switch node", "alpha-tested, its texture or texture coordinates cannot be read", "no CPU copy of its vertices / indices",
 		"geometry type not supported", "bad data (index / bone out of range, unknown vertex layout)", "a drawn vertex hangs on a bone that is not there", "placement (skinned vertices outside the game's bounds)",
 		"alpha texture / record failed", "no room in the ray-traced scene's memory budget", "not met by the scene (its cell is not captured)",
 		"its acceleration structure or texture is being built", "ready, waiting for the area's hand-off", "left to the shadow map by Objects in Ray Tracing",
@@ -236,7 +237,6 @@ namespace RayTracingSceneTable
 	/// What the class rules read of a shape at once. The dearer facts are asked for only by the rule that needs one (Classify's a_reads).
 	struct Facts
 	{
-		bool character = false;       // under an actor's 3D
 		std::uint8_t type = 0;        // BSGeometry::Type
 		bool lighting = false;        // drawn with the Lighting shader
 		std::uint64_t shaderFlags = 0;
@@ -245,24 +245,64 @@ namespace RayTracingSceneTable
 		std::uint8_t alphaThreshold = 0;
 		float radius = 0.0f;          // its world bound's (the edges rule alone reads it)
 	};
-	/// The user's switches (Ray Tracing > Advanced, Characters).
-	struct Switches
+	/// Everything outside a shape that decides where it goes: the user's switches (Objects in Ray Tracing) and what has been switched off (no driver
+	/// support, a fault).
+	struct State
 	{
-		bool foliage = false;         // Foliage: ray traced (or both)
+		bool buildings = true, objects = true, trees = false;
+		bool foliage = false;         // plants' cut-outs: ray traced (or both)
+		bool foliageBoth = false;     // ... and kept in the sun cascades
 		bool cutouts = false;         // Cut-outs
 		bool windowMasks = false;     // window masks indoors
 		bool edgesAsSolid = true;     // Treat Mostly-Opaque Alpha-Tested Shapes as Opaque
+		bool characters = true;
 		bool hair = false;
 		bool physics = false;
 		bool characterCutouts = false;
 		bool dropFaceParts = false;
+		bool skinning = true;         // the skinning can run
+		bool operator==(const State&) const = default;
+		/// The same for every character (the rest is the placed objects').
+		[[nodiscard]] constexpr bool SameForCharacters(const State& a_other) const
+		{
+			return characters == a_other.characters && hair == a_other.hair && physics == a_other.physics && characterCutouts == a_other.characterCutouts &&
+			       dropFaceParts == a_other.dropFaceParts && skinning == a_other.skinning;
+		}
 	};
+
+	/// How a reference's shapes follow it (never whether they go in), by its base object's form type (RE::FormType; Scene.cpp checks the numbers).
+	enum class Follow : std::uint8_t
+	{
+		Baked,    // in the cell's chunks, where they were at the capture
+		Movable,  // own instances, moved per frame (doors, projectiles, hazards, whatever else has a 3D)
+		Item,
+		Plant,
+		Actor     // the characters' path
+	};
+	/// A shape's owner as its switch sees it. movedStatic: a static with instances of its own.
+	struct Kind
+	{
+		Follow follow = Follow::Movable;
+		bool movedStatic = false;
+		[[nodiscard]] constexpr bool Static() const { return follow == Follow::Baked || movedStatic; }
+		[[nodiscard]] constexpr bool Character() const { return follow == Follow::Actor; }
+	};
+
+	/// Who draws a traced shape besides the rays (CasterFilter.h), and who does not meet it.
+	namespace Also
+	{
+		inline constexpr std::uint8_t kCascades = 1;   // the sun cascades keep it (Foliage: both)
+		inline constexpr std::uint8_t kForward = 2;    // the forward cascades may hold it (for glass, water, fog): never plants
+		inline constexpr std::uint8_t kCharacter = 4;  // a character's shape
+		inline constexpr std::uint8_t kNoLamps = 8;    // the lamps' rays leave it out: a cut-out while they read none (Roll::SetLampCutouts)
+	}
 	struct Answer
 	{
 		Class cls = Class::OtherGeometry;
 		Why why = Why::None;
 		bool plant = false;           // an alpha-tested shape of a plant (the Foliage switch)
 		bool cutoutUnread = false;    // its switch is on, its cut-out cannot be read
+		std::uint8_t also = 0;        // Also:: of a traced one (Judge)
 		[[nodiscard]] constexpr bool Traced() const { return why == Why::None && RowOf(cls).source != Source::None; }
 		[[nodiscard]] constexpr bool Cutout() const { return Traced() && RowOf(cls).surface == Surface::Cutout; }
 	};
@@ -296,7 +336,7 @@ namespace RayTracingSceneTable
 	}
 
 	/**
-	 * @brief The one decision whether a shape goes into the ray-traced scene, and as what.
+	 * @brief What a shape is, by its material and geometry and the switches of its class (Judge adds those of its owner).
 	 *
 	 * a_reads, each asked at most once per call:
 	 *   bool Invisible()   the material's alpha is 0 (a helper mesh)
@@ -307,15 +347,15 @@ namespace RayTracingSceneTable
 	 *   bool Hair(), Physics(), FacePart()   of a character's part (RayTracingShapeClass)
 	 */
 	template <class Reads>
-	[[nodiscard]] Answer Classify(const Facts& f, const Switches& a_on, Reads&& a_reads)
+	[[nodiscard]] Answer Classify(const Facts& f, bool a_character, const State& a_on, Reads&& a_reads)
 	{
 		namespace F = ShaderFlag;
-		const bool skin = !f.character && f.skinned;
-		if (TypeClass(f.type) != Class::Solid && !((skin || f.character) && f.type == GeometryType::kDynamicTriShape))
+		const bool skin = !a_character && f.skinned;
+		if (TypeClass(f.type) != Class::Solid && !((skin || a_character) && f.type == GeometryType::kDynamicTriShape))
 			return Left(TypeClass(f.type));
 		if (!f.lighting)
 			return Left(Class::OtherShader);
-		if (!f.character && !f.skinned && (f.shaderFlags & F::kSkinned))
+		if (!a_character && !f.skinned && (f.shaderFlags & F::kSkinned))
 			return Answer{ Class::Skin, Why::MissingBone };  // drawn as moved by bones, and it has none
 		if (f.shaderFlags & (F::kDecal | F::kDynamicDecal))
 			return Left(Class::Decal);
@@ -323,7 +363,7 @@ namespace RayTracingSceneTable
 			return Left(Class::Invisible);
 		const bool blendOnly = !f.alphaTest && f.alphaBlend;
 		bool plant = false, mask = false, wanted = false, readable = false;
-		if (!f.character) {
+		if (!a_character) {
 			if (blendOnly && a_on.cutouts && !a_reads.Plant())
 				readable = a_reads.Readable();
 			if (f.alphaTest) {
@@ -339,7 +379,7 @@ namespace RayTracingSceneTable
 			return Left(Class::NoCastFlag);
 		if (f.shaderFlags & F::kRefraction)
 			return Left(Class::Refraction);
-		if (f.character) {
+		if (a_character) {
 			if (a_reads.Billboard())
 				return Left(Class::Billboard);
 			if (blendOnly)
@@ -380,15 +420,6 @@ namespace RayTracingSceneTable
 	/// undrawn child all the same (the game can show it at any time); None: drawn.
 	[[nodiscard]] constexpr Why NotDrawn(bool a_hidden, bool a_inactive) { return a_hidden ? Why::Hidden : a_inactive ? Why::InactiveBranch : Why::None; }
 
-	/// How a reference's shapes follow it (never whether they go in), by its base object's form type (RE::FormType; Scene.cpp checks the numbers).
-	enum class Follow : std::uint8_t
-	{
-		Baked,    // in the cell's chunks, where they were at the capture
-		Movable,  // own instances, moved per frame (doors, projectiles, hazards, whatever else has a 3D)
-		Item,
-		Plant,
-		Actor     // the characters' path
-	};
 	[[nodiscard]] constexpr Follow FollowOf(std::uint8_t a_baseType)
 	{
 		switch (a_baseType) {
@@ -419,29 +450,46 @@ namespace RayTracingSceneTable
 		}
 	}
 
-	/// The user's switches per kind of reference (Ray Tracing > Advanced > Objects in Ray Tracing).
-	struct KindSwitches
-	{
-		bool buildings = true, objects = true, trees = false;
-	};
-	/// A reference as its kind's switch sees it. movedStatic: a static with instances of its own.
-	struct Kind
-	{
-		Follow follow = Follow::Movable;
-		bool movedStatic = false;
-	};
-	/// The user's switch of the reference's kind, applied to a shape's answer: off, the shape is left to the shadow map. The cut-outs of plants and of statics
-	/// where they stand have switches of their own (Foliage, Cut-outs).
-	[[nodiscard]] constexpr Answer WithKind(Answer a_answer, const Kind& a_kind, const KindSwitches& a_on)
-	{
-		const bool on = a_kind.follow == Follow::Baked || a_kind.movedStatic ? a_on.buildings : a_kind.follow == Follow::Plant ? a_on.trees : a_on.objects;
-		const bool own = a_answer.Cutout() && (a_kind.follow == Follow::Plant || a_kind.follow == Follow::Baked);
-		if (a_answer.Traced() && !on && !own)
-			a_answer.why = Why::KindOff;
-		return a_answer;
-	}
 	/// Its triangles come through the skinning path (Characters).
 	[[nodiscard]] constexpr bool OnSkinPath(const Answer& a_answer) { return a_answer.Traced() && RowOf(a_answer.cls).source == Source::Skin; }
+
+	/// Who draws a traced shape of this owner besides the rays. a_leaves: a plant's cut-out.
+	[[nodiscard]] constexpr std::uint8_t AlsoOf(const Kind& a_owner, bool a_leaves, bool a_foliageBoth)
+	{
+		if (a_owner.Character())
+			return Also::kCharacter;
+		if (a_leaves)
+			return a_foliageBoth ? Also::kCascades : std::uint8_t{ 0 };
+		return a_owner.follow == Follow::Plant ? std::uint8_t{ 0 } : Also::kForward;
+	}
+
+	/// The reason that holds for every shape of an owner alike, whatever the shape (None: each is judged). a_skinned: moved by bones.
+	[[nodiscard]] constexpr Why WholeOff(const Kind& a_owner, bool a_skinned, const State& a_on)
+	{
+		if (!a_on.skinning && (a_owner.Character() || a_skinned))
+			return Why::SkinningOff;
+		return a_owner.Character() && !a_on.characters ? Why::CharactersOff : Why::None;
+	}
+
+	/**
+	 * @brief THE decision whether a shape goes into the ray-traced scene, as what, and who draws it besides: the scene, the characters and the snapshot ask
+	 * this alone. A cut-out of a plant or of a static goes by its own switch (Foliage, Cut-outs), everything else by its owner's.
+	 */
+	template <class Reads>
+	[[nodiscard]] Answer Judge(const Facts& f, const Kind& a_owner, const State& a_on, Reads&& a_reads)
+	{
+		if (const Why off = WholeOff(a_owner, f.skinned, a_on); off != Why::None)
+			return Answer{ a_owner.Character() ? Class::Body : Class::Skin, off };
+		Answer answer = Classify(f, a_owner.Character(), a_on, a_reads);
+		if (!answer.Traced())
+			return answer;
+		const bool plant = a_owner.follow == Follow::Plant;
+		if (!a_owner.Character() && !(answer.Cutout() && (plant || a_owner.Static())) && !(a_owner.Static() ? a_on.buildings : plant ? a_on.trees : a_on.objects))
+			answer.why = Why::KindOff;
+		else
+			answer.also = AlsoOf(a_owner, answer.Cutout() && answer.plant, a_on.foliageBoth);
+		return answer;
+	}
 
 	// ---- Which characters: every loaded one in the traced area, as far as the room for them goes ----
 
@@ -528,13 +576,6 @@ namespace RayTracingSceneTable
 
 	// ---- Is it in the ray-traced scene now ----
 
-	/// Who draws a traced shape besides the rays (CasterFilter.h).
-	namespace Also
-	{
-		inline constexpr std::uint8_t kCascades = 1;   // the sun cascades keep it (Foliage: both)
-		inline constexpr std::uint8_t kForward = 2;    // the forward cascades may hold it (buildings, for glass, water, fog)
-		inline constexpr std::uint8_t kCharacter = 4;  // a character's shape
-	}
 	/// The table's answer for one shape in one frame. Why::None: its triangles are in every ray trace of that frame.
 	struct Standing
 	{
@@ -542,8 +583,42 @@ namespace RayTracingSceneTable
 		Why why = Why::NotSeen;
 		std::uint8_t also = 0;
 		[[nodiscard]] constexpr bool Traced() const { return why == Why::None; }
+		/// ... by the lamps' rays too.
+		[[nodiscard]] constexpr bool Lamps() const { return Traced() && !(also & Also::kNoLamps); }
 		bool operator==(const Standing&) const = default;
 	};
+
+	/// What a standing says to somebody who sees the game draw the shape. a_changing: it is being taken, or it changed a moment ago.
+	enum class Verdict : std::uint8_t
+	{
+		Answered,   // traced, or left out for a reason
+		Pending,
+		Unanswered  // not traced, and nothing says why
+	};
+	[[nodiscard]] constexpr Verdict VerdictOf(const Standing& a_standing, bool a_changing)
+	{
+		switch (a_standing.why) {
+		case Why::NotSeen:
+		case Why::Hidden:  // the game draws it: these two are not true of it
+		case Why::InactiveBranch:
+		case Why::Building:
+		case Why::HeldBack:
+			return a_changing ? Verdict::Pending : Verdict::Unanswered;
+		default:
+			return Verdict::Answered;
+		}
+	}
+	/// THE check of the whole path by its result: of the shapes the game draws, those without an answer. a_shapes: ids; a_find(id): Standing;
+	/// a_changing(id): bool. The missed-caster check, the snapshot and the tests ask this.
+	template <class Shapes, class Find, class Changing>
+	[[nodiscard]] std::vector<const void*> Unanswered(const Shapes& a_shapes, Find&& a_find, Changing&& a_changing)
+	{
+		std::vector<const void*> out;
+		for (const void* shape : a_shapes)
+			if (VerdictOf(a_find(shape), a_changing(shape)) == Verdict::Unanswered)
+				out.push_back(shape);
+		return out;
+	}
 
 	/**
 	 * @brief Every shape the scene and the characters met, each with one standing: traced, or the reason it is not.
@@ -573,7 +648,7 @@ namespace RayTracingSceneTable
 		void ForEach(Visit&& a_visit) const
 		{
 			for (const auto& [shape, entry] : entries_)
-				a_visit(shape, entry.Now());
+				a_visit(shape, NowOf(entry));
 		}
 
 		/// One frame's standings, unchanging: any thread may keep and read it.
@@ -600,6 +675,8 @@ namespace RayTracingSceneTable
 			std::shared_ptr<const Map> standings_ = std::make_shared<const Map>();
 			std::uint32_t frame_ = 0;
 		};
+		/// Whether the lamps' rays of the coming frames stop at cut-outs (outdoors the point lights' quality decides, and the driver).
+		void SetLampCutouts(bool a_on);
 		/// Before the game draws the frame's shadow maps.
 		void Publish(std::uint32_t a_frame);
 		/// Any thread: the frame published last (never null).
@@ -614,11 +691,17 @@ namespace RayTracingSceneTable
 			Class cls = Class::OtherGeometry;
 			Why why = Why::NotSeen;
 			std::uint8_t also = 0;
-			[[nodiscard]] Standing Now() const { return tracing > 0 ? Standing{ cls, Why::None, also } : Standing{ cls, why, 0 }; }
 		};
+		[[nodiscard]] Standing NowOf(const Entry& a_entry) const
+		{
+			if (a_entry.tracing == 0)
+				return { a_entry.cls, a_entry.why, 0 };
+			const bool lamps = lampCutouts_ || RowOf(a_entry.cls).surface != Surface::Cutout;
+			return { a_entry.cls, Why::None, static_cast<std::uint8_t>(a_entry.also | (lamps ? 0 : Also::kNoLamps)) };
+		}
 		ankerl::unordered_dense::map<Id, Entry> entries_;
 		std::uint32_t traced_ = 0, faults_ = 0;
-		bool changed_ = true;
+		bool changed_ = true, lampCutouts_ = true;
 		std::atomic<std::shared_ptr<const View>> current_{ std::make_shared<const View>() };
 	};
 	/// The plugin's one roll.

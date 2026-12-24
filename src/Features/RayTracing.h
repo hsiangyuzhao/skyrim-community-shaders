@@ -2618,11 +2618,14 @@ private:
 	std::uint32_t relNpcCulledThisFrame = 0;
 	bool relFallbackThisFrame = false;
 	std::uint64_t relFallbacks = 0, relLateTotal = 0;
-	/// This frame's early region (null: nothing is culled this frame -- switch off, interiors, sun off, no exact region last frame).
-	/// The skinning path has something to do: characters, or world objects with skinned shapes.
+	/// The skinning path has something to skin: characters, or world objects with skinned shapes.
 	bool SkinsWanted() const;
-	/// Characters::Update with the scene's skinned references (every caller).
+	/// Characters::Update with the scene's skinned references and the state the scene table judges by (every caller, whatever is switched on: the characters
+	/// are met, and the roll says what becomes of their shapes).
 	void UpdateSkins(const float a_rect[4], double a_budgetMs, std::uint32_t a_maxCaptures, const RE::NiPoint3* a_eye = nullptr);
+	/// Whether the lamps' rays stop at cut-outs: indoors, and outdoors where the point lights' quality says so.
+	bool LampCutouts(bool a_interior) const;
+	/// This frame's early region (null: nothing is culled this frame -- switch off, interiors, sun off, no exact region last frame).
 	const RayTracingRelevance::Region* CurrentRelevance();
 	void CharacterRect(float o_rect[4]) const;  // the area characters are taken in (nothing captured: one that holds nobody)
 	/// The exact region of this exterior frame (its sun, point and RTAO inputs), kept for the next frame's early region.
