@@ -28,10 +28,12 @@ namespace RE
  * radius, texel for texel. What another thread of the game changes between the comparison and the draw is caught up with in the next frame.
  *
  * A flickering light's map is drawn from its rest point and with a held radius (SteadyLight.h), so the flicker does not change its view. The
- * game decides with the light as it is whether to draw it, and how bright it is.
+ * game decides with the light as it is whether to draw it, and how bright it is. Its rest point is its parent node: a light that is placed
+ * further from that than its flicker reaches has none, and stays where the flicker puts it. How far that is comes from the light census, which
+ * is filled by Classify Lights During Loading or by ray tracing; with both off, no flickering light has a rest point.
  *
- * Lights whose view changes all the time (a carried torch) are drawn the game's way, as is everything when something is not as expected; the
- * reasons are counted (LightShadow::Reason).
+ * Lights whose view changes all the time (a carried torch, a flickering light without a rest point) are drawn the game's way, as is everything
+ * when something is not as expected; the reasons are counted (LightShadow::Reason).
  *
  * Self-check: without being asked, still objects are drawn once more, a few per frame, into a map of their own, which is then compared with the
  * kept one; so is the light's map after the copy, and a tile of every map the kept one joined. What nothing explains is counted and logged

@@ -11,6 +11,7 @@
 #include <bit>
 #include <format>
 #include <memory>
+#include <memory_resource>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -34,11 +35,22 @@ namespace LightShadow
 		return value;
 	}
 
+	/// The space the vertices of a mesh fill, in its own coordinates. Measured from the engine's copy of them, a number of vertices per frame.
+	struct Extent
+	{
+		bool known = false;
+		bool never = false;         ///< there is no copy, or it does not hold any more: the mesh may be anywhere
+		std::uint32_t vertices = 0;
+		std::uint32_t version = 1;
+		Sphere sphere;
+	};
+
 	/**
 	 * @brief Meshes and textures rewritten in place: their address stays, so the fields do not tell.
 	 *
-	 * What is in a kept map is watched (one bit per hash, only ever cleared as a whole). A write to something watched is noted, on whatever
-	 * thread it happens; Take() hands the notes to the render thread, where they count for this frame and the next.
+	 * What is in a kept map is watched (one bit per hash, only ever cleared as a whole). A write that hits a bit is noted, on whatever thread it
+	 * happens; Take() hands the notes to the render thread, which keeps those that are of something in a record (RecordedResources), for this
+	 * frame and the next.
 	 */
 	class RewrittenResources
 	{
@@ -67,7 +79,7 @@ namespace LightShadow
 			if (!anyNoted.load(std::memory_order_acquire))
 				return;
 			const std::scoped_lock hold(lock);
-			now.insert(now.end(), noted.begin(), noted.end());
+			std::copy_if(noted.begin(), noted.end(), std::back_inserter(now), Recorded);
 			if (ever.size() > 4096)
 				ever.clear();
 			ever.insert(noted.begin(), noted.end());
@@ -105,6 +117,8 @@ namespace LightShadow
 	private:
 		static std::size_t Bit(const void* a_resource) { return static_cast<std::size_t>((reinterpret_cast<std::uintptr_t>(a_resource) >> 4) * 0x9E3779B97F4A7C15ull >> 48); }
 
+		static bool Recorded(const void* a_resource);
+
 		static inline std::array<std::atomic<std::uint64_t>, 1024> bits{};
 		static inline std::atomic<bool> watching{ false }, anyNoted{ false };
 		static inline std::mutex lock;
@@ -112,6 +126,108 @@ namespace LightShadow
 		static inline std::vector<const void*> now, before;  // render thread
 		static inline std::unordered_set<const void*> ever;  // render thread
 	};
+
+	/**
+	 * @brief The meshes and textures of all records, each once.
+	 *
+	 * They are held, so that no other one can come to the same address while it is compared by address. Render thread only.
+	 */
+	class RecordedResources
+	{
+	public:
+		struct Entry
+		{
+			winrt::com_ptr<ID3D11DeviceChild> resource;
+			std::uint32_t uses = 0;
+			bool idle = false;                             ///< it was used, and is not any more
+			Extent extent;                                 ///< of a vertex buffer
+			std::vector<std::unique_ptr<Extent>> others;   ///< ... with another number of vertices
+		};
+		/// One use of an entry.
+		class Use
+		{
+		public:
+			Use() = default;
+			explicit Use(Entry& a_entry) :
+				entry(&a_entry) { ++a_entry.uses; }
+			Use(Use&& a_other) noexcept :
+				entry(std::exchange(a_other.entry, nullptr)) {}
+			Use& operator=(Use&& a_other) noexcept
+			{
+				std::swap(entry, a_other.entry);
+				return *this;
+			}
+			~Use()
+			{
+				if (entry && --entry->uses == 0) {
+					entry->resource = nullptr;
+					entry->idle = true;
+					++unused;
+				}
+			}
+
+		private:
+			Entry* entry = nullptr;
+		};
+
+		static Entry& Of(const void* a_resource)
+		{
+			auto& entry = entries[a_resource];
+			if (!entry.uses) {
+				unused -= entry.idle;
+				entry = {};
+				entry.resource.copy_from(static_cast<ID3D11DeviceChild*>(const_cast<void*>(a_resource)));
+				RewrittenResources::Watch(a_resource);
+			}
+			return entry;
+		}
+		[[nodiscard]] static bool Has(const void* a_resource) { return Find(a_resource) != nullptr; }
+		/// The extent of a vertex buffer that is in a record. Null: it is not, or not with so many vertices.
+		[[nodiscard]] static Extent* ExtentOf(const void* a_resource, std::uint32_t a_vertices)
+		{
+			auto* const entry = Find(a_resource);
+			return entry ? ExtentOf(*entry, a_vertices, false) : nullptr;
+		}
+		static Extent* ExtentOf(Entry& a_entry, std::uint32_t a_vertices, bool a_make)
+		{
+			if (!a_entry.extent.vertices && a_make)
+				a_entry.extent.vertices = a_vertices;
+			if (a_entry.extent.vertices == a_vertices)
+				return &a_entry.extent;
+			for (const auto& other : a_entry.others)
+				if (other->vertices == a_vertices)
+					return other.get();
+			if (!a_make)
+				return nullptr;
+			a_entry.others.push_back(std::make_unique<Extent>());
+			a_entry.others.back()->vertices = a_vertices;
+			return a_entry.others.back().get();
+		}
+		/// Between frames: entries nobody uses any more go when there are many.
+		static void Sweep()
+		{
+			if (unused > 1024 && unused * 2 > entries.size()) {
+				std::erase_if(entries, [](const auto& a_pair) { return !a_pair.second.uses; });
+				unused = 0;
+			}
+		}
+
+	private:
+		static Entry* Find(const void* a_resource)
+		{
+			const auto it = entries.find(a_resource);
+			return it != entries.end() && it->second.uses ? &it->second : nullptr;
+		}
+		struct Hash
+		{
+			std::size_t operator()(const void* a_resource) const { return static_cast<std::size_t>((reinterpret_cast<std::uintptr_t>(a_resource) >> 4) * 0x9E3779B97F4A7C15ull >> 20); }
+		};
+		// Never destroyed: D3D is gone first when the game ends. A light that comes brings thousands at once: they come from a pool.
+		static inline auto& pool = *new std::pmr::unsynchronized_pool_resource;
+		static inline auto& entries = *new std::pmr::unordered_map<const void*, Entry, Hash>(16384, &pool);
+		static inline std::size_t unused = 0;
+	};
+	inline bool RewrittenResources::Recorded(const void* a_resource) { return RecordedResources::Has(a_resource); }
 
 	/// Addresses in the game.
 	struct EngineClasses
@@ -220,22 +336,11 @@ namespace LightShadow
 			std::uint8_t lighting;    ///< a BSLightingShaderProperty (nothing else casts in a light's map)
 		};
 		static_assert(std::is_trivially_copyable_v<Look>);
-		/// The space the vertices of a mesh fill, in its own coordinates. Measured from the engine's copy of them, a number of vertices per frame.
-		struct Extent
-		{
-			bool known = false;
-			bool never = false;         ///< there is no copy, or it does not hold any more: the mesh may be anywhere
-			std::uint32_t version = 1;
-			Sphere sphere;
-		};
 		struct ShapeState
 		{
 			Look look{};
-			// Held, so that no other mesh or texture can come to the same address while it is compared by address. (The scene's objects
-			// themselves are not held.)
-			winrt::com_ptr<ID3D11Buffer> vertices, indices;
-			winrt::com_ptr<ID3D11Resource> texture;
-			std::shared_ptr<Extent> extent;  ///< shared by all shapes with these vertices
+			RecordedResources::Use vertices, indices, texture;  // (the scene's objects themselves are not held)
+			Extent* extent = nullptr;                           ///< shared by all shapes with these vertices
 		};
 
 		// ---- Record's questions --------------------------------------------------------------------------------------------------------------
@@ -252,22 +357,22 @@ namespace LightShadow
 
 		/// The space a shape's image comes from: around its vertices and the engine's bound, which may be too small or never made. Anywhere
 		/// (radius 1e30) while its vertices are not measured.
-		static Sphere Space(const ShapeState& a_state) { return SpaceOf(a_state.extent.get(), a_state.look.world, a_state.look.bound); }
+		static Sphere Space(const ShapeState& a_state) { return SpaceOf(a_state.extent, a_state.look.world, a_state.look.bound); }
 		/// ... of a shape as it is now.
 		static Sphere SpaceNow(Object a_object)
 		{
 			float world[13];
 			std::memcpy(world, static_cast<const std::uint8_t*>(a_object) + 0x7C, sizeof(world));
 			const void* const mesh = At<const void*>(a_object, 0x138);
-			const auto extent = mesh ? Find(At<const void*>(mesh, 0x00), At<std::uint16_t>(a_object, 0x15A)) : nullptr;
-			return SpaceOf(extent.get(), world, BoundOf(a_object));
+			const auto* const extent = mesh ? RecordedResources::ExtentOf(At<const void*>(mesh, 0x00), At<std::uint16_t>(a_object, 0x15A)) : nullptr;
+			return SpaceOf(extent, world, BoundOf(a_object));
 		}
 		static std::uint32_t SpaceVersion(const ShapeState& a_state) { return a_state.extent ? a_state.extent->version : 0; }
 		static bool Measured(const ShapeState& a_state) { return a_state.extent && a_state.extent->known; }
 		/// Measures a shape's mesh if that has not been done and this frame has vertices left (else false). Of a shape that has just been compared.
 		static bool Measure(Object a_object, const ShapeState& a_state)
 		{
-			auto* const extent = a_state.extent.get();
+			auto* const extent = a_state.extent;
 			if (!extent || extent->known || extent->never)
 				return true;
 			if (verticesLeft <= 0)
@@ -329,13 +434,11 @@ namespace LightShadow
 		static void NewFrame()
 		{
 			verticesLeft = kVerticesPerFrame;
-			if (extents.size() > extentsKept * 2 + 256) {
-				std::erase_if(extents, [](const auto& a_pair) { return a_pair.second.expired(); });
-				extentsKept = extents.size();
-			}
+			RecordedResources::Sweep();
 		}
 
-		std::uint8_t Unkept(Object a_object) const { return IsShape(a_object) ? UnkeptShape(a_object) : UnkeptNode(a_object); }
+		std::uint8_t Unkept(Object a_object) const { return Unkept(a_object, IsShape(a_object)); }
+		std::uint8_t Unkept(Object a_object, bool a_isShape) const { return a_isShape ? UnkeptShape(a_object) : UnkeptNode(a_object); }
 
 		void Read(Object a_object, NodeState& o_state) const
 		{
@@ -374,18 +477,17 @@ namespace LightShadow
 		void Read(Object a_object, ShapeState& o_state) const
 		{
 			ReadLook(a_object, FadeNodeOf(a_object), o_state.look);
-			o_state.vertices.copy_from(static_cast<ID3D11Buffer*>(const_cast<void*>(o_state.look.vertices)));
-			o_state.indices.copy_from(static_cast<ID3D11Buffer*>(const_cast<void*>(o_state.look.indices)));
-			o_state.texture.copy_from(static_cast<ID3D11Resource*>(const_cast<void*>(o_state.look.textureData)));
-			for (const void* resource : { o_state.look.vertices, o_state.look.indices, o_state.look.textureData })
-				if (resource)
-					RewrittenResources::Watch(resource);
-			const std::uint32_t vertices = At<std::uint16_t>(a_object, 0x15A);
-			o_state.extent = Find(o_state.look.vertices, vertices);
-			if (!o_state.extent) {
-				o_state.extent = std::make_shared<Extent>();
-				extents[{ o_state.look.vertices, vertices }] = o_state.extent;
+			const auto use = [](const void* a_resource) { return a_resource ? RecordedResources::Use(RecordedResources::Of(a_resource)) : RecordedResources::Use(); };
+			o_state.indices = use(o_state.look.indices);
+			o_state.texture = use(o_state.look.textureData);
+			o_state.extent = nullptr;
+			if (!o_state.look.vertices) {
+				o_state.vertices = {};
+				return;
 			}
+			auto& entry = RecordedResources::Of(o_state.look.vertices);
+			o_state.vertices = RecordedResources::Use(entry);
+			o_state.extent = RecordedResources::ExtentOf(entry, At<std::uint16_t>(a_object, 0x15A), true);
 			if (!o_state.extent->never && RewrittenResources::Ever(o_state.look.vertices)) {
 				o_state.extent->known = false;
 				o_state.extent->never = true;
@@ -435,6 +537,12 @@ namespace LightShadow
 				*bits |= a_bit;
 		}
 
+		/// Of something that is about to be read for the first time.
+		static void PrefetchNew(Object a_object)
+		{
+			for (const std::size_t offset : { std::size_t{ 0x00 }, std::size_t{ 0x7C }, std::size_t{ 0xE4 }, std::size_t{ 0x120 }, std::size_t{ 0x150 } })
+				Fetch(a_object, offset);
+		}
 		static void PrefetchNode(Object a_object)
 		{
 			Fetch(a_object, 0xE4);
@@ -513,20 +621,7 @@ namespace LightShadow
 		}
 
 	private:
-		using MeshId = std::pair<const void*, std::uint32_t>;  // vertex buffer and number of vertices
-		struct MeshHash
-		{
-			std::size_t operator()(const MeshId& a_id) const { return static_cast<std::size_t>((reinterpret_cast<std::uintptr_t>(a_id.first) >> 4 ^ a_id.second) * 0x9E3779B97F4A7C15ull); }
-		};
-		/// Alive as long as a ShapeState holds one, and with it the buffer: no other buffer can be at the address then.
-		static inline std::unordered_map<MeshId, std::weak_ptr<Extent>, MeshHash> extents;
-		static inline std::size_t extentsKept = 0;
 		static inline int verticesLeft = kVerticesPerFrame;
-		static std::shared_ptr<Extent> Find(const void* a_vertices, std::uint32_t a_count)
-		{
-			const auto it = extents.find({ a_vertices, a_count });
-			return it != extents.end() ? it->second.lock() : nullptr;
-		}
 		static Sphere SpaceOf(const Extent* a_extent, const float (&a_world)[13], const Sphere& a_bound)
 		{
 			return a_extent && a_extent->known ? Place(a_extent->sphere, a_world, a_bound) : Sphere{ 0.0f, 0.0f, 0.0f, 1e30f };

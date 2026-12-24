@@ -4856,7 +4856,9 @@ void PerformanceOverlay::DrawViewOptions()
 				ImGui::TextUnformatted("On (default): what stands still stays in a kept shadow map per light. Drawn every frame: what moves or did half a second ago,\n"
 									   "characters, and what cannot be told to stand still (counted by reason in the overlay). Something that starts to move is taken\n"
 									   "out in the same frame. Lights that do not flicker must look the same either way. The shadows of a flickering light (candles,\n"
-									   "fires) stand still while its brightness flickers; with this off they tremble with it.\n"
+									   "fires) stand still while its brightness flickers; with this off they tremble with it. Not so, and drawn the game's way\n"
+									   "(\"view_changes\" in the overlay): flickering lights placed away from their node, and all of them while both ray tracing and\n"
+									   "Classify Lights During Loading are off.\n"
 									   "Off: the game draws every object into every light's shadow map in every frame. Takes effect at once, not saved.");
 			ImGui::TreePop();
 		}

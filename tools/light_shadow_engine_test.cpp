@@ -129,9 +129,12 @@ namespace
 	const void* g_unseen = nullptr;                              // a shape the engine leaves out for a reason nobody has read
 	const void* g_undrawn = nullptr;                             // one it lights and makes no draw of, the same way
 	const void* g_closed = nullptr;                              // a node it does not go on below, the same way
+	const void* g_stranger = nullptr;                            // what the root hands over besides its children
+	const void* g_root = nullptr;                                // the root that does
 	bool g_turned = false;                                       // which side of a BSP node the camera is on
 	bool g_preprocess = false;                                   // the light's walk asks for the pre-processed answer
 	bool g_grows = true;                                         // what is written over a mesh is larger than it, and the engine's copy is the old one
+	bool g_images = true;                                        // draws leave something in the maps (not while only the time is of interest)
 
 	struct Heap
 	{
@@ -593,6 +596,8 @@ namespace
 					break;
 				}
 				kids([&](int, const void* a_kid) { go(a_kid); });
+				if (g_stranger && a_object == g_root)
+					go(g_stranger);
 				break;
 			case kRoom:
 				if (Get<std::uint32_t>(a_object, 0x130) != 4 || Get<float>(Get<const void*>(Get<const void*>(a_object, 0x128), 0x18), 0x1C) >= 0.0f)
@@ -740,7 +745,7 @@ namespace
 		bool noMemory = false;
 		// faults
 		int copyOffset = 0;
-		bool noJoin = false, noDraws = false, noProbes = false;
+		bool noJoin = false, noDraws = false, noProbes = false, lost = false;
 
 		const Map* target = nullptr;  // where the next draw goes; null: the slice
 		Counts counts[2];
@@ -812,7 +817,10 @@ namespace
 		{
 			if (waiting[a_which]-- > 0)
 				return false;
-			o_counts = counts[a_which];
+			if (lost)
+				o_counts.reset();
+			else
+				o_counts = counts[a_which];
 			return true;
 		}
 	};
@@ -896,10 +904,12 @@ namespace
 		int place = 0;
 		std::uint64_t rooms = 0;
 		const void* refused = nullptr;  // a light the caller does not Prepare()
+		bool mayKeep = true;            // NeedsMap says so
+		const void* undrawn = nullptr;  // a light that is walked and whose maps are not drawn
 		std::function<void()> beforeWalk, beforeDraws;
 		std::vector<std::string> errors;
 		std::vector<Image> images;
-		std::vector<double> prepared;  // ms, each light and frame
+		std::vector<double> prepared, walked;  // ms, each light and frame: the comparison; that and the walk
 		std::map<const void*, Quiet> quiet;
 		std::vector<std::set<const void*>> live;                       // each light: drawn into its own map of the frame
 		std::map<const void*, std::pair<std::uint32_t, std::uint32_t>> known;  // each light: its record, and the rounds that has passed
@@ -999,6 +1009,7 @@ namespace
 				request.root = world.root;
 				request.mark = 1u << light.number;
 				request.preprocess = g_preprocess;
+				request.mayKeep = mayKeep;
 				auto& entry = *flow.Current(IdOf(light));
 				RewrittenResources::Take();
 				if (light.id == refused) {
@@ -1013,6 +1024,7 @@ namespace
 				if (beforeWalk)
 					beforeWalk();
 				auto& shapes = handed[i];
+				shapes.reserve(world.shapes.size());
 				if (walk == Lights::Walk::kPlain) {
 					Walk<Lights>(world.root, light, nullptr, shapes);
 				} else {
@@ -1020,7 +1032,8 @@ namespace
 						Walk(static_cast<const void*>(world.root), light, &flow, shapes);
 					while (flow.AfterWalk(IdOf(light), entry) != Lights::Walk::kDone);
 				}
-				Check(std::set<const void*>(shapes.begin(), shapes.end()).size() == shapes.size(), "a shape is handed over once");
+				walked.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+				Check(!g_images || std::set<const void*>(shapes.begin(), shapes.end()).size() == shapes.size(), "a shape is handed over once");
 				Mark(shapes, 1u << light.number);
 			}
 			std::vector<std::vector<char>> casts(lights.size());
@@ -1034,6 +1047,8 @@ namespace
 				auto& entry = *flow.Current(IdOf(light));
 				const std::uint32_t slice = static_cast<std::uint32_t>((i + flow.Frame() / 7) % 4);  // the engine gives them out anew
 				flow.gpu.slices[slice] = SoftGpu::Blank();
+				if (light.id == undrawn)
+					continue;
 				const Map map = MakeMap(light);
 				const bool kept = flow.UsesKeptMap(entry);
 				for (const auto& shape : entry.cache.record.Shapes())
@@ -1052,7 +1067,7 @@ namespace
 						if (kept && !flow.gpu.target)
 							live[i].insert(handed[i][s]);
 						const bool probe = flow.gpu.target && flow.gpu.target != entry.kept.get();
-						if (!(probe && flow.gpu.noProbes))
+						if (!(probe && flow.gpu.noProbes) && g_images)
 							DrawShape(handed[i][s], map.views[v], light.radius, flow.gpu.target ? const_cast<SoftGpu::Map*>(flow.gpu.target)->image : flow.gpu.slices[slice]);
 					}
 					if (kept)
@@ -1071,7 +1086,7 @@ namespace
 			std::map<const void*, std::uint32_t> wanted;
 			for (std::size_t i = 0; i < lights.size(); ++i) {
 				std::vector<const void*> shapes;
-				Check(FromScratch(lights[i], shapes) == images[i], a_what + ": the map of light " + std::to_string(i));
+				Check(FromScratch(lights[i], shapes) == images[i] || lights[i].id == undrawn, a_what + ": the map of light " + std::to_string(i));
 				for (const void* shape : shapes)
 					wanted[shape] |= 1u << lights[i].number;
 				Hold(lights[i], shapes, live[i]);
@@ -2103,6 +2118,252 @@ namespace
 		std::printf("5 reasons, maps and turns\n");
 	}
 
+	/// Meshes and textures are held once for all shapes, for as long as one of them needs them.
+	void Held()
+	{
+		using Resources = RecordedResources;
+		World world(22);
+		EngineScene scene;
+		auto* const fade = world.Node(g_fade);
+		auto* const one = world.Shape(3, 0, 0, 30, fade);
+		auto* const two = world.Shape(3, 9, 0, 30, fade);
+		auto* const mesh = Get<Memory*>(one, 0x138);
+		Put(two, 0x138, mesh);
+		auto* const buffer = Get<Buffer*>(mesh, 0);
+		Check(buffer->references == 1 && !Resources::Has(buffer), "3 nobody holds a mesh");
+		RewrittenResources::Note(buffer);
+		RewrittenResources::Take();
+		Check(!RewrittenResources::Any(), "3 a write to it is nothing to anybody");
+		{
+			EngineScene::ShapeState first, second;
+			scene.Read(one, first);
+			scene.Read(two, second);
+			Check(buffer->references == 2 && Resources::Has(buffer), "3 two shapes hold it once");
+			Check(first.extent && first.extent == second.extent, "3 and measure it once");
+			Put(two, 0x15A, std::uint16_t{ 7 });
+			scene.Read(two, second);
+			Check(first.extent != second.extent && second.extent->vertices == 7 && Resources::ExtentOf(buffer, 7) == second.extent && Resources::ExtentOf(buffer, kVertices) == first.extent &&
+					  !Resources::ExtentOf(buffer, 8),
+				"3 a part of it is measured by itself");
+			first = {};
+			Check(buffer->references == 2 && Resources::Has(buffer), "3 one shape still holds it");
+			RewrittenResources::Note(buffer);
+			RewrittenResources::Take();
+			Check(RewrittenResources::Has(buffer), "3 a write to it counts");
+			EngineScene::ShapeState moved = std::move(second);
+			Check(buffer->references == 2, "3 wherever the state goes");
+		}
+		Check(buffer->references == 1 && !Resources::Has(buffer), "3 then nobody does");
+		RewrittenResources::Forget();
+		{
+			auto* const other = world.Shape(3, 0, 0, 30, fade);  // measured, given back, and read again: nothing of the last time is left
+			auto* const vertices = Get<Buffer*>(Get<void*>(other, 0x138), 0);
+			EngineScene::ShapeState state;
+			scene.Read(other, state);
+			EngineScene::NewFrame();
+			EngineScene::Measure(other, state);
+			Check(EngineScene::Measured(state), "3 measured before");
+			state = {};
+			scene.Read(other, state);
+			Check(!EngineScene::Measured(state) && vertices->references == 2, "3 a mesh that comes to an address is measured anew");
+		}
+		std::vector<EngineScene::ShapeState> many(3000);  // more than are kept for later
+		for (auto& state : many)
+			scene.Read(world.Shape(3, 0, 0, 30, fade), state);
+		many.erase(many.begin() + 5, many.end());
+		EngineScene::NewFrame();
+		EngineScene::ShapeState state;
+		scene.Read(one, state);
+		Check(many[4].extent == Resources::ExtentOf(many[4].look.vertices, kVertices) && Resources::Has(many[4].look.vertices) && buffer->references == 2, "3 what is used stays");
+		RewrittenResources::Forget();
+	}
+
+	/// The camera turns away from a light and back, while the game writes to many things that are in no record.
+	void ThereAndBack()
+	{
+		World world(21);
+		world.Build(1500);
+		g_preprocess = false;
+		Game game(world);
+		game.lights = { MakeLight(0, 0), MakeLight(1, 2) };
+		for (int i = 0; i < 100; ++i)
+			game.Frame();
+		Heap others;
+		for (int i = 0; i < 400; ++i)
+			others.NewBuffer();
+		const auto both = game.lights;
+		auto& away = *game.flow.Find(IdOf(both[1]));
+		Check(game.flow.UsesKeptMap(away), "5 both lights have their kept maps");
+		const auto restarts = away.cache.restarts, whole = game.flow.total.wholeMaps;
+		int returns = 0, kept = 0;
+		for (int turn = 0; turn < 40; ++turn) {
+			for (int i = 0; i < 10; ++i) {
+				game.lights = { both[0] };
+				if (i >= 5)
+					game.lights.push_back(both[1]);
+				for (int n = 0; n < 50; ++n)
+					RewrittenResources::Note(others.buffers[static_cast<std::size_t>(world.I(400))].get());
+				game.Frame();
+				if (i == 5)
+					++returns, kept += game.flow.UsesKeptMap(away);
+			}
+		}
+		std::printf("5 a light came back %d times: %d times to its kept map; its record was made anew %u times, %u maps drawn whole\n", returns, kept, away.cache.restarts - restarts,
+			game.flow.total.wholeMaps - whole);
+		Check(kept == returns && away.cache.restarts == restarts && game.flow.total.wholeMaps == whole, "5 a light that comes back has its record and its map");
+		game.CheckFrame("5 after all that");
+		RewrittenResources::Forget();
+	}
+
+	/// What the caller decides before it asks for anything, and what it says.
+	void Callers()
+	{
+		Standing all;
+		Check(Refusal(all) == Reason::kCount, "5 nothing is wrong with a light");
+		all = { .installed = false, .enabled = false, .otherScene = true, .listed = false, .readable = false, .ownObjects = true };
+		Check(Refusal(all) == Reason::kNotInstalled, "5 not installed");
+		all.installed = true;
+		Check(Refusal(all) == Reason::kOff, "5 switched off");
+		all.enabled = true;
+		Check(Refusal(all) == Reason::kOtherScene, "5 a menu's light: it is in no list and nothing is known of it");
+		all.otherScene = false;
+		Check(Refusal(all) == Reason::kNewLight, "5 one that has just come");
+		all.listed = true;
+		Check(Refusal(all) == Reason::kUnreadable, "5 one that cannot be read");
+		all.readable = true;
+		Check(Refusal(all) == Reason::kObjectList, "5 one with objects of its own");
+
+		Scene s(70, { MakeLight(0, 0) });
+		s.Run(100);
+		const auto menu = static_cast<std::size_t>(Reason::kOtherScene);
+		s.game.flow.Refuse(nullptr, Reason::kOtherScene);
+		s.game.flow.Refuse(nullptr, Reason::kOtherScene);
+		Check(s.game.flow.Look().plain[menu] == 2 && s.Total().plain[menu] == 2 && s.game.flow.Look().lights == 1, "5 lights of a menu are counted");
+		s.Run(1);
+		Check(s.game.flow.Look().plain[menu] == 2, "5 in the next frame too");
+		s.Run(1);
+		Check(s.game.flow.Look().plain[menu] == 0, "5 and not when they are gone");
+
+		Lights::Stats stats;
+		Lights::Now now;
+		Check(Lights::Report(stats, now, "why", true) == "not running (why)", "5 not installed: said");
+		Check(Lights::Report(stats, now, "", true).starts_with("not running now (no light"), "5 no light: said");
+		now.lights = 1;
+		Check(Lights::Report(stats, now, "", true) == "no round finished yet", "5 no round: said");
+		stats.rounds = 3;
+		Check(Lights::Report(stats, now, "", false).starts_with("not running now (switched off)"), "5 switched off: said");
+		Check(Lights::Report(stats, now, "", true) == "3 rounds passed, no difference", "5 passed: said");
+		stats.unexplained = 1;
+		for (const bool enabled : { true, false })
+			Check(Lights::Report(stats, now, "", enabled).find("no difference") == std::string::npos && Lights::Report(stats, now, "", enabled).find("1 INCONSISTENCIES") != std::string::npos,
+				"5 an inconsistency: said, whether it runs or not");
+	}
+
+	/// Lights whose maps are not drawn (NeedsMap), answers that do not come, a root that hands over a stranger, a map that is in use.
+	void Interruptions()
+	{
+		{
+			Scene s(71, { MakeLight(0, 0), MakeLight(1, 2) });
+			s.game.mayKeep = false;
+			for (int i = 0; i < 200; ++i)
+				s.game.CheckFrame("5 no kept map is to be begun");
+			Check(s.Total().keptFrames == 0 && s.game.flow.gpu.made == 0, "5 none is begun");
+			s.game.mayKeep = true;
+			for (int i = 0; i < 100; ++i)
+				s.game.CheckFrame("5 now it may");
+			Check(s.game.flow.Look().lights == 2, "5 and is");
+			for (int round = 0; round < 4; ++round) {  // light 0 needs no map for a while; the marks and the other light stay right
+				s.game.undrawn = s.game.lights[0].id;
+				s.game.mayKeep = round % 2;
+				for (int i = 0; i < 50; ++i) {
+					if (i % 7 == 3) {
+						auto* const shape = s.Casting(0);
+						Put(shape, 0x80, Get<float>(shape, 0x80) + 0.1f);
+					}
+					s.game.CheckFrame("5 walked and not drawn");
+				}
+				s.game.undrawn = nullptr;
+				s.game.mayKeep = true;
+				for (int i = 0; i < 80; ++i)
+					s.game.CheckFrame("5 drawn again");
+				Check(s.game.flow.Look().lights == 2 && s.game.errors.empty(), "5 and it has its kept map again");
+			}
+		}
+		{
+			Scene s(72, { MakeLight(0, 0) });  // walked for the self-check's objects, and not drawn in that frame
+			s.Run(200);
+			const auto rounds = s.Total().rounds;
+			const auto& shapes = s.Of(0).cache.record.Shapes();
+			int met = 0;
+			for (int i = 0; i < 3000; ++i) {
+				s.game.beforeWalk = [&] {
+					if (std::any_of(shapes.begin(), shapes.end(), [&](const auto& a_shape) { return a_shape.kind == Lights::Rec::Kind::kStill && a_shape.probeFrame == s.game.flow.Frame(); }))
+						s.game.undrawn = s.game.lights[0].id, ++met;
+				};
+				s.Run(1);
+				s.game.beforeWalk = nullptr;
+				s.game.undrawn = nullptr;
+			}
+			Check(met > 3 && s.Total().voided[static_cast<std::size_t>(Void::kNotDrawn)] >= static_cast<std::uint32_t>(met) - 1 && s.Total().rounds == rounds && s.game.errors.empty(),
+				"4 a round whose objects were not drawn is void: " + std::to_string(met) + ", " + std::to_string(s.Total().voided[static_cast<std::size_t>(Void::kNotDrawn)]) + ", " + std::to_string(s.Total().rounds) + ", " + std::to_string(s.game.errors.size()));
+			s.Run(400);
+			Check(s.Total().rounds > rounds && s.game.errors.empty(), "4 and the next one passes");
+		}
+		{
+			Scene s(73, { MakeLight(0, 0) });
+			s.game.flow.gpu.lost = true;
+			s.Run(1000);
+			Check(s.Total().rounds == 0 && s.game.flow.Look().checked == 0 && s.Total().voided[static_cast<std::size_t>(Void::kNoAnswer)] > 3, "4 an answer that is lost is no passed round");
+		}
+		{
+			Scene s(74, { MakeLight(0, 0) });
+			s.Run(1);
+			const auto& shapes = s.Of(0).cache.record.Shapes();
+			const auto probing = [&] { return std::any_of(shapes.begin(), shapes.end(), [&](const auto& a_shape) { return a_shape.probeFrame == s.game.flow.Frame(); }); };
+			while (!probing())
+				s.Run(1);
+			auto* const stranger = s.world.Shape(3, 5, 5, 30, s.world.Node(g_fade));
+			g_root = s.world.root;
+			s.game.beforeWalk = [&] { g_stranger = stranger; };
+			const auto gone = s.Total().voided[static_cast<std::size_t>(Void::kLightGone)];
+			s.Run(1);
+			s.game.beforeWalk = nullptr;
+			Check(s.Of(0).why == Reason::kContradicted && s.Total().voided[static_cast<std::size_t>(Void::kLightGone)] == gone + 1, "4 a round ends with the record it is about, in the same frame");
+			g_stranger = g_root = nullptr;
+			for (int i = 0; i < 100; ++i)
+				s.game.CheckFrame("5 after a stranger");
+			Check(s.game.flow.UsesKeptMap(s.Of(0)), "5 the light has a new record");
+		}
+		{
+			std::vector<Light> six;
+			for (int i = 0; i < 6; ++i)
+				six.push_back(MakeLight(i, 0));
+			Scene s(75, six);
+			s.Run(300);
+			s.game.lights.insert(s.game.lights.begin(), MakeLight(9, 0));  // walked before those that have the maps
+			for (int i = 0; i < 100; ++i)
+				s.game.CheckFrame("5 a seventh light");
+			Check(s.game.flow.Look().lights == 6 && s.Total().plain[static_cast<std::size_t>(Reason::kMapTaken)] == 0 && s.Of(0).why == Reason::kNoFreeMap, "5 the map of a light that is drawn is not taken");
+		}
+		{
+			Scene s(76, { MakeLight(0, 0) });  // it fails its check; another light comes to its address
+			s.Run(100);
+			++Get<Buffer*>(Get<void*>(s.Still(0), 0x138), 0)->version;
+			while (!s.Total().failures && s.game.now < 1000.0)
+				s.Run(1);
+			s.Run(200);
+			Check(s.Of(0).why == Reason::kFailedCheck, "4 a light that failed is drawn the game's way");
+			const auto lights = std::exchange(s.game.lights, {});
+			s.Run(100);
+			s.game.lights = lights;
+			s.Run(100);
+			Check(s.Of(0).why == Reason::kFailedCheck, "4 also when it was away for a moment");
+			s.game.flow.Renew(s.Of(0));
+			s.Run(100);
+			Check(s.game.flow.UsesKeptMap(s.Of(0)) && s.Total().failures == 1 && s.Total().unexplained == 1, "4 another one at its address is not, and what was found stays counted");
+		}
+	}
+
 	// ---- 6. lights that go -----------------------------------------------------------------------------------------------------------------------------
 
 	struct Bulb  // NiLight: position and radius
@@ -2254,6 +2515,11 @@ namespace
 				pins.Release(first);
 				for (auto* lamp : g_lamps)
 					Check(LampEngine::Read(lamp->light) == before[lamp->light.bulb], "6 and then as it was");
+				pins.PinAll([&](const Lamp* a_lamp) {
+					pose = LampEngine::Read(a_lamp->light);
+					return &pose;
+				});
+				Check(pins.Count() == first, "6 a light that stands there already is not changed");
 			}
 			while (!g_lamps.empty())
 				drop(0);
@@ -2263,22 +2529,44 @@ namespace
 	}
 }
 
-/// How long the comparison takes in a frame in which nothing changes.
+/// How long a light's comparison and walk take, from the first walk of a new record on. Medians of several lights.
 void Bench()
 {
-	for (const int things : { 1500, 6000 }) {
+	g_images = false;
+	for (const int things : { 1600, 3200, 6000 }) {
 		World world(1);
 		world.Build(things);
-		Game game(world);
-		game.lights = { MakeLight(0, 2) };
-		for (int i = 0; i < 100; ++i)
-			game.Frame();
-		game.prepared.clear();
-		for (int i = 0; i < 300; ++i)
-			game.Frame();
-		std::sort(game.prepared.begin(), game.prepared.end());
-		const auto counts = game.flow.Look();
-		std::printf("%u still shapes, %u nodes: the comparison takes %.3f ms (median), %.3f ms (95 of 100)\n", counts.still, counts.nodes, game.prepared[150], game.prepared[285]);
+		std::map<std::string, std::vector<double>> times;
+		std::uint32_t still = 0, nodes = 0;
+		for (int light = 0; light < 7; ++light) {
+			Game game(world);  // everything is new: no memory has been used
+			game.lights = { MakeLight(light, 2) };
+			for (const char* first : { "record, new light", "record, same light" }) {
+				game.lights[0].eye[1] += 0.01f;
+				int kept = 0;
+				for (int i = 0; i < 70; ++i) {
+					const auto before = game.flow.Find(IdOf(game.lights[0])) ? game.flow.Find(IdOf(game.lights[0]))->cache.Now() : Lights::Cache::State::kPlain;
+					game.Frame();
+					const auto now = game.flow.Find(IdOf(game.lights[0]))->cache.Now();
+					const double ms = game.walked.back();
+					if (now == Lights::Cache::State::kPlain)
+						times["plain"].push_back(ms);
+					else if (before == Lights::Cache::State::kPlain)
+						times[first].push_back(ms);
+					else if (now == Lights::Cache::State::kKept)
+						times[!kept ? "first kept" : kept < 5 ? "next four" : "steady"].push_back(ms), ++kept;
+				}
+			}
+			const auto counts = game.flow.Look();
+			still = counts.still, nodes = counts.nodes;
+			RewrittenResources::Forget();
+		}
+		std::printf("%u still, %u nodes:", still, nodes);
+		for (auto& [what, all] : times) {
+			std::sort(all.begin(), all.end());
+			std::printf("  %s %.2f (max %.2f)", what.c_str(), all[all.size() / 2], all.back());
+		}
+		std::printf(" ms\n");
 	}
 }
 
@@ -2290,7 +2578,11 @@ int main(int a_count, char**)
 		return 0;
 	}
 	NeverStill();
+	Held();
 	Order();
+	ThereAndBack();
+	Callers();
+	Interruptions();
 	SelfCheck();
 	EveryField();
 	LateWrites();

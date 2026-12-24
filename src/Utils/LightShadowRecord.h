@@ -322,6 +322,11 @@ namespace LightShadow
 		void Begin(std::uint32_t a_frame, double a_now)
 		{
 			Clear();
+			// As much as other lights needed: growing means moving everything there is.
+			nodes_.reserve(mostNodes_);
+			shapes_.reserve(mostShapes_);
+			kidObjects_.reserve(mostKids_);
+			kidRefs_.reserve(mostKids_);
 			frame_ = a_frame;
 			now_ = a_now;
 		}
@@ -441,6 +446,13 @@ namespace LightShadow
 			unkept_.fill(0);
 			lost_.clear();
 		}
+		/// After the walk of a new record.
+		void NoteSize()
+		{
+			mostNodes_ = std::clamp(nodes_.size(), mostNodes_, kMostReserved);
+			mostShapes_ = std::clamp(shapes_.size(), mostShapes_, kMostReserved);
+			mostKids_ = std::clamp(kidObjects_.size(), mostKids_, kMostReserved * 4);
+		}
 		void BeginSecondWalk()
 		{
 			at_ = shape_ = kNone;
@@ -499,8 +511,11 @@ namespace LightShadow
 					return step;
 				}
 				ref = kidRefs_[slot];
-				if (ref < kFirstRef)
+				if (ref < kFirstRef) {
+					if (const auto& node = nodes_[at_]; slot + kAheadNew < node.kids + node.kidCount)
+						Scene::PrefetchNew(kidObjects_[slot + kAheadNew]);
 					ref = kidRefs_[slot] = NewEntry(a_object, at_);
+				}
 			}
 			if (IsShape(ref)) {
 				shape_ = Index(ref);
@@ -752,7 +767,8 @@ namespace LightShadow
 		Scene scene;
 
 	private:
-		static constexpr std::uint32_t kAhead = 12;
+		static constexpr std::uint32_t kAhead = 12, kAheadNew = 6;
+		static constexpr std::size_t kMostReserved = 8192;   ///< entries; more than that is made room for as it comes
 		static constexpr std::uint8_t kRevisits = 3;         ///< a change by another thread during one of them is made good by the next
 		static constexpr std::uint8_t kTries = 3;            ///< the same for a shape that is not drawn
 		static constexpr std::uint32_t kReconsider = 4;      ///< frames between two looks at whether a shape may be still now
@@ -927,8 +943,9 @@ namespace LightShadow
 
 		std::uint32_t NewEntry(Object a_object, std::uint32_t a_parent)
 		{
-			const std::uint8_t unkept = scene.Unkept(a_object);
-			if (!Scene::IsShape(a_object)) {
+			const bool isShape = Scene::IsShape(a_object);
+			const std::uint8_t unkept = scene.Unkept(a_object, isShape);
+			if (!isShape) {
 				if (!unkept)
 					return RefNode(NewNode(a_object, a_parent));
 				const std::uint32_t index = NodeHole(a_object, a_parent);
@@ -1209,6 +1226,7 @@ namespace LightShadow
 			Object object{};
 			std::uint32_t ref = 0;
 		};
+		static inline std::size_t mostNodes_ = 2048, mostShapes_ = 2048, mostKids_ = 8192;
 		std::vector<Node> nodes_;
 		std::vector<Shape> shapes_;
 		std::vector<Object> kidObjects_;
@@ -1385,8 +1403,11 @@ namespace LightShadow
 				Restart(lastNow, lastFrame, Reason::kContradicted);
 				return pruned ? Next::kWhole : Next::kDone;
 			}
-			if (!pruned)
+			if (!pruned) {
+				if (sinceFrame_ == lastFrame)
+					record.NoteSize();
 				return Next::kDone;
+			}
 			record.Reconcile();
 			if (record.Lost().empty() || plan_.paintAll)
 				return Next::kDone;

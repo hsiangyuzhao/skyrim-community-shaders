@@ -8,7 +8,8 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <unordered_set>
+#include <string_view>
+#include <unordered_map>
 
 namespace LightShadow
 {
@@ -16,6 +17,25 @@ namespace LightShadow
 	inline constexpr std::array<const char*, static_cast<std::size_t>(Reason::kCount)> kReasonNames = { "off", "not_installed", "own_object_list", "other_scene", "unreadable",
 		"failed_check", "new_light", "resumed", "view_changes", "rooms_change", "scene_changes", "map_size", "map_taken", "too_many_objects", "contradicted", "not_drawn", "missed_writes",
 		"nothing_casts", "waits_its_turn", "watching", "no_free_map", "no_memory" };
+
+	/// What the caller knows of a light before anything of it is compared.
+	struct Standing
+	{
+		bool installed = true;
+		bool enabled = true;
+		bool otherScene = false;  ///< it lights a menu's 3D: such a light never is in the list the lights are known from
+		bool listed = true;       ///< it was in the engine's list at the start of the frame
+		bool readable = true;     ///< its position and radius are known
+		bool ownObjects = false;  ///< the engine gave it a list of objects of its own
+	};
+	/// The reason why it is drawn the game's way, else kCount.
+	[[nodiscard]] constexpr Reason Refusal(const Standing& a_light)
+	{
+		return !a_light.installed ? Reason::kNotInstalled : !a_light.enabled ? Reason::kOff : a_light.otherScene ? Reason::kOtherScene : !a_light.listed ? Reason::kNewLight :
+		       !a_light.readable  ? Reason::kUnreadable :
+		       a_light.ownObjects ? Reason::kObjectList :
+		                            Reason::kCount;
+	}
 
 	/// Why a round of the self-check says nothing. None of these is an inconsistency.
 	enum class Void : std::uint8_t
@@ -71,6 +91,7 @@ namespace LightShadow
 			std::uint32_t walk = 0;        ///< the last scene walk of it
 			std::uint32_t seen = 0;        ///< the last frame it was in the light list
 			double seenAt = 0.0;
+			std::uint32_t born = 0;        ///< counts lights: another one at the same address has another number
 			bool unpainted = false;        ///< this frame's plan changes the kept map and its draws have not come yet
 			Reason why = Reason::kCount;   ///< the game's way in its last walk, and why; else kCount
 			Reason noMap = Reason::kCount; ///< why it could not be given a kept map in its last walk; else kCount
@@ -125,6 +146,7 @@ namespace LightShadow
 		void BeginFrame(double a_now, const void* a_place, bool a_missedWrites)
 		{
 			++frame;
+			guests[1] = std::exchange(guests[0], {});
 			now = a_now;
 			if (a_place && a_place != place) {
 				place = a_place;
@@ -171,8 +193,10 @@ namespace LightShadow
 		Light& See(LightId a_id)
 		{
 			auto& light = lights[a_id];
-			if (!light)
+			if (!light) {
 				light = std::make_unique<Light>();
+				light->born = ++births;
+			}
 			light->seen = frame;
 			light->seenAt = now;
 			return *light;
@@ -182,6 +206,7 @@ namespace LightShadow
 		{
 			a_light.cache.Restart(now, frame, Reason::kNewLight);
 			a_light.unpainted = false;
+			a_light.born = ++births;
 		}
 		[[nodiscard]] Light* Find(LightId a_id) const
 		{
@@ -203,14 +228,19 @@ namespace LightShadow
 				a_light->cache.Restart(now, frame, a_why);
 			CountPlain(a_light, a_why);
 		}
-		[[nodiscard]] bool Failed(LightId a_id) const { return failed.contains(a_id); }
+		/// The light, not another one that had its address, failed its check here.
+		[[nodiscard]] bool Failed(LightId a_id, const Light& a_light) const
+		{
+			const auto it = failed.find(a_id);
+			return it != failed.end() && it->second == a_light.born;
+		}
 
 		Walk Prepare(LightId a_id, Light& a_light, const Request& a_request)
 		{
 			auto& cache = a_light.cache;
 			record = nullptr;
 			handed.clear();
-			if (Failed(a_id)) {
+			if (Failed(a_id, a_light)) {
 				Refuse(&a_light, Reason::kFailedCheck);
 				return Walk::kPlain;
 			}
@@ -424,6 +454,8 @@ namespace LightShadow
 				for (std::size_t i = 0; i < counts.unkept.size(); ++i)
 					result.unkept[i] += counts.unkept[i];
 			}
+			for (std::size_t i = 0; i < result.plain.size(); ++i)
+				result.plain[i] += std::max(guests[0][i], guests[1][i]);
 			return result;
 		}
 		[[nodiscard]] const auto& Lights() const { return lights; }
@@ -439,6 +471,14 @@ namespace LightShadow
 			if (a_stats.unexplained)
 				return std::format("{} INCONSISTENCIES NOTHING EXPLAINS ({} lights given up), {} rounds passed", a_stats.unexplained, a_stats.failures, a_stats.rounds);
 			return a_stats.rounds ? std::format("{} rounds passed, no difference", a_stats.rounds) : std::string("no round finished yet");
+		}
+		/// What the self-check found, or why it is not running. a_notRunning: why nothing is kept at all, else empty.
+		[[nodiscard]] static std::string Report(const Stats& a_stats, const Now& a_now, std::string_view a_notRunning, bool a_enabled)
+		{
+			if (!a_notRunning.empty())
+				return std::format("not running ({})", a_notRunning);
+			const std::string verdict = Verdict(a_stats);
+			return !a_enabled ? "not running now (switched off); before that: " + verdict : !a_now.lights ? "not running now (no light has a kept map); before that: " + verdict : verdict;
 		}
 		Stats window, total;
 		std::string lastUnexplained, lastVoid;
@@ -491,6 +531,8 @@ namespace LightShadow
 			if (a_light) {
 				a_light->walk = frame;
 				a_light->why = a_why;
+			} else {
+				++guests[0][static_cast<std::size_t>(a_why)];
 			}
 		}
 		static Reason WhyPlain(const Light& a_light)
@@ -579,7 +621,7 @@ namespace LightShadow
 		{
 			Count([](Stats& s) { ++s.failures; });
 			Log(true, std::format("light {} is drawn the game's way until the player is somewhere else", Name(a_id)));
-			failed.insert(a_id);
+			failed[a_id] = a_light.born;
 			odd.erase(a_id);
 			Restart(a_light, Reason::kFailedCheck);
 			FreeMap(a_light);
@@ -770,7 +812,10 @@ namespace LightShadow
 		};
 		std::map<LightId, std::unique_ptr<Light>> lights;
 		std::map<LightId, OddState> odd;  // apart from the lights: it outlives them
-		std::unordered_set<LightId> failed;
+		std::unordered_map<LightId, std::uint32_t> failed;  // Light::born
+		std::uint32_t births = 0;
+		/// Lights this knows nothing of, by reason: in this frame and the last.
+		std::array<std::array<std::uint32_t, static_cast<std::size_t>(Reason::kCount)>, 2> guests{};
 		std::vector<std::unique_ptr<KeptMap>> freeMaps;
 		std::uint32_t frame = 0, turnFrame = 0, made = 0;
 		double now = 0.0;

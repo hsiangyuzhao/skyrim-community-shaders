@@ -461,19 +461,11 @@ namespace LightShadowCache
 			g_flow.Refuse(light, a_why);
 			a_walk(a_light, a_lightNumber, a_selected, a_objects);
 		};
-		if (!Installed() || !g_flow.gpu.Ready())
-			return refuse(Reason::kNotInstalled);
-		if (!enabled)
-			return refuse(Reason::kOff);
-		if (!light)  // it came into the list after this frame's BeginFrame
-			return refuse(Reason::kNewLight);
-		if (!light->user.known)
-			return refuse(Reason::kUnreadable);
 		const auto& data = a_light->GetRuntimeData();
-		if (a_objects || !data.cullingObjects.empty())
-			return refuse(Reason::kObjectList);
-		if (data.shadowSceneNodeIndex != 0)
-			return refuse(Reason::kOtherScene);
+		const Reason why = Refusal({ .installed = Installed() && g_flow.gpu.Ready(), .enabled = enabled, .otherScene = data.shadowSceneNodeIndex != 0, .listed = light != nullptr,
+			.readable = light && light->user.known, .ownObjects = a_objects || !data.cullingObjects.empty() });
+		if (why != Reason::kCount)
+			return refuse(why);
 		Lights::Request request;
 		request.root = SceneRoot();
 		if (!request.root || !ReadKey(a_light, light->user, request.key, request.preprocess))
@@ -596,14 +588,7 @@ namespace LightShadowCache
 		/// What the self-check found in this session, or why it is not running.
 		std::string SelfCheckText(const Lights::Now& a_now)
 		{
-			std::string text = Lights::Verdict(g_flow.total);
-			if (!Installed())
-				text = std::format("not running ({})", g_notRunning);
-			else if (!enabled)
-				text = "not running now (switched off); before that: " + text;
-			else if (!a_now.lights)
-				text = "not running now (no light has a kept map); before that: " + text;
-			return text;
+			return Lights::Report(g_flow.total, a_now, g_notRunning, enabled);
 		}
 		/// Of each light with a kept map: how many rounds of the self-check its present record passed.
 		std::string RoundsPerLight()
@@ -683,6 +668,7 @@ namespace LightShadowCache
 			{ "flicker_pinned_lights", pinned },
 			{ "megabytes", Megabytes(now) },
 			{ "lights", lights },
+			{ "lights_drawn_the_games_way", Table(kReasonNames, now.plain) },
 			{ "session",
 				{
 					{ "light_frames_kept", total.keptFrames },

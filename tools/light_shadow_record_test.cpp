@@ -136,6 +136,8 @@ namespace
 			const_cast<Thing*>(Alive(a))->mark |= a_bit;
 			++g_marks;
 		}
+		static std::uint8_t Unkept(Object a_object, bool a_isShape) { Check(IsShape(a_object) == a_isShape, "an object is asked for as what it is"); return Unkept(a_object); }
+		static void PrefetchNew(Object) {}
 		static void PrefetchNode(Object) {}
 		static void PrefetchShape(Object, const ShapeState&) {}
 	};
@@ -1480,6 +1482,10 @@ namespace
 				values.insert(held);
 		}
 		Check(values.size() == 1, "G a flickering radius is held");
+		HeldRadius rising;  // by less than a step at a time: it is covered at once, always
+		rising.Update(1000.0f, 0.0);
+		for (float r = 1001.0f; r < 3000.0f; r *= 1.004f)
+			Check(rising.Update(r, 1.0) >= r, "G a radius that rises a little is covered in the same frame");
 		float held = 0.0f;
 		for (int i = 0; i < 1000; ++i)
 			held = flicker.Update(900.0f + static_cast<float>(i % 7), 2000.0 + i * 0.02);
