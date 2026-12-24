@@ -18,7 +18,7 @@
 // In every frame of all of them: invariant 1 (CheckFrame: a shape that may be still, with nothing changed about it or the nodes above it for a
 // second, is in the kept map and not drawn), and invariant 3 (Frame: every inconsistency is counted and logged in the frame it shows, and as
 // long as there is one, nothing says that there is no difference).
-// With any argument: how long the comparison takes.
+// With any argument: how long the comparison takes, for one light and for four in a cell with rooms.
 // Build (x64 Native Tools prompt, in the repo): cl /std:c++20 /EHsc /O2 /W4 /WX /nologo /I src tools\light_shadow_engine_test.cpp && light_shadow_engine_test.exe
 #define NOMINMAX
 #include "Utils/LightShadowFlow.h"
@@ -2751,6 +2751,39 @@ namespace
 			s.Run(400);
 			Check(s.Total().rounds > rounds && s.game.errors.empty(), "4 and the next one passes");
 		}
+		for (int how = 0; how < 2; ++how) {  // below a node that is looked at, another thread shows a child, or attaches one, after the comparison
+			Scene s(76 + static_cast<unsigned>(how), { MakeLight(0, 0) });
+			auto* const fade = s.world.Node(g_fade);
+			auto* const node = s.world.Node();
+			auto* const shape = s.world.Shape(3, 0, 0, 30, fade);
+			const auto flip = [shape] { Put(shape, 0xF4, Get<std::uint32_t>(shape, 0xF4) ^ 1u); };
+			s.world.Attach(s.world.homes[1], fade);
+			s.world.Attach(fade, node);
+			if (!how) {
+				s.world.Attach(node, shape);
+				flip();
+			}
+			Put(node, 0xE4, Get<Sphere>(shape, 0xE4)), Put(fade, 0xE4, Get<Sphere>(shape, 0xE4));
+			int met = 0;
+			for (int i = 0; i < 6000 && met < 3; ++i) {
+				bool now = false;
+				s.game.beforeWalk = [&] {
+					for (const auto& known : s.Of(0).cache.record.Nodes())
+						now |= known.object == node && known.kind == Lights::Rec::Kind::kOpen && known.probeFrame == s.game.flow.Frame();
+					if (now)
+						how ? s.world.Attach(node, shape) : flip();
+				};
+				s.Run(1);
+				s.game.beforeWalk = nullptr;
+				if (!now)
+					continue;
+				++met;
+				how ? s.world.Detach(shape) : flip();
+				if (how)
+					s.world.lists[node].clear(), s.world.Relist(node);
+			}
+			Check(met == 3 && s.game.errors.empty(), "4 a child that is shown or attached by another thread is no inconsistency: " + std::to_string(met) + ", " + std::to_string(s.game.errors.size()));
+		}
 		{
 			Scene s(73, { MakeLight(0, 0) });
 			s.game.flow.gpu.lost = true;
@@ -3022,11 +3055,39 @@ void Bench()
 	}
 }
 
+/// Four lights that reach the same things in a cell with rooms, at rest: the comparisons of a frame, and with the walks.
+void BenchRooms()
+{
+	for (const int things : { 1000, 1600, 3200 }) {
+		World world(2);
+		world.Build(things);
+		const Cell cell(world);
+		Game game(world);
+		game.lights = { MakeLight(0, 2), MakeLight(1, 2), MakeLight(2, 2), MakeLight(3, 2) };
+		std::vector<double> check, all;
+		for (int i = 0; i < 400; ++i) {
+			game.prepared.clear(), game.walked.clear();
+			game.Frame();
+			if (i < 150)
+				continue;
+			check.push_back(std::accumulate(game.prepared.begin(), game.prepared.end(), 0.0));
+			all.push_back(std::accumulate(game.walked.begin(), game.walked.end(), 0.0));
+		}
+		std::sort(check.begin(), check.end());
+		std::sort(all.begin(), all.end());
+		const auto now = game.flow.Look();
+		std::printf("four lights in twelve rooms, %s, %u still in all: a frame's comparisons %.2f ms (max %.2f), with the walks %.2f (max %.2f)\n", Lights::Effect(now).c_str(), now.still,
+			check[check.size() / 2], check.back(), all[all.size() / 2], all.back());
+		RewrittenResources::Forget();
+	}
+}
+
 int main(int a_count, char**)
 {
 	Setup();
 	if (a_count > 1) {
 		Bench();
+		BenchRooms();
 		return 0;
 	}
 	NeverStill();

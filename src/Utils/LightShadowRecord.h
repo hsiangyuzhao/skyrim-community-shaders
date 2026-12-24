@@ -527,11 +527,12 @@ namespace LightShadow
 		};
 		Step Enter(Object a_object)
 		{
+			bool overlooked = false;
 			if (at_ != kNone && !free_ && nodes_[at_].enteredFrame != frame_) {
 				auto& parent = nodes_[at_];
 				parent.enteredFrame = frame_;
 				if (!parent.open) {  // the walk had turned back here: what is known of the children is from before that
-					overlooked_ += parent.probeFrame == frame_ && PathSame(at_);
+					overlooked = parent.probeFrame == frame_ && PathSame(at_);
 					revisit_ = true;
 					parent.turnedFrame = frame_;
 				}
@@ -559,6 +560,7 @@ namespace LightShadow
 				return step;
 			}
 			std::uint32_t ref = kidRefs_[slot];
+			overlooked_ += overlooked && ref != kWatched;  // a child that was hidden when it was compared has been shown since: that explains it
 			if (ref < kFirstRef) {
 				if (const auto& node = nodes_[at_]; slot + kAheadNew < node.kids + node.kidCount)
 					Scene::PrefetchNew(kidObjects_[slot + kAheadNew]);
