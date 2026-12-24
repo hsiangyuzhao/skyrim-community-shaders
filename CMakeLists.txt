@@ -201,12 +201,15 @@ set(CS_RT_RAYLIB_INCLUDE
     "${CMAKE_SOURCE_DIR}/package/Shaders/Common/SurfaceNormal.hlsli"  # (A2) the one depth normal (included by RayOrigin.hlsli)
     "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"  # (A2) the octahedral decoders
 )
-# (53ac) The shared character / surface visibility rules (included by TraceShadowsCS RT_CHARACTERS and TracePointLightsCS).
+# (53ac) The shared character / surface visibility rules (included by TraceShadowsCS RT_CHARACTERS and TracePointLightsCS), and what else those kernels
+# and TraceHairCS include.
 set(CS_RT_VISIBILITY_INCLUDE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/Visibility.hlsli"
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayOrigin.hlsli"  # (R1) the one ray start
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/CharacterNormals.hlsli"  # (S1.2) included by Visibility.hlsli
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/CharVersionRule.hlsli"  # (54r F1 / F3) included by CharacterNormals.hlsli
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibFamilies.hlsli"  # included by TracePointLightsCS
+    "${CMAKE_SOURCE_DIR}/package/Shaders/Common/NoAnswerFill.hlsli"  # included by TraceShadowsCS (RT_CHARACTERS) and TraceHairCS
     ${CS_RT_RAYLIB_INCLUDE}
 )
 set(CS_RT_SHADER_SOURCE
