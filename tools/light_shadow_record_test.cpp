@@ -65,6 +65,7 @@ namespace
 		bool skinned = false;
 		std::uint32_t mark = 0;
 		float swell = 0.0f;       // node: its bound is larger than its children by this
+		float away = 0.0f;        // ... and lies this far from them
 		bool freed = false;       // nobody may look at it
 		std::uint32_t serial = 0; // of the object at this address
 	};
@@ -82,6 +83,7 @@ namespace
 			bool hidden = false;
 			int kindFlags = 0, active = -1;
 			bool fadedOut = false;
+			bool ownWalk = false;  // as far as the scene says
 		};
 		struct ShapeState
 		{
@@ -109,12 +111,12 @@ namespace
 		static bool Measure(Object a, const ShapeState& s) { Kind(a, true); return *s.measured = ++measures % 3 == 0; }
 		static inline int measures = 0;
 		static bool ByPlace(const NodeState& s) { return s.active >= 0; }
-		static void ReadClass(Object a, NodeState& o) { o = {}; o.kindFlags = Alive(a)->ownWalk * 2 + a->known; }
-		static bool SameClass(Object a, const NodeState& s) { return !Alive(a)->shape && s.kindFlags == a->ownWalk * 2 + a->known; }
+		static void ReadClass(Object a, NodeState& o) { o = {}; o.ownWalk = Alive(a)->ownWalk && a->known; }
+		static bool SameClass(Object a, const NodeState& s) { return !Alive(a)->shape && s.ownWalk == (a->ownWalk && a->known); }
 		static void ReadClass(Object a, ShapeState& o) { Kind(a, true); o = {}; }
 		static bool SameClass(Object a, const ShapeState&) { return Alive(a)->shape; }
 		static std::string Difference(Object a, const ShapeState&) { Alive(a); return "a field"; }
-		static void Read(Object a, NodeState& o) { Kind(a, false); o = { a->hidden, a->kindFlags, a->active, a->fade <= 0.0f }; }
+		static void Read(Object a, NodeState& o) { Kind(a, false); o = { a->hidden, a->kindFlags, a->active, a->fade <= 0.0f, a->ownWalk && a->known }; }
 		static bool Same(Object a, const NodeState& s) { return !Alive(a)->shape && a->hidden == s.hidden && a->kindFlags == s.kindFlags && a->active == s.active && (a->fade <= 0.0f) == s.fadedOut; }
 		static void Read(Object a, ShapeState& o)
 		{
@@ -630,6 +632,7 @@ namespace
 						bound = Merge(bound, kid->bound);
 				}
 			bound.r += bound.r > 0.0f ? a_node->swell : 0.0f;
+			bound.x += a_node->away;
 			a_node->bound = bound;
 		}
 		Thing* AnyRef(bool a_attached)
@@ -998,8 +1001,8 @@ namespace
 				const auto change = [&] {
 					for (int n = 1 + world.I(3); n > 0; --n) {
 						auto* thing = world.I(3) ? world.AnyShape() : world.AnyRef(true);
-						if (!thing)
-							continue;
+						if (!thing || std::any_of(before.begin(), before.end(), [thing](const auto& b) { return b.first == thing; }))
+							continue;  // twice in one walk could be there and back again, which nobody can tell
 						before.emplace_back(thing, *thing);
 						switch (world.I(6)) {
 						case 0: thing->material = thing->material < 1.0f ? 1.0f : 0.5f; break;
@@ -1120,7 +1123,7 @@ namespace
 	{
 		for (int kind = 0; kind < 3; ++kind)
 			for (const double step : { 0.02, 0.06 })
-				for (int what = 0; what < 7; ++what) {
+				for (int what = 0; what < 9; ++what) {
 					World world(static_cast<std::uint32_t>(kind + 10 * what));
 					world.Build(12);
 					auto* room = world.rooms[0];
@@ -1134,6 +1137,10 @@ namespace
 					}
 					shapes[0]->skinned = what == 1 || what == 2;
 					node->active = what == 0 ? 1 : what == 5 ? 0 : -1;
+					auto* inner = world.New(false);
+					World::Attach(node, inner);
+					World::Attach(inner, world.NewShape(0.0f, 10.0f, 30.0f));
+					auto* stranger = world.NewShape(5.0f, -10.0f, 35.0f);  // hangs nowhere
 					World::Bounds(world.root);
 					Rig rig;
 					rig.probesOn = true;
@@ -1153,7 +1160,16 @@ namespace
 							if (frame % 50 == 0)
 								World::Move(node, frame % 100 ? 900.0f : -900.0f, 0.0f, 0.0f);
 						}
+						if (what == 7 && frame % 45 == 0)  // the bound alone goes and comes back, and with it all below
+							node->away = node->away == 0.0f ? 9000.0f : 0.0f;
+						if (what == 8) {  // for a moment the walk hands over what is not among the children
+							node->ownWalk = frame >= 100 && frame < 103, node->known = false;
+							node->effects = { shapes[0], shapes[1], shapes[2], inner, stranger };
+							node->kindFlags = frame == 100;  // so that the walk comes to it
+						}
 						World::Bounds(world.root);
+						if (what == 7)
+							room->bound = { 0.0f, 0.0f, 0.0f, 1000.0f }, world.root->bound = room->bound;
 						if (what == 5 && frame > 100 && frame % 5 == 0) {  // a switch node's place, changed for the length of a walk
 							rig.beforeWalk = [&] { node->active = 1; };
 							rig.beforeDraws = [&] { node->active = 0; };

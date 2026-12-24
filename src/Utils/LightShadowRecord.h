@@ -251,6 +251,7 @@ namespace LightShadow
 			Kind kind = Kind::kDead;
 			std::uint8_t always = 0;    ///< kForeign: why
 			std::uint8_t revisits = 0;  ///< walks still to go everywhere below it
+			std::uint8_t looks = 0;     ///< walks still to come to it, at least
 			bool known = true;          ///< the walk has been at it since it changed
 			bool open = false;          ///< the last walk that came to it went on to its children
 			bool foreign = false;       ///< it handed over something that is not among its children
@@ -464,7 +465,7 @@ namespace LightShadow
 				auto& parent = nodes_[at_];
 				parent.enteredFrame = frame_;
 				if (!parent.open) {  // the walk had turned back here: what is known of the children is from before that
-					overlooked_ += !revisit_ && parent.probeFrame == frame_ && PathSame(at_);
+					overlooked_ += parent.probeFrame == frame_ && PathSame(at_);
 					revisit_ = true;
 					parent.turnedFrame = frame_;
 				}
@@ -517,7 +518,7 @@ namespace LightShadow
 				step.opened = index;
 				at_ = index;
 				cursor_ = 0;
-				revisit_ |= node.revisitFrame == frame_;
+				revisit_ |= node.revisitFrame == frame_ && !second_;  // the first walk has been everywhere there
 			}
 			return step;
 		}
@@ -542,7 +543,7 @@ namespace LightShadow
 				// Changed after it was compared: by the walk itself (a switch node that brings its child up to date, 140C63B24) or by another thread.
 				if (shape.reached && !scene.Same(shape.object, shape.state)) {
 					if (InKeptMap(shape))
-						lost_.push_back(scene.Space(shape.state));
+						(second_ ? pending_ : lost_).push_back(scene.Space(shape.state));  // what this frame clears is settled before the second walk
 					ToLive(shape);
 					shape.changedFrame = frame_;
 				} else if (!shape.reached)
@@ -686,7 +687,7 @@ namespace LightShadow
 					if (changed) {
 						shape.settle.Moved(now_, frame_);
 						shape.tries = 0;
-					} else if (shape.strayed) {  // once more, from nothing
+					} else if (shape.strayed || (shape.tries && handed && shape.drawn)) {  // or not as the last time: once more, from nothing
 						if (handed && shape.drawn)
 							pending_.push_back(scene.Space(shape.state));
 						shape.tries = 0;
@@ -828,9 +829,10 @@ namespace LightShadow
 			for (; a_node != kNone; a_node = nodes_[a_node].parent)
 				nodes_[a_node].liveBelow += static_cast<std::uint32_t>(a_change);
 		}
-		/// The walk has to come to a node, however many frames that takes.
+		/// The walk has to come to a node, kRevisits times, however many frames that takes.
 		void SetUnknown(std::uint32_t a_node)
 		{
+			nodes_[a_node].looks = kRevisits;
 			if (std::exchange(nodes_[a_node].known, false))
 				AddLive(a_node, 1);
 		}
@@ -1193,9 +1195,9 @@ namespace LightShadow
 						kidRefs_[node.kids + k] = kWatched;
 						watches_.push_back({ kid, a_index, k });
 					}
-			if (node.revisits)
-				--node.revisits;
-			if (!node.known && !node.revisits) {
+			node.revisits -= node.revisits != 0;
+			node.looks -= node.looks != 0;
+			if (!node.known && !node.revisits && !node.looks) {
 				node.known = true;
 				AddLive(a_index, -1);
 			}

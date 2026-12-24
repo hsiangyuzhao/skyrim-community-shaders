@@ -127,6 +127,8 @@ namespace
 
 	std::map<const void*, std::vector<const void*>> g_effects;  // a decal node's own list
 	const void* g_unseen = nullptr;                              // a shape the engine leaves out for a reason nobody has read
+	const void* g_undrawn = nullptr;                             // one it lights and makes no draw of, the same way
+	const void* g_closed = nullptr;                              // a node it does not go on below, the same way
 	bool g_turned = false;                                       // which side of a BSP node the camera is on
 	bool g_preprocess = false;                                   // the light's walk asks for the pre-processed answer
 	bool g_grows = true;                                         // what is written over a mesh is larger than it, and the engine's copy is the old one
@@ -503,7 +505,7 @@ namespace
 	bool Casts(const void* a_shape)
 	{
 		const void* property = Get<const void*>(a_shape, 0x128);
-		if (Get<const void*>(property, 0) != &g_lighting)
+		if (Get<const void*>(property, 0) != &g_lighting || a_shape == g_undrawn)
 			return false;
 		const auto flags = Get<std::uint64_t>(property, 0x38);
 		const void* alpha = Get<const void*>(a_shape, 0x120);
@@ -533,7 +535,7 @@ namespace
 		if (a_flow)
 			step = a_flow->Enter(a_object);
 		const auto flags = Get<std::uint32_t>(a_object, 0xF4);
-		bool visible = step.forward;
+		bool visible = step.forward && a_object != g_closed;
 		if (visible && g_preprocess && flags & 1u << 12)
 			visible = (flags & 1u << 20) != 0;
 		else if (visible && !(flags & 1u << 11))
@@ -1027,7 +1029,8 @@ namespace
 				const Map map = MakeMap(light);
 				const bool kept = flow.UsesKeptMap(entry);
 				for (const auto& shape : entry.cache.record.Shapes())
-					left |= kept && !beforeWalk && !beforeDraws && shape.object == g_unseen && shape.kind == Lights::Rec::Kind::kStill && shape.reached && shape.probeFrame == flow.Frame();
+					left |= kept && !beforeWalk && !beforeDraws && (shape.object == g_unseen || shape.object == g_undrawn) && shape.kind == Lights::Rec::Kind::kStill && shape.reached &&
+					        shape.casts == Lights::Rec::Casts::kYes && shape.probeFrame == flow.Frame();
 				for (std::uint32_t v = 0; v < map.count; ++v) {
 					if (kept)
 						flow.BeginMap(IdOf(light), entry, v, map.count, slice);
@@ -1368,17 +1371,17 @@ namespace
 						if (shape.kind == Lights::Rec::Kind::kStill && shape.reached && shape.casts == Lights::Rec::Casts::kYes)
 							seen.push_back(shape.object);
 					if (!seen.empty())
-						g_unseen = seen[static_cast<std::size_t>(world.I(static_cast<int>(seen.size())))], ++faults;
+						(i / 3000 % 2 ? g_undrawn : g_unseen) = seen[static_cast<std::size_t>(world.I(static_cast<int>(seen.size())))], ++faults;
 				}
 				if (i % 3000 == 2900) {
-					g_unseen = nullptr;
+					g_unseen = g_undrawn = nullptr;
 					++game.place;
 				}
 				if (seed % 5 == 4 && i % 1000 == 999)
 					game.lights[0].eye[1] += 0.5f;
 				game.Frame();
 			}
-			g_unseen = nullptr;
+			g_unseen = g_undrawn = nullptr;
 			found += game.flow.total.unexplained;
 			RewrittenResources::Forget();
 		}
@@ -1521,6 +1524,21 @@ namespace
 		expect(actor, E::kCharacter, "a character");
 		Put(reference, 0x1A, std::uint8_t{ 61 });
 		expect(actor, E::kStill, "a placed object");
+
+		// What is walked for good is compared by what the answer about it depends on.
+		EngineScene::NodeState nodeClass;
+		scene.ReadClass(actor, nodeClass);
+		Check(scene.SameClass(actor, nodeClass), "3 a node is of its class");
+		Put(actor, 0xF8, world.heap.New(0x100));
+		Check(!scene.SameClass(actor, nodeClass), "3 not when it is the 3D of something else");
+		scene.ReadClass(actor, nodeClass);
+		Put(actor, 0x00, static_cast<const void*>(&g_strange));
+		Check(!scene.SameClass(actor, nodeClass), "3 nor when it is another object");
+		Put(actor, 0x00, static_cast<const void*>(&g_fade));
+		Put(actor, 0xF8, reference);
+		EngineScene::ShapeState shapeClass;
+		scene.ReadClass(fresh(1), shapeClass);
+		Check(scene.SameClass(fresh(1), shapeClass) && !scene.SameClass(actor, shapeClass), "3 a shape's class");
 
 		auto* named = fresh();
 		world.Attach(actor, named);
@@ -1732,16 +1750,19 @@ namespace
 					s.Run(1);
 				for (int i = 0; i < 900; ++i) {  // whatever is drawn again fades at that moment, and only then
 					if (i < 400) {
-						s.game.beforeWalk = [&] {
+						const auto change = [&](bool a_there) {
 							for (auto* node : s.world.nodes)
-								if (Get<const void*>(node, 0) == &g_fade)
-									Put(node, seed % 2 ? 0x130 : 0x100, seed % 2 ? 0.3f : 0.0f);
+								if (Get<const void*>(node, 0) != &g_fade)
+									continue;
+								else if (seed % 3 == 2)
+									Put(node, 0xF4, Get<std::uint32_t>(node, 0xF4) ^ 1u);  // hidden
+								else
+									Put(node, seed % 3 ? 0x130 : 0x100, !a_there ? 1.0f : seed % 3 ? 0.3f : 0.0f);
 						};
+						s.game.beforeWalk = [&] { change(true); };
 						s.game.Frame();
 						s.game.beforeWalk = nullptr;
-						for (auto* node : s.world.nodes)
-							if (Get<const void*>(node, 0) == &g_fade)
-								Put(node, seed % 2 ? 0x130 : 0x100, 1.0f);
+						change(false);
 					}
 					s.game.CheckFrame("4 after a race");
 				}
@@ -1749,6 +1770,19 @@ namespace
 				given += Voided(s.Total()), passed += s.Total().rounds;
 			}
 			Check(wrong == 0 && given > 0 && passed > 0, "4 a change by another thread is no failure: " + std::to_string(wrong) + ", " + std::to_string(given) + ", " + std::to_string(passed));
+		}
+		{
+			Scene c(65, { MakeLight(0, 0) });  // a node the walk turned back at when the light was recorded, and does not any more
+			g_closed = Get<const void*>(c.Casting(0), 0x30);
+			c.Run(200);
+			Check(c.game.errors.empty() && c.game.flow.UsesKeptMap(c.Of(0)), "4 a node the walk turns back at");
+			g_closed = nullptr;
+			while (!c.Total().unexplained && c.game.now < 1000.0)
+				c.Run(1);
+			Check(c.game.errors.size() == 1 && c.game.errors[0].find("1 nodes' children") != std::string::npos, "4 going on below it is told");
+			c.Run(1);
+			for (int i = 0; i < 100; ++i)
+				c.game.CheckFrame("4 and what is below it is there from then on");
 		}
 		{
 			Scene s(62, { MakeLight(0, 0) });  // the light goes away between the count and the answer
