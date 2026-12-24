@@ -845,7 +845,7 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 	const float3 start = RaySegmentOf(water, RayTargetToward(N, 1.0)).origin;  // the segments' start (the emitter disc faces it)
 	const bool characters = (flags & kFlagCharacters) != 0u;  // (R2) water is a world surface
 	const float footprint = waterDist * 2.0 * C.RenderSize.w;
-	[loop] for (uint k = 0u; k < 4u; ++k)
+	[unroll] for (uint k = 0u; k < 4u; ++k)
 	{
 		const uint id = idx[k] & 0x7Fu;
 		if (id == 0u)
