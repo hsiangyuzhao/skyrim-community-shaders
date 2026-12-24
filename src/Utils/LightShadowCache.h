@@ -2,6 +2,8 @@
 
 #include <atomic>
 #include <cstdint>
+#include <nlohmann/json_fwd.hpp>
+#include <string>
 
 struct ID3D11DeviceContext;
 struct ID3D11Resource;
@@ -24,8 +26,8 @@ namespace RE
  *    them. If something in it changed, the area is cleared and drawn again in this same frame, together with everything else that touches it.
  * Nothing is spread over frames or refreshed by age: the light's map is the one the game would have drawn, texel for texel.
  *
- * Lights whose view changes all the time (a carried torch) are drawn the game's way, as is everything when something is not as expected.
- * A flickering light's map is drawn from its rest point and with a held radius (SteadyLight.h), so
+ * Lights whose view changes all the time (a carried torch) are drawn the game's way, as is everything when something is not as expected; the
+ * reasons are counted (ToJson, the log line). A flickering light's map is drawn from its rest point and with a held radius (SteadyLight.h), so
  * the flicker does not change its view.
  *
  * Self-check: without being asked, still objects are drawn once more, a few per frame, into a map of their own, which is then compared with the
@@ -36,6 +38,9 @@ namespace RE
  */
 namespace LightShadowCache
 {
+	/// Temporary switch (Performance Overlay, not saved). Off: every light is drawn the game's way.
+	inline bool enabled = true;
+
 	/// Once, with GpuPhaseTimeline's hooks. Nothing is installed on another version or if a site does not look as expected.
 	void InstallHooks();
 	/// Compiles the shaders (load time).
@@ -90,4 +95,10 @@ namespace LightShadowCache
 		if (detail::watching.load(std::memory_order_relaxed))
 			detail::NoteWrite(a_resource);
 	}
+
+	/// What happened since the last call, for the log line that ends a LightShadowWindow; empty if there is nothing to say.
+	[[nodiscard]] std::string TakeWindowText();
+	[[nodiscard]] nlohmann::json ToJson();
+	/// The overlay's text; o_wrong: the self-check has found a difference in this session.
+	[[nodiscard]] std::string StatusLine(bool& o_wrong);
 }

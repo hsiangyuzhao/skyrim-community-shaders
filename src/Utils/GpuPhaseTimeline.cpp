@@ -822,8 +822,11 @@ namespace Util
 		const void* place = !cell ? nullptr : cell->IsInteriorCell() ? static_cast<const void*>(cell) : static_cast<const void*>(player->GetWorldspace());
 		const bool moved = place && place != lightWindowPlace;
 		if (moved || LightWindowSeconds() >= LightShadowWindow::kSeconds) {
-			if (lightWindowStart && lightWindow.Frames())
+			if (lightWindowStart && lightWindow.Frames()) {
 				logger::info("[LightShadows] {}{}", lightWindow.Describe(lightWindowScene, LightWindowSeconds()), lightCollectHooks ? "" : " (collect not measured)");
+				if (const auto text = LightShadowCache::TakeWindowText(); !text.empty())
+					logger::info("[LightShadows] {}", text);
+			}
 			lightWindow.Clear();
 			lightWindowStart = QpcNow();
 		}

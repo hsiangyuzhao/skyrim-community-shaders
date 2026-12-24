@@ -50,6 +50,7 @@
 #include "Utils/Game.h"
 #include "Utils/GpuPhaseTimeline.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/LightShadowCache.h"
 #include "Utils/EngineTiming.h"
 #include "Utils/FrameTrace.h"
 #include "Utils/LatencyPacer.h"
@@ -2003,6 +2004,8 @@ namespace
 					{ P::ShadowFocus, "Character shadows",
 						"Extra close-up shadow maps the game draws for a few characters near you (iNumFocusShadow)." },
 					{ P::ShadowCollect, "Light shadows: finding objects", "The game walks the scene once per shadow-casting light to find what casts a shadow. CPU only; the draws are the next row." },
+					{ P::ShadowCheck, "Light shadows: checking kept maps", "What stands still stays in a kept shadow map per light. This compares it with the scene, object by object. CPU only." },
+					{ P::ShadowCopy, "Light shadows: kept maps", "Copying each light's kept shadow map into this frame's, and clearing the parts that have to be drawn again." },
 					{ P::ShadowLocalLights, "Light shadows", "The game's own shadow maps of its shadow-casting lights: candles, torches, fireplaces, window light, spells.\n"
 						"GPU time close to the CPU time: the GPU is probably waiting for the CPU to send the draws." },
 					{ P::ShadowMask, "Shadow mask", "Full-screen passes that work out which pixels are in shadow." },
@@ -2151,6 +2154,10 @@ namespace
 			return "shadow_local";
 		case P::ShadowCollect:
 			return "shadow_local_collect";
+		case P::ShadowCheck:
+			return "shadow_local_check";
+		case P::ShadowCopy:
+			return "shadow_local_copy";
 		case P::ShadowMask:
 			return "shadow_mask";
 		case P::ShadowOther:
@@ -4843,6 +4850,12 @@ void PerformanceOverlay::DrawViewOptions()
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::TextUnformatted("While a trace records: when the game's main thread is stuck 8 ms or more in one place, a helper thread pauses it for a few\n"
 									   "microseconds, notes where it is (the stall_stack column) and lets it go at once. Diagnostics only.");
+			// TEMPORARY: goes once the kept maps are accepted.
+			ImGui::Checkbox("Light shadows: keep still objects (temporary)", &LightShadowCache::enabled);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted("On (default): what stands still stays in a kept shadow map per light; only what moves is drawn every frame. Something that starts\n"
+									   "to move is taken out in the same frame. The picture must look the same either way.\n"
+									   "Off: the game draws every object into every light's shadow map in every frame. Takes effect at once, not saved.");
 			ImGui::TreePop();
 		}
 		if (const auto f = Util::FrameTrace::LastFile(); !f.empty())
@@ -5238,6 +5251,11 @@ void PerformanceOverlay::DrawShadowInfo()
 		ImGui::TextDisabled("Not measured: needs \"Measure time per effect\" on (Performance Overlay settings).");
 		return;
 	}
+	bool keptMapsWrong = false;
+	const std::string keptMaps = LightShadowCache::StatusLine(keptMapsWrong);
+	ImGui::PushStyleColor(ImGuiCol_Text, keptMapsWrong ? ImVec4(1.0f, 0.3f, 0.3f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+	ImGui::TextWrapped("%s", keptMaps.c_str());
+	ImGui::PopStyleColor();
 	if (!s.valid) {
 		ImGui::TextDisabled("No sun shadow this frame.");
 		ImGui::Text("Lights with shadow maps: %u", s.localShadowMaps);
@@ -5769,6 +5787,9 @@ nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_
 		sh["focus"] = stage(Util::GpuPhase::ShadowFocus);
 		sh["local"] = stage(Util::GpuPhase::ShadowLocalLights);
 		sh["local_collect"] = stage(Util::GpuPhase::ShadowCollect);
+		sh["local_check"] = stage(Util::GpuPhase::ShadowCheck);
+		sh["local_copy"] = stage(Util::GpuPhase::ShadowCopy);
+		sh["local_kept_maps"] = LightShadowCache::ToJson();
 		{
 			// Always measured (GpuPhaseTimeline::LightWorkScope): the window running at the snapshot, as its log line will say it.
 			const auto* timeline = Util::GpuPhaseTimeline::GetSingleton();
@@ -5777,6 +5798,8 @@ nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_
 				return {
 					{ "collect_ms_median", a_cost.collectMs.Median() },
 					{ "collect_ms_max", a_cost.collectMs.Max() },
+					{ "check_ms_median", a_cost.checkMs.Median() },
+					{ "check_ms_max", a_cost.checkMs.Max() },
 					{ "draw_ms_median", a_cost.drawMs.Median() },
 					{ "draw_ms_max", a_cost.drawMs.Max() },
 					{ "draws_median", a_cost.draws.Median() },
@@ -5799,6 +5822,10 @@ nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_
 			w["lights_median"] = window.Lights().Median();
 			w["lights_max"] = window.Lights().Max();
 			w["lights"] = std::move(lights);
+			w["light_frames_plain"] = cost(window.Plain());
+			w["light_frames_plain"]["count"] = window.Plain().draws.Count();
+			w["light_frames_kept"] = cost(window.Kept());
+			w["light_frames_kept"]["count"] = window.Kept().draws.Count();
 			sh["local_window"] = std::move(w);
 		}
 		sh["mask"] = stage(Util::GpuPhase::ShadowMask);

@@ -16,6 +16,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <unordered_map>
 #include <vector>
 
@@ -426,6 +427,7 @@ namespace LightShadowCache
 		/// Why a light is drawn the game's way in a frame.
 		enum class Plain : std::uint8_t
 		{
+			kOff,
 			kNotInstalled,
 			kObjectList,   ///< the engine gave it a list of objects of its own
 			kOtherScene,   ///< a menu's 3D
@@ -438,6 +440,8 @@ namespace LightShadowCache
 			kContradicted, ///< the walk did not agree with the record
 			kCount
 		};
+		constexpr std::array<const char*, static_cast<std::size_t>(Plain::kCount)> kPlainNames = { "off", "not_installed", "own_object_list", "other_scene", "unreadable",
+			"failed_check", "no_memory", "view_changes", "rooms_change", "watching", "contradicted" };
 
 		/// A shape's raw memory at the self-check, for the report of a difference.
 		using Raw = std::array<std::uint32_t, 144>;
@@ -1415,7 +1419,7 @@ namespace LightShadowCache
 				light->world.translate = a_entry.position;
 			radius = a_entry.radius;
 		};
-		if (!g_installed)
+		if (!g_installed || !enabled)
 			return;
 		if (a_light) {
 			if (const auto it = g_lights.find(a_light); it != g_lights.end())
@@ -1448,6 +1452,8 @@ namespace LightShadowCache
 		};
 		if (!g_installed || !g_ready)
 			return plain(Plain::kNotInstalled, true);
+		if (!enabled)
+			return plain(Plain::kOff, true);
 		if (!entry)  // its first frame
 			return plain(Plain::kWatching, true);
 		if (!entry->steady)
@@ -1593,4 +1599,111 @@ namespace LightShadowCache
 		logger::info("[LightShadows] Installed: still objects stay in the lights' kept shadow maps");
 	}
 
+	namespace
+	{
+		struct Now
+		{
+			std::uint32_t kept = 0, still = 0, live = 0, nodes = 0, pinned = 0;
+		};
+		Now Look()
+		{
+			Now now;
+			for (const auto& [light, entry] : g_lights) {
+				if (entry->walk + 1 < g_frame || entry->cache.Now() != Cache::State::kKept)
+					continue;
+				const auto counts = entry->cache.record.Count();
+				++now.kept;
+				now.still += counts.still;
+				now.live += counts.live;
+				now.nodes += counts.nodes;
+				now.pinned += entry->pinned;
+			}
+			return now;
+		}
+		std::uint64_t Bytes()
+		{
+			std::uint64_t bytes = 0;
+			const auto* maps = EngineMaps();
+			if (maps && maps->texture && g_madeMaps) {
+				D3D11_TEXTURE2D_DESC desc{};
+				reinterpret_cast<ID3D11Texture2D*>(maps->texture)->GetDesc(&desc);
+				bytes = static_cast<std::uint64_t>(g_madeMaps) * desc.Width * desc.Height * (desc.Format == DXGI_FORMAT_R16_TYPELESS ? 2 : 4);
+			}
+			return bytes;
+		}
+	}
+
+	std::string TakeWindowText()
+	{
+		const Stats s = std::exchange(g_window, {});
+		if (!g_installed)
+			return {};
+		const auto now = Look();
+		std::string text = std::format("kept maps: {} lights now, {} still and {} moving entries; {} light-frames with one, {} maps drawn whole, {} parts drawn again, {} still draws; "
+									   "self-check: {} rounds, {} disturbed, {} FAILED; {:.0f} MB; drawn the game's way:",
+			now.kept, now.still, now.live, s.stillFrames, s.wholeMaps, s.parts, s.stillDraws, s.rounds, s.disturbed, s.differences, static_cast<double>(Bytes()) / 1048576.0);
+		bool any = false;
+		for (std::size_t i = 0; i < s.plain.size(); ++i)
+			if (s.plain[i]) {
+				text += std::format(" {} {}", kPlainNames[i], s.plain[i]);
+				any = true;
+			}
+		return any ? text : text + " none";
+	}
+
+	std::string StatusLine(bool& o_wrong)
+	{
+		o_wrong = g_total.differences != 0;
+		if (!g_installed)
+			return "Kept light shadow maps: not available (SE 1.5.97 only, or another plugin changed the game's code)";
+		const auto now = Look();
+		std::string text = std::format("Kept light shadow maps: {} lights, {} still objects, {} drawn every frame", now.kept, now.still, now.live);
+		std::array<std::uint32_t, static_cast<std::size_t>(Plain::kCount)> why{};
+		for (const auto& [light, entry] : g_lights)
+			if (entry->walk + 1 >= g_frame && entry->why != Plain::kCount)
+				++why[static_cast<std::size_t>(entry->why)];
+		for (std::size_t i = 0; i < why.size(); ++i)
+			if (why[i])
+				text += std::format("\n  drawn the game's way: {} ({})", why[i], kPlainNames[i]);
+		if (g_total.differences)
+			text += std::format("\n  SELF-CHECK FAILED {} times (details in CommunityShaders.log): {}", g_total.differences, g_lastDifference);
+		else if (!g_total.rounds)
+			text += "\n  self-check: no round finished yet";
+		else
+			text += std::format("\n  self-check: {} rounds, no difference", g_total.rounds);
+		return text;
+	}
+
+	nlohmann::json ToJson()
+	{
+		const auto now = Look();
+		nlohmann::json plain;
+		for (std::size_t i = 0; i < g_total.plain.size(); ++i)
+			plain[kPlainNames[i]] = g_total.plain[i];
+		return {
+			{ "installed", g_installed },
+			{ "enabled", enabled },
+			{ "lights_kept", now.kept },
+			{ "still_objects", now.still },
+			{ "live_entries", now.live },
+			{ "nodes", now.nodes },
+			{ "flicker_pinned_lights", now.pinned },
+			{ "megabytes", static_cast<double>(Bytes()) / 1048576.0 },
+			{ "session",
+				{
+					{ "light_frames_kept", g_total.stillFrames },
+					{ "light_frames_plain", plain },
+					{ "maps_drawn_whole", g_total.wholeMaps },
+					{ "parts_drawn_again", g_total.parts },
+					{ "still_draws", g_total.stillDraws },
+					{ "copies", g_total.copies },
+					{ "joins", g_total.joins },
+				} },
+			{ "self_check_rounds", g_total.rounds },
+			{ "self_check_disturbed", g_total.disturbed },
+			{ "self_check_draws", g_total.probeDraws },
+			{ "self_check_mismatch", g_total.differences },
+			{ "last_difference", g_lastDifference },
+		};
+	}
 }
