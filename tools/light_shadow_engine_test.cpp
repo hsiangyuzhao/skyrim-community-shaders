@@ -2358,6 +2358,9 @@ namespace
 			s.game.lights = lights;
 			s.Run(100);
 			Check(s.Of(0).why == Reason::kFailedCheck, "4 also when it was away for a moment");
+			s.game.lights.push_back(MakeLight(1, 2));
+			s.Run(100);
+			Check(s.Of(0).why == Reason::kFailedCheck && s.game.flow.UsesKeptMap(s.Of(1)), "4 and when another one comes");
 			s.game.flow.Renew(s.Of(0));
 			s.Run(100);
 			Check(s.game.flow.UsesKeptMap(s.Of(0)) && s.Total().failures == 1 && s.Total().unexplained == 1, "4 another one at its address is not, and what was found stays counted");
