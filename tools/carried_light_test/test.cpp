@@ -192,8 +192,8 @@ int main()
 
 	// What is left. A carried light passes Light Limit Fix at its full strength (LightRegistryCore PresenceTable: dynamic), so what enters or leaves the
 	// scene while its strength is above 0 shows or hides its shadow at once.
-	std::printf("torch shadow strength (lights up to 3500) where a far character drops or takes its hair, capes and cut-outs (All Parts Within 3150):\n");
-	for (const float at : { 3150.0f, 3150.0f * 1.05f, 3500.0f, 4025.0f }) {
+	std::printf("torch shadow strength (lights up to 3500) where a far character drops or takes its hair, capes and cut-outs (All Parts Within 3150: it takes them at 3045, drops them at 3255):\n");
+	for (const float at : { 3045.0f, 3255.0f, 3500.0f, 4025.0f }) {
 		Run torch(3500.0f);
 		torch.source.pos[0] = at;
 		float s = 0.0f;
