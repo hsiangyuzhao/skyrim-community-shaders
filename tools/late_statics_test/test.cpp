@@ -689,6 +689,7 @@ namespace
 		kLeave,           // (outdoors) the cell leaves the grid
 		kReturn,
 		kRoom,            // the memory budget from now on (0: none)
+		kCost,            // what the walk over the scene takes from now on (Case::walkCost)
 		kCamera,          // the camera goes to x = n: plants leave the sway radius, or stand in the ring where only what sways goes on
 	};
 	struct Act
@@ -968,6 +969,9 @@ namespace
 			case kRoom:
 				room = a_act.n;
 				break;
+			case kCost:
+				g_walk = a_act.n;
+				break;
 			case kCamera:
 				UpscalingCamera::g_camera.rootPosition = { static_cast<float>(a_act.n), 0.0f, 0.0f };
 				break;
@@ -984,7 +988,7 @@ namespace
 		std::mt19937 random(a_case.seed);
 		std::uint32_t torn = 0, still = 0, noEarly = 0, twice = 0, twiceMost = 0, rest = 0, deadUses = 0, stood = 0, late = 0, lateMost = 0;
 		std::int64_t releaseMost = 0, workMost = 0;
-		std::uint32_t lost = 0, overFrames = 0, overAnew = 0, stuckMost = 0, first = 0, crowded = 0;
+		std::uint32_t lost = 0, overFrames = 0, overAnew = 0, stuckMost = 0, first = 0, beyond = 0, crowded = 0;
 		std::map<const void*, std::uint32_t> anewSince;
 		float lastTimer = 0.0f;
 		std::vector<RayTracingRT::Instance> instances;
@@ -1021,11 +1025,13 @@ namespace
 					chosen = { frame, kRoom, room == 0 && anew > 0.0f ? backend.used + backend.used / 9 + 40 : 0u };
 				else if (random() % 12 == 0)
 					chosen = { frame, kCamera, std::array{ 0u, 2500u, 3700u, 5000u }[random() % 4] };
+				if (a_case.walkCost && frame < kEnd - 1400 && random() % 4 == 0)
+					chosen = { frame, kCost, std::array{ 0u, 1u, 3u }[random() % 3] };
 				act(chosen);
 				result.acts.push_back(chosen);
 			}
 			if (a_case.seed && frame == kEnd - 1400)
-				room = 0;  // there is memory again in the end
+				room = 0, g_walk = a_case.walkCost;  // there is memory and time again in the end
 			if (!paused && (dt < 0.035f || TREES_ON_LONG_FRAMES))
 				for (auto* leaf : leaves)
 					leaf->timer += dt;
@@ -1069,7 +1075,10 @@ namespace
 			const bool waits = queued || std::any_of(scene.loaded_.begin(), scene.loaded_.end(), [&](const auto& a_ref) { return came.contains(a_ref.get()); }) || !scene.cellRefs_.empty() || std::any_of(scene.cells_.begin(), scene.cells_.end(), [&](const auto& a_cell) {
 				return a_cell->gathering && frame - a_cell->seenFrame >= (scene.hold_ ? 3u : kSettleFrames);
 			});
-			first += waits && std::any_of(scene.next_.begin(), scene.next_.end(), [&](const auto& a_cell) { return a_cell->cursor * 100 + a_cell->shapeSkip > done[a_cell.get()]; }) ? 1u : 0u;
+			const bool wentOn = std::any_of(scene.next_.begin(), scene.next_.end(), [&](const auto& a_cell) { return a_cell->cursor * 100 + a_cell->shapeSkip > done[a_cell.get()]; });
+			first += waits && wentOn ? 1u : 0u;
+			// Something arrived: a capture anew has what is left of the budget (1000 us and the shape it was at), nothing beyond.
+			beyond += wentOn && scene.times_.objectsCaptured > 0 && g_clock - workFrom > 1200 ? 1u : 0u;
 			crowded += used > 0.9f && scene.stats_.recaptures > begun ? 1u : 0u;
 #endif
 			overAnew += over && scene.Anew() > 0.0f ? 1u : 0u;
@@ -1218,6 +1227,8 @@ namespace
 		}
 		if (first)
 			bad += std::format(" S3: a capture anew went on in {} frames although something else waited;", first);
+		if (beyond)
+			bad += std::format(" S3: a capture anew went beyond the budget in {} frames with arrivals;", beyond);
 		if (LEVEL > 2 && crowded)
 			bad += std::format(" {} captures anew begun without room;", crowded);
 		if (deadUses)
@@ -1295,7 +1306,7 @@ namespace
 			const Result first = Run(a_case, a_case.acts, true, nullptr);
 			Case quiet = a_case;
 			quiet.seed = 0;
-			quiet.meshes = a_case.seed;
+			quiet.meshes = a_case.seed ? a_case.seed : a_case.meshes;
 			return Run(quiet, first.acts, false, nullptr, &first.memory);
 		}();
 		const Result result = Run(a_case, a_case.acts, true, &reference.longest);
@@ -1389,6 +1400,7 @@ int main(int a_argc, char** a_argv)
 	}
 	for (const std::uint32_t x : { 3000u, 3700u, 4300u })
 		Play({ .name = std::format("plants in the ring where only what sways goes on (camera at {}) when the cell is captured anew", x), .acts = { { 600, kArriveStatics, 8 }, { 610, kCamera, x } }, .captures = 3 });
+	Play({ .name = "doors arrive while the chunks of the new capture are in the queue", .acts = { { 700, kArriveStatics, 20 }, { anew, kArriveMovables, 6, 1.1f } }, .meshes = 1, .mesh = 0 });
 	Play({ .name = "the walk over the scene takes the whole budget", .acts = { { 700, kArriveStatics, 40 }, { anew, kArriveMovables, 40, 0.3f } }, .captures = 3, .walkCost = 1 });
 	Play({ .name = "a walk, one cell every 160 frames, the walk over the scene takes the whole budget", .interior = false, .moreOwn = 30, .walkCost = 1, .walk = 160 });
 	Play({ .name = "memory for one capture, not for two: doors with new meshes arrive", .acts = { { 700, kArriveStatics, 20 }, { 1000, kArriveMovables, 40 } }, .captures = 6, .moreOwn = 0, .room = 1500 });
