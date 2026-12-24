@@ -777,6 +777,14 @@ namespace
 					return ref;
 			}
 		};
+		// The scene has met this 3D: only then can it know that a part of it came or went. (One hidden or shown while it still waits among the arrivals is
+		// simply as it is when it is taken.)
+		const auto met = [&](const RE::TESObjectREFR* a_ref) {
+			const auto object = scene.objectIndex_.find(a_ref);
+			const auto tracked = scene.trackedRefs_.find(a_ref);
+			return (object != scene.objectIndex_.end() && object->second->root == a_ref->root) ||
+			       (tracked != scene.trackedRefs_.end() && tracked->second.baked && tracked->second.root == a_ref->root);
+		};
 		const auto act = [&](const Act& a_act) {
 			switch (a_act.what) {
 			case kArriveStatics:
@@ -791,7 +799,8 @@ namespace
 					if (ref->root && !ref->disabled) {
 						auto* part = ref->root->AsNode()->children.back().object;
 						part->flags = 0;
-						apart.insert(ref);
+						if (met(ref))
+							apart.insert(ref);
 					}
 					break;
 				}
@@ -800,7 +809,8 @@ namespace
 					auto* ref = aStatic(1);
 					ref->root->flags = 1;
 					hidden.push_back(ref);
-					apart.insert(ref);
+					if (met(ref))
+						apart.insert(ref);
 					break;
 				}
 			case kShowStatic:
