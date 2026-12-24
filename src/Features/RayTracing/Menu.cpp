@@ -1298,7 +1298,10 @@ void RayTracing::DrawDiagnostics()
 			check.checked, static_cast<unsigned long long>(check.mismatchedTotal));
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::Text("Each ray-traced instance, exactly as handed to the GPU, must lie inside the bounds the game computed for its shapes. Details in the log.");
-		const std::uint32_t unanswered = sc.missedByReason[static_cast<int>(RayTracingScene::MissReason::NoAnswer)];
+		std::uint32_t unanswered = 0;  // every kind of miss without a reason in the roll
+		for (const auto reason : { RayTracingScene::MissReason::NoAnswer, RayTracingScene::MissReason::NoOwner, RayTracingScene::MissReason::NeverCaptured,
+				 RayTracingScene::MissReason::PersistentUnmatched, RayTracingScene::MissReason::RootMismatch })
+			unanswered += sc.missedByReason[static_cast<int>(reason)];
 		ImGui::TextColored(unanswered ? bad : good, "Self-check of the scene: %u shapes the game draws into the sun shadow map without an answer (should be 0); %u left out for a reason",
 			unanswered, sc.missedConfirmed - std::min(sc.missedConfirmed, unanswered));
 		if (auto _tt = Util::HoverTooltipWrapper()) {
