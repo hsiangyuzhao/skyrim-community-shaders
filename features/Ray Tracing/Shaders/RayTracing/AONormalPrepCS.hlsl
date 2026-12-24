@@ -20,8 +20,12 @@
 // 0.25..0.75 (so the high half is always a normal float: no denormal flush, no NaN), packed as a uint; 0 = no smooth normal.
 // (47k) Debug (Flags.y, u1 RGBA8): 1 confidence (green used, red fell back, blue no data), 2 Ns, 3 Ng (RGB = xyz * 0.5 + 0.5).
 
+// RT_LAMP_NORMAL: a pass of its own, before the trace and on every frame of New Rules: Light Selection: last frame's normals of the pixel's surface as
+// the lamps' lighting will see them (LampNormal.hlsli: mean and spread of the 3x3 around the match). The same two candidates, told apart by distance
+// alone: a normal that disagrees with the depth normal is exactly what the lamps are weighed by. It reads nothing of RTAO's settings or faults.
+
 #include "Common/GBuffer.hlsli"
-#if defined(HR_ONE_RULE)
+#if defined(HR_ONE_RULE) || defined(RT_LAMP_NORMAL)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test (HR_ONE_RULE build)
 #endif
 #include "Common/SurfaceNormal.hlsli"
@@ -53,8 +57,14 @@ Texture2D<float> Depth : register(t0);         // this frame's depth (after the 
 Texture2D<float> PrevDepth : register(t1);     // last frame's DepthMask (|value| = depth)
 Texture2D<float4> PrevNormal : register(t2);   // last frame's NORMALROUGHNESS (view-space octahedral normal in xy)
 Texture2D<float2> PrevMotion : register(t3);   // last frame's motion vectors (uv: previous = uv + motion)
+#if defined(RT_LAMP_NORMAL)
+#include "Common/OctNormal.hlsli"
+#include "Common/LampNormal.hlsli"
+RWTexture2D<uint> LampNormal : register(u0);
+#else
 RWTexture2D<float> Output : register(u0);
 RWTexture2D<unorm float4> DebugOut : register(u1);  // (47k) only bound while a Smooth Normals debug view is on
+#endif
 // (48a) RT_REFLECT (RT reflections step 1 on): the same reprojection also feeds the reflection rays (TraceReflectCS): every pixel (also
 // those RTAO skips), its normal, last frame's roughness (1 - NORMALROUGHNESS.z) and confidence, where last frame's REFLECTANCE was not
 // black (the pixels the composite reflects at all). Packed: bits 0-10 / 11-21 octahedral normal (0..2047 = -1..1), 22-27 roughness
@@ -233,6 +243,93 @@ float3 RingSmoothedNormal(int2 p, float3 P, float3 Ng, float footprint)
 	return l > 1e-5 ? sum / l : Ng;
 }
 
+#if defined(RT_LAMP_NORMAL)
+/// The spots of pixel p's surface point last frame: the camera's (x, y) and, at constant velocity, the motion vectors' (z, w).
+bool PreviousSpots(int2 p, float3 a_prevP, out float2 o_camera, out float2 o_motion)
+{
+	const float4 clip = mul(PrevViewProj, float4(a_prevP, 1.0));
+	o_camera = o_motion = float2(-1.0, -1.0);
+	if (clip.w <= 1e-4)
+		return false;
+	o_camera = float2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+	o_motion = o_camera;
+	const float2 uv = (float2(p) + 0.5) * RenderSize.zw;
+	[unroll] for (int i = 0; i < 2; ++i)
+		o_motion = uv + PrevMotion[int2(clamp(o_motion, 0.0, 0.999999) * RenderSize.xy)];
+	return true;
+}
+
+/// Last frame's G-buffer normal at pixel q in world space (false: none written there).
+bool PreviousNormal(int2 q, out float3 o_n)
+{
+	const float2 raw = PrevNormal[q].xy;
+	const float3 n = mul((float3x3)PrevViewInverse, GBuffer::DecodeNormal(raw));
+	const float l = length(n);
+	o_n = l > 1e-4 ? n / l : float3(0.0, 0.0, 0.0);
+	return any(raw != 0.0) && l > 1e-4;
+}
+
+[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
+	const int2 p = int2(dtid.xy);
+	if (any(float2(p) >= RenderSize.xy))
+		return;
+	const float depth = Depth[p];
+	uint word = 0u;
+	[branch] if (depth > 0.0 && depth < 0.999999)
+	{
+		const float3 P = PositionAtPixel(p, depth);
+		const float dist = length(P);
+		const float3 V = dist > 0.0 ? -P / dist : float3(0.0, 0.0, 1.0);
+		const int2 maxP = int2(RenderSize.xy) - 1;
+		const int2 pl = int2(max(p.x - 1, 0), p.y), pr = int2(min(p.x + 1, maxP.x), p.y);
+		const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
+		const float dl = Depth[pl], dr = Depth[pr], du = Depth[pu], dd = Depth[pd];
+		const float3 Ng = RtDepthNormal(P, depth, dl, dr, du, dd, PositionAtPixel(pl, dl), PositionAtPixel(pr, dr), PositionAtPixel(pu, du), PositionAtPixel(pd, dd), V, kRtNormalFlip);  // (A2) Common/SurfaceNormal.hlsli
+		const float footprint = length(PositionAt((float2(p) + float2(1.5, 0.5)) * RenderSize.zw, depth, InvViewProj) - P);
+		const float slant = footprint / max(dot(Ng, V), 0.2);
+		const float tolA = HR_Tolerance(0.0, slant, kHRLampNormalA), tolB = HR_Tolerance(0.0, slant, kHRLampNormalB);
+		const float3 prevP = P + CameraDelta.xyz;
+		float2 uvA, uvB;
+		int2 q = int2(-1, -1);
+		[branch] if (PreviousSpots(p, prevP, uvA, uvB))
+		{
+			// The candidate that lies closer, each in units of its own tolerance.
+			int2 q0, qA, qB;
+			float errA, errB;
+			const bool inA = CandidateSearch(uvA, prevP, q0, qA, errA);
+			const bool inB = CandidateSearch(uvB, prevP, q0, qB, errB);
+			const bool okA = HR_Accept(inA, errA, tolA, kHRLampNormalA), okB = HR_Accept(inB, errB, tolB, kHRLampNormalB);
+			if (okA && (!okB || errA * tolB <= errB * tolA))
+				q = qA;
+			else if (okB)
+				q = qB;
+		}
+		[branch] if (q.x >= 0)
+		{
+			// The mean over the 3x3 around it that lies on its tangent plane (the denoisers' plane test).
+			const float3 Q0 = PositionAt((float2(q) + 0.5) * RenderSize.zw, abs(PrevDepth[q]), PrevInvViewProj);
+			const float planeTol = HR_Tolerance(dist, 0.0, kHRPlane);
+			float3 sum = 0.0;
+			float count = 0.0;
+			[loop] for (uint k = 0u; k < 9u; ++k)
+			{
+				const int2 t = clamp(q + int2(k % 3u, k / 3u) - 1, int2(0, 0), maxP);
+				const float d = abs(PrevDepth[t]);
+				float3 n;
+				if (PreviousNormal(t, n) && d > 0.0 && d < 0.999999 &&
+					HR_Accept(dot(Ng, PositionAt((float2(t) + 0.5) * RenderSize.zw, d, PrevInvViewProj) - Q0), planeTol, kHRPlane)) {
+					sum += n;
+					count += 1.0;
+				}
+			}
+			const float l = length(sum);
+			if (l > 1e-3)
+				word = LampNormalPack(OctEncode(sum / l), LampSpreadOf(l / count));
+		}
+	}
+	LampNormal[p] = word;
+}
+#else
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	const int2 p = int2(dtid.xy);
 	if (any(float2(p) >= RenderSize.xy))
@@ -443,3 +540,4 @@ float3 RingSmoothedNormal(int2 p, float3 P, float3 Ng, float footprint)
 	[branch] if (debugView != 0u)
 		DebugOut[p] = debug;
 }
+#endif  // RT_LAMP_NORMAL

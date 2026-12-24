@@ -2099,7 +2099,7 @@ void RayTracing::SyncHistoryRuleShaders()
 	if (oneRule == aoRuleBuilt)
 		return;
 	aoRuleBuilt = oneRule;
-	for (auto* shader : { &aoFFullHCS, &aoFFullVCS, &aoFDownCS, &aoFBlurHCS, &aoFBlurVCS, &aoFUpCS, &aoFDetailCS, &aoTileMarkCS, &aoTileDistHCS, &aoTileDistVCS, &aoResolveCS, &aoNormalCS, &aoNormalReflectCS, &prepareCS, &prepareBodyCS, &combineCS, &denoiseHCS, &denoiseVCS,
+	for (auto* shader : { &aoFFullHCS, &aoFFullVCS, &aoFDownCS, &aoFBlurHCS, &aoFBlurVCS, &aoFUpCS, &aoFDetailCS, &aoTileMarkCS, &aoTileDistHCS, &aoTileDistVCS, &aoResolveCS, &aoNormalCS, &aoNormalReflectCS, &lampNormalCS, &prepareCS, &prepareBodyCS, &combineCS, &denoiseHCS, &denoiseVCS,
 			 &denoiseHalfHCS, &denoiseHalfVCS, &pointRemCS, &pointRemTemporalCS, &pointRemTemporalLdsCS, &aoTemporalCS, &aoDetailTemporalCS, &aoTemporalV2CS, &aoTemporalV2WideCS,
 			 &specOccHCS, &specOccVCS })
 		*shader = nullptr;
@@ -4728,7 +4728,7 @@ void RayTracing::FinishFrame()
 	}
 	if (pending.interior || pending.noSun) {
 		// (46c) Indoors: the point lights only (denoiser, pixel shader binding), then the engine shadow lights' mask channels.
-		// (47n) Outdoors with the sun "Off": the point lights only (their mask channels are not written outdoors, as with the sun).
+		// (47n) Outdoors with the sun "Off": the point lights only (their mask channels only by OutdoorPointMask, as with the sun).
 		if (pointThisFrame) {
 			try {
 				FinishPointLights();
@@ -4738,7 +4738,7 @@ void RayTracing::FinishFrame()
 		}
 		BindHairLayer();  // (53aj) the trace was waited for in step 1
 		BindRefNormal();  // (U3-3) likewise
-		if (pending.interior)
+		if (pending.interior || OutdoorPointMask())
 			WritePointMask(pointThisFrame && pointDenoised);
 		interiorTracedLastFrame = pending.interior && pointThisFrame && pointDenoised;
 		if (interiorTracedLastFrame) {
@@ -4978,6 +4978,9 @@ void RayTracing::FinishFrame()
 	}
 	BindHairLayer();  // (53aj) after the whole trace was waited for (step 1, or step 5 with Split Trace Sync)
 	BindRefNormal();  // (U3-3) likewise
+	// (R6) Outdoors too: the engine shadow lights' mask channels (grass, water and a spot's cone read them); without one no pass.
+	if (OutdoorPointMask())
+		WritePointMask(true);
 	// This frame's camera is the history's next time.
 	std::copy_n(pending.viewProj, 16, prevViewProj);
 	std::copy_n(pending.invViewProj, 16, prevInvViewProj);  // (50g)
@@ -6065,6 +6068,7 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 	earlyNormalThisFrame = -1;
 	bool defer = false;
 	reflectPrepThisFrame = false;  // (48a)
+	RunLampNormal(a_context, a_depth, a_width, a_height);
 	// (48d) Also for the reflection rays alone (RTAO off): the prep (RT_REFLECT variant) then writes only their input.
 	if (a_input.ao || reflectWantedThisFrame) {
 		const bool possible = EarlyNormalPrepPossible(a_width, a_height);
@@ -6163,6 +6167,72 @@ void RayTracing::FlushDeferredAONormal()
 	DispatchDeferredAONormal();
 }
 
+namespace
+{
+	/// AONormalPrepCS's cameras: this frame's depth prepass and last frame's (a_prev), at this size.
+	constexpr auto fillCameras = [](AONormalConstants& o_cb, const auto& a_prev, std::uint32_t a_width, std::uint32_t a_height) {
+		const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection (reconstruction and its pairs)
+		const float4 camera = fb.GetCameraPosAdjust(0);
+		std::memcpy(o_cb.InvViewProj, &fb.GetCameraViewProjInverse(0), sizeof(o_cb.InvViewProj));
+		std::copy_n(a_prev.viewProj, 16, o_cb.PrevViewProj);
+		std::copy_n(a_prev.invViewProj, 16, o_cb.PrevInvViewProj);
+		std::copy_n(a_prev.viewInverse, 16, o_cb.PrevViewInverse);
+		o_cb.CameraDelta[0] = static_cast<float>(static_cast<double>(camera.x) - a_prev.camera[0]);
+		o_cb.CameraDelta[1] = static_cast<float>(static_cast<double>(camera.y) - a_prev.camera[1]);
+		o_cb.CameraDelta[2] = static_cast<float>(static_cast<double>(camera.z) - a_prev.camera[2]);
+		o_cb.RenderSize[0] = static_cast<float>(a_width);
+		o_cb.RenderSize[1] = static_cast<float>(a_height);
+		o_cb.RenderSize[2] = 1.0f / static_cast<float>(a_width);
+		o_cb.RenderSize[3] = 1.0f / static_cast<float>(a_height);
+	};
+}
+
+bool RayTracing::LastFrameSurface(std::uint32_t a_width, std::uint32_t a_height) const
+{
+	return aoNormalPrev.frame != UINT32_MAX && aoNormalPrev.frame + 1 == globals::state->frameCount && aoNormalPrev.width == a_width && aoNormalPrev.height == a_height;
+}
+
+void RayTracing::RunLampNormal(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_depth, std::uint32_t a_width, std::uint32_t a_height)
+{
+	// DepthMask still holds last frame's depth (PrepareCS comes next) and NORMALROUGHNESS last frame's G-buffer. Before the ready signal: the point trace
+	// reads the result.
+	auto* target = backend.LampNormalUAV();
+	if (!pointR6ThisFrame || !target)
+		return;
+	auto& targets = globals::game::renderer->GetRuntimeData().renderTargets;
+	auto* normal = targets[NORMALROUGHNESS].SRV;
+	auto* motion = targets[RE::RENDER_TARGET::kMOTION_VECTOR].SRV;
+	const bool previous = lampNormalCS && lampNormalCB && LastFrameSurface(a_width, a_height) && a_depth && normal && motion && backend.DepthMaskSRV();
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtaoNormalHistory, !previous);
+	if (!previous) {
+		const UINT none[4]{};
+		a_context->ClearUnorderedAccessViewUint(target, none);
+		return;
+	}
+	AONormalConstants cb{};
+	fillCameras(cb, aoNormalPrev, a_width, a_height);
+	lampNormalCB->Update(cb);
+	auto* gpuTimers = Util::GpuPassTimers::GetSingleton();
+	gpuTimers->End(Util::GpuBucket::RayTracing);  // (47l) buckets do not nest
+	gpuTimers->Begin(Util::GpuBucket::RayTracingLampNormal);
+	ID3D11Buffer* cbs[1] = { lampNormalCB->CB() };
+	ID3D11ShaderResourceView* srvs[4] = { a_depth, backend.DepthMaskSRV(), normal, motion };
+	a_context->CSSetConstantBuffers(0, 1, cbs);
+	a_context->CSSetShaderResources(0, 4, srvs);
+	a_context->CSSetUnorderedAccessViews(0, 1, &target, nullptr);
+	a_context->CSSetShader(lampNormalCS.get(), nullptr, 0);
+	a_context->Dispatch((a_width + 7) / 8, (a_height + 7) / 8, 1);
+	ID3D11ShaderResourceView* nullSrvs[4]{};
+	ID3D11UnorderedAccessView* nullUav = nullptr;
+	ID3D11Buffer* nullCbs[1]{};
+	a_context->CSSetShaderResources(0, 4, nullSrvs);
+	a_context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+	a_context->CSSetConstantBuffers(0, 1, nullCbs);
+	a_context->CSSetShader(nullptr, nullptr, 0);
+	gpuTimers->End(Util::GpuBucket::RayTracingLampNormal);
+	gpuTimers->Begin(Util::GpuBucket::RayTracing);
+}
+
 bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_depth, std::uint32_t a_width, std::uint32_t a_height, bool a_defer,
 	bool a_ao)
 {
@@ -6187,9 +6257,8 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 			backend.ReleaseAONormalTexture();  // only while it is wanted
 		return false;
 	}
-	const uint32_t frame = globals::state->frameCount;
 	// Last frame's depth in DepthMask at the same size, and its camera.
-	const bool prevValid = aoNormalPrev.frame != UINT32_MAX && aoNormalPrev.frame + 1 == frame && aoNormalPrev.width == a_width && aoNormalPrev.height == a_height;
+	const bool prevValid = LastFrameSurface(a_width, a_height);
 	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtaoNormalHistory, !prevValid);  // (stage C)
 	auto* renderer = globals::game::renderer;
 	auto& normal = renderer->GetRuntimeData().renderTargets[NORMALROUGHNESS];
@@ -6237,20 +6306,8 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 		return false;
 	if (!aoNormalCB)
 		aoNormalCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AONormalConstants>());
-	const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection (reconstruction and its pairs)
-	const float4 camera = fb.GetCameraPosAdjust(0);
 	AONormalConstants cb{};
-	std::memcpy(cb.InvViewProj, &fb.GetCameraViewProjInverse(0), sizeof(cb.InvViewProj));
-	std::copy_n(aoNormalPrev.viewProj, 16, cb.PrevViewProj);
-	std::copy_n(aoNormalPrev.invViewProj, 16, cb.PrevInvViewProj);
-	std::copy_n(aoNormalPrev.viewInverse, 16, cb.PrevViewInverse);
-	cb.CameraDelta[0] = static_cast<float>(static_cast<double>(camera.x) - aoNormalPrev.camera[0]);
-	cb.CameraDelta[1] = static_cast<float>(static_cast<double>(camera.y) - aoNormalPrev.camera[1]);
-	cb.CameraDelta[2] = static_cast<float>(static_cast<double>(camera.z) - aoNormalPrev.camera[2]);
-	cb.RenderSize[0] = static_cast<float>(a_width);
-	cb.RenderSize[1] = static_cast<float>(a_height);
-	cb.RenderSize[2] = 1.0f / static_cast<float>(a_width);
-	cb.RenderSize[3] = 1.0f / static_cast<float>(a_height);
+	fillCameras(cb, aoNormalPrev, a_width, a_height);
 	// (47k) v2 and the debug view (its RGBA8 texture created on demand; a failure only drops the view).
 	if (normalView && (!aoNormalDebug.texture || aoNormalDebugWidth != a_width || aoNormalDebugHeight != a_height)) {
 		aoNormalDebug = {};
@@ -6439,14 +6496,12 @@ void RayTracing::DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_re
 		}
 		return;
 	}
-	constexpr std::uint32_t kRemHistory = 1u, kRemOff = 2u, kRemRaw = 4u, kRemStable = 8u;  // PointRemainderCS
+	constexpr std::uint32_t kRemHistory = 1u, kRemOff = 2u, kRemRaw = 4u, kRemR6 = 8u;  // PointRemainderCS
 	const bool history = a_history && pointRemHistoryValid && a_mode != kPointOff && a_mode != kPointRR;
 	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRemainder, !history);  // (stage C, C4)
 	Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kRemainder, DenoiseRegistry::MotionSource::kCamera);  // camera only: no motion vectors bound
-	// (R6 fix 54m) Stable Shared Estimate: the trace wrote the group weight in PLRem.z (kFamStableShared, the same test in FamilyBits).
-	const bool stable = pointR6ThisFrame && R6StableShared();
 	constexpr std::uint32_t kRemNaIdentity = 16u;  // (U1-3) (F2-D) PointRemainderCS: the surface identity (t28) for the no-answer donor search
-	const std::uint32_t flags = (history ? kRemHistory : 0u) | (a_mode == kPointOff ? kRemOff : 0u) | (a_mode == kPointRR ? kRemRaw : 0u) | (stable ? kRemStable : 0u) |
+	const std::uint32_t flags = (history ? kRemHistory : 0u) | (a_mode == kPointOff ? kRemOff : 0u) | (a_mode == kPointRR ? kRemRaw : 0u) | (pointR6ThisFrame ? kRemR6 : 0u) |
 	                            (backend.SurfIdSRV() ? kRemNaIdentity : 0u);
 	PointRemainderCB cb{};
 	cb.Params[0] = std::max(settings.PointLightsSize, 0.5f);
@@ -7125,9 +7180,20 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	const bool r6Wanted = FamilyRuns(Family::kLightSelection) && pointRemThisFrame;
 	if (r6Wanted && !backend.EnsurePointBandTexture() && !pointR6Fault)
 		pointR6Fault = "the band-weight texture could not be created (see the log)";
+	// Its light weights need the surface normals' pass: without it, the old selection (never this one with no normals).
+	if (r6Wanted && !pointR6Fault) {
+		if (!backend.EnsureLampNormalTexture())
+			pointR6Fault = "the shading normal texture could not be created (see the log)";
+		else if (!GetShaderDefined(lampNormalCS, L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", "AONormalPrepCS (RT_LAMP_NORMAL)", "RT_LAMP_NORMAL"))
+			pointR6Fault = "its normal pass (AONormalPrepCS RT_LAMP_NORMAL) did not compile (see the log)";
+		else if (!lampNormalCB)
+			lampNormalCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AONormalConstants>());
+	}
 	const bool r6 = r6Wanted && !pointR6Fault && backend.PointBandReady();
-	if (!settings.NewRuleLightSelection && backend.PointBandReady())
-		backend.ReleasePointBandTexture();  // switched off: the memory back
+	if (!settings.NewRuleLightSelection && backend.PointBandReady()) {  // switched off: the memory back
+		backend.ReleasePointBandTexture();
+		backend.ReleaseLampNormalTexture();
+	}
 	if (r6 != pointR6Last) {
 		pointSelector.Clear();
 		pointR6.Clear();
@@ -7191,7 +7257,11 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// (S3.1a C3) The unanswered-light count (N5): lights read as lit with presence > 0 (Light Limit Fix's fade; < 0 = Lights Fade In and Out
 	// off: present) and no source.
 	{
-		const auto [unanswered, native] = pointSelector.CountUnanswered([](const RE::BSLight* a_light) { return Util::LightRegistry::Get().PresenceShare(a_light) != 0.0f; });
+		const auto [unanswered, native] = pointSelector.CountUnanswered([this](const RE::BSLight* a_light) {
+			if (pointR6ThisFrame && pointR6.AnswerOf(a_light).Traced())
+				return false;  // the shared ratio or its mask channel answers it, whatever its tag
+			return Util::LightRegistry::Get().PresenceShare(a_light) != 0.0f;
+		});
 		visUnansweredLights = unanswered;
 		visUnansweredNative = native;
 		visCountedThisFrame = true;
@@ -12286,10 +12356,12 @@ void RayTracing::WritePointMask(bool a_traced)
 		SwitchOffInteriors("the shadow mask shader (PointMaskCS) did not compile");
 		return;
 	}
-	// (48a) Slots 4 - 5 (t4) when this frame denoised them (Channels[0].Flags.y = PointMaskCS kWide).
+	// (48a) Slots 4 - 5 (t4) when this frame denoised them (Channels[0].Flags.y: PointMaskCS kWide). (R6) The shared ratio (t5; kRatio): every light of
+	// the channels is in the trace's table or its group.
 	const std::uint32_t latest = pointWrite ^ 1u;  // FinishPointLights flipped it after writing
 	const bool wideMask = rt && pointWideThisFrame && pointWideHistoryValid && pointWide[latest].srv;
-	cb.Channels[0].Flags[1] = wideMask ? 1u : 0u;
+	ID3D11ShaderResourceView* ratio = rt && pointR6ThisFrame && pointRemBound ? pointRem[latest].srv.get() : nullptr;
+	cb.Channels[0].Flags[1] = (wideMask ? 1u : 0u) | (ratio ? 2u : 0u);
 	pointMaskCB->Update(cb);
 
 	// This frame's camera and render size (also when nothing was traced).
@@ -12307,8 +12379,8 @@ void RayTracing::WritePointMask(bool a_traced)
 	ID3D11Buffer* cbs[2] = { combineCB->CB(), pointMaskCB->CB() };
 	// (50b) DLSS RR mode: the decoded rays, as Lighting reads them (Ray Reconstruction cleans the shadow-mask lights too).
 	const bool rawMask = pointRRBound && pointRaw.srv;
-	ID3D11ShaderResourceView* srvs[5] = { mask.SRV, depth.depthSRV, rt ? (rawMask ? pointRaw.srv.get() : pointVis[latest].srv.get()) : nullptr,
-		rt ? pointIdx[latest].srv.get() : nullptr, wideMask ? ((rawMask && pointRawWide.srv) ? pointRawWide.srv.get() : pointWide[latest].srv.get()) : nullptr };
+	ID3D11ShaderResourceView* srvs[6] = { mask.SRV, depth.depthSRV, rt ? (rawMask ? pointRaw.srv.get() : pointVis[latest].srv.get()) : nullptr,
+		rt ? pointIdx[latest].srv.get() : nullptr, wideMask ? ((rawMask && pointRawWide.srv) ? pointRawWide.srv.get() : pointWide[latest].srv.get()) : nullptr, ratio };
 	// (R6) New Rules: Light Selection: the resolved slot values (PointResolveCS), as Lighting reads them.
 	if (rt && pointResolvedBound && pointResolved.srv) {
 		srvs[2] = pointResolved.srv.get();
@@ -12317,14 +12389,14 @@ void RayTracing::WritePointMask(bool a_traced)
 	}
 	ID3D11UnorderedAccessView* uavs[1] = { maskTempUAV.get() };
 	context->CSSetConstantBuffers(0, 2, cbs);
-	context->CSSetShaderResources(0, 5, srvs);
+	context->CSSetShaderResources(0, 6, srvs);
 	context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 	context->CSSetShader(shader, nullptr, 0);
 	context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-	ID3D11ShaderResourceView* nullSrvs[5]{};
+	ID3D11ShaderResourceView* nullSrvs[6]{};
 	ID3D11UnorderedAccessView* nullUavs[1]{};
 	ID3D11Buffer* nullCbs[2]{};
-	context->CSSetShaderResources(0, 5, nullSrvs);
+	context->CSSetShaderResources(0, 6, nullSrvs);
 	context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
 	context->CSSetConstantBuffers(0, 2, nullCbs);
 	context->CSSetShader(nullptr, nullptr, 0);

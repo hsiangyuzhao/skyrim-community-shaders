@@ -41,6 +41,11 @@ float3 OctDecodeUnorm11(uint w)
 {
 	return OctDecodeSigned(float2(w & 0x7FFu, (w >> 11) & 0x7FFu) / 2047.0 * 2.0 - 1.0);
 }
+/// 2 x 12-bit unorm (x in bits 0 - 11, y in 12 - 23): the lamps' shading normal (LampNormal.hlsli).
+float3 OctDecodeUnorm12(uint w)
+{
+	return OctDecodeSigned(float2(w & 0xFFFu, (w >> 12) & 0xFFFu) / 4095.0 * 2.0 - 1.0);
+}
 /// 2 x 16-bit unorm: the reflection direction (TraceReflectCS writes it; ReflectShadeCS, ssrt_raymarch.hlsl read it).
 float3 OctDecodeUnorm16(uint w)
 {

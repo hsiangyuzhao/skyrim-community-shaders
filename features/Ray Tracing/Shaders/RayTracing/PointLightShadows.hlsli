@@ -16,6 +16,7 @@
 
 #include "Common/SharedData.hlsli"
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#include "Common/RemainderSample.hlsli"
 
 namespace RTPointShadows
 {
@@ -36,12 +37,17 @@ namespace RTPointShadows
 	Texture2D<unorm float4> WideSlots : register(t46);
 	// (50n) Remainder Ray (Ratio Estimator; Heitz, Hill & McGuire, I3D 2018): this frame's trace also took one ray toward one of the lights that
 	// light the pixel but hold none of its slots (picked in proportion to their contribution); PointRemainderCS denoised it into the shadow ratio
-	// of those lights' summed light (x; y >= 16 / 255: the pixel had such a sample). A light with a source that is not in the pixel's slots then takes
+	// of those lights' summed light (Common/RemainderSample.hlsli). A light with a source that is not in the pixel's slots then takes
 	// that ratio instead of no shadow / Screen Space Point Light Shadows. Not for engine shadow-map lights (kNative: their shadow map stays
 	// their fallback). The bit is the same for all lights of the frame (only set while the remainder runs; t44 is null otherwise).
 	// Caveat of the estimator: one ratio for the group's summed light (the weaker lights' colours and directions are not told apart).
 	static const uint kRemainder = 1u << 15;
 	Texture2D<unorm float4> RemainderVisibility : register(t44);
+	/// The one read of t44: the visibility the lights without a slot share at this pixel; false (and 1): the pixel had no sample.
+	bool Remainder(int3 a_pixel, out float o_visibility)
+	{
+		return RemRatio(RemainderVisibility.Load(a_pixel).xy, o_visibility);
+	}
 	// (53p) A light with a low source never carries a mask source (spots only), so bits 24-30 may hold a SECOND source + 1 ("Lights Without
 	// a Visible Flame: Give to Nearby Fires": it casts from up to two fires' sources). The 3-bit code in bits 7 / 9 / 31 is then that source's
 	// weight, w2 = (code + 1) / 16 (the low source 1 - w2); without a second source it is a window fill light's shadow strength, 1 - code / 7
@@ -221,9 +227,7 @@ namespace RTPointShadows
 		// (50n) Not in the slots: the remainder ratio, where this pixel had a remainder sample.
 		[branch] if (!traced && (a_tag & kRemainder) && !(a_tag & kNative))
 		{
-			const float2 rem = RemainderVisibility.Load(a_pixel).xy;
-			traced = rem.y > (15.5 / 255.0);  // byte >= 16: a remainder sample here (the low 4 bits: its history length)
-			other = rem.x;
+			traced = Remainder(a_pixel, other);
 		}
 		o_visibility = match.x ? a_visibility.x : (match.y ? a_visibility.y : (match.z ? a_visibility.z : (match.w ? a_visibility.w : other)));
 		return traced;

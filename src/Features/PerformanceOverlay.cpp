@@ -378,6 +378,8 @@ namespace
 			return "Ray-traced fog: waiting for the trace";
 		case B::RayTracingWaterSurface:  // (R8)
 			return "Ray-traced light shadows: water surface";
+		case B::RayTracingLampNormal:  // (R6)
+			return "Ray-traced light shadows: surface normals";
 		case B::RayTracingAONormalPrep:  // (47l)
 			return "Ray-traced AO: normal prep";
 		case B::SoftSunShadows:  // (53b)
@@ -410,6 +412,7 @@ namespace
 		Util::GpuBucket::RayTracingContractTranslate,  // (S4)
 		Util::GpuBucket::RayTracingFogSync,       // (R8)
 		Util::GpuBucket::RayTracingWaterSurface,
+		Util::GpuBucket::RayTracingLampNormal,  // (R6)
 	};
 
 	/// A table label without the ':' the tables append.

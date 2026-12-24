@@ -256,7 +256,11 @@ namespace RayTracingR6
 					++o_counters.leave;
 				}
 			}
-			// Wanted lights without an entry, strongest first.
+			// Wanted lights without an entry, strongest first. The first that a cleared table takes (a save loaded, another place, ray tracing restarted) are
+			// in at once: there is no picture of theirs before to hand over from, and half in, every lamp borrows the shared shadow. Any later light
+			// fades in, a cut of the camera included.
+			const bool first = empty_;
+			empty_ = empty_ && wanted_.empty();
 			for (const std::size_t i : wanted_) {
 				const Candidate& c = list_[i].c;
 				bool present = false;
@@ -294,7 +298,7 @@ namespace RayTracingR6
 					++o_counters.enter;
 					continue;
 				}
-				e = { c.serial, c.key, a_mutation == Mutation::kJumpIn ? 1.0f : std::min(1.0f, step), c.importance, true };
+				e = { c.serial, c.key, (first || a_mutation == Mutation::kJumpIn) ? 1.0f : std::min(1.0f, step), c.importance, true };
 				++o_counters.enter;
 			}
 			// Valid lights not in the table read the remainder ratio (counted).
@@ -319,6 +323,7 @@ namespace RayTracingR6
 			entries_ = {};
 			heldUntil_ = {};
 			now_ = 0.0;
+			empty_ = true;
 		}
 
 	private:
@@ -329,6 +334,7 @@ namespace RayTracingR6
 		};
 		static constexpr std::size_t kHoldSlots = 256;
 		std::array<Entry, kMaxEntries> entries_{};
+		bool empty_ = true;  // cleared, and no light taken since
 		std::vector<Item> list_;
 		std::vector<std::size_t> wanted_;
 		std::array<std::pair<std::uint32_t, double>, kHoldSlots> heldUntil_{};  // the kHold mutation only

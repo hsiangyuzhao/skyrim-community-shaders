@@ -77,12 +77,6 @@ std::uint32_t RayTracing::FamilyBits() const
 		// (R6 fix 54m) the shared estimate's fixes (the merged emitters are the producer's: no kernel bit).
 		if (!settings.NewRuleR6SharedEstimate)
 			bits |= RayTracingFamilies::kFamNoShared;
-		if (settings.NewRuleR6ShadingWeights)
-			bits |= RayTracingFamilies::kFamShadingWeights;
-		if (settings.NewRuleR6FadeFloor)
-			bits |= RayTracingFamilies::kFamFadeFloor;
-		if (R6StableShared())
-			bits |= RayTracingFamilies::kFamStableShared;
 		if (settings.SpeculativeSplitRemainder)
 			bits |= RayTracingFamilies::kFamSplitRemainder;
 	}
@@ -241,7 +235,7 @@ void RayTracing::DrawExtraRanksItem()
 
 void RayTracing::DrawLightSelectionFixItems()
 {
-	// (R6 fix 54m, reviews\fix54m-b-report.md) One new / old switch per fix of the shared estimate, alphabetical after "Light Selection (R6)".
+	// (R6 fix 54m, reviews\fix54m-b-report.md) The shared estimate's A/B switches, alphabetical after "Light Selection (R6)".
 	// None recompiles shaders (kernel bits in the family header, PointRemainderCS's flag, the producer's records).
 	const char* why = FamilyWhyNot(Family::kLightSelection);
 	const auto statusLine = [&](bool a_on, const char* a_running) {
@@ -254,12 +248,6 @@ void RayTracing::DrawLightSelectionFixItems()
 		else
 			ImGui::TextWrapped("Status: running%s%s.", a_running ? ": " : "", a_running ? a_running : "");
 	};
-	ImGui::Checkbox("New Rules: Light Selection: Fade at the Floor", &settings.NewRuleR6FadeFloor);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("On: where the lights without their own shadow slot are too weak to be estimated, their shared shadow fades out gradually");
-		ImGui::Text("  (fade, never cut). Off (54l): a hard step there, seen as a thin bright arc across floor and wall.");
-	}
-	statusLine(settings.NewRuleR6FadeFloor && settings.NewRuleR6SharedEstimate, nullptr);
 	ImGui::Checkbox("New Rules: Light Selection: Merged Emitters", &settings.NewRuleR6MergedEmitters);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("On: lights closer together than Light Merge Distance (Point Light Shadows page) cast their shadows from the area they span, as");
@@ -271,24 +259,10 @@ void RayTracing::DrawLightSelectionFixItems()
 			settings.PointRemainderMergeDistance);
 		statusLine(settings.NewRuleR6MergedEmitters, line.c_str());
 	}
-	ImGui::Checkbox("New Rules: Light Selection: Shading Weights", &settings.NewRuleR6ShadingWeights);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("On: the shared shadow of the lights without their own slot weighs each light by how much it actually lights the surface, and");
-		ImGui::Text("  a light the ray tracing does not cover at all keeps its old shadows. Off (54l): weighed by the ranking value (lights at a");
-		ImGui::Text("  grazing angle count too much: recesses too dark), and every light borrows the shared shadow.");
-	}
-	statusLine(settings.NewRuleR6ShadingWeights, nullptr);
 	ImGui::Checkbox("New Rules: Light Selection: Shared Estimate (R6)", &settings.NewRuleR6SharedEstimate);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("A/B. On (default): the lights without their own shadow slot share one estimated shadow. Off: they are unshadowed (or keep the");
-		ImGui::Text("  game's shadow map), and every selected slot shows its own ray without the hand-over blend. Compares the shared estimate alone.");
+		ImGui::Text("  game's shadow map), and every selected slot shows its own ray alone. Compares the shared estimate alone.");
 	}
 	statusLine(settings.NewRuleR6SharedEstimate, nullptr);
-	ImGui::Checkbox("New Rules: Light Selection: Stable Shared Estimate", &settings.NewRuleR6StableShared);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("On: the shared shadow's denoiser averages the neighbours weighted by their light (the shadowed and unshadowed light filtered");
-		ImGui::Text("  together, then divided), and keeps a wider history band: steadier without DLSS RR. Off (54l): only neighbours lit by the same");
-		ImGui::Text("  lights are averaged (flicker that Penumbra v2 does not remove).");
-	}
-	statusLine(R6StableShared(), nullptr);
 }

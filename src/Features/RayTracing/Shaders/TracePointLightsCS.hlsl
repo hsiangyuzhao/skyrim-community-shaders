@@ -65,6 +65,12 @@ Texture2D<float> DepthMask : register(t1);
 Texture2D<unorm float4> SunVisibility : register(t2);  // this frame's sun trace (.x: 1 lit, 0 shadow)
 StructuredBuffer<PLSource> Sources : register(t3);
 #include "RayLibFamilies.hlsli"  // (R6) the family header record (kFamHeaderRecord), the band functions
+#include "../../../../package/Shaders/Common/RemainderSample.hlsli"  // PLRem's encoding
+#if defined(PL_R6)
+#include "../../../../package/Shaders/Common/OctNormal.hlsli"
+#include "../../../../package/Shaders/Common/LampNormal.hlsli"
+Texture2D<uint> LampNormal : register(t17);  // AONormalPrepCS RT_LAMP_NORMAL, before this trace (0: none there)
+#endif
 #include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 RWTexture2D<unorm float4> PLVis : register(u0);
 RWTexture2D<unorm float4> PLIdx : register(u1);
@@ -91,7 +97,7 @@ RWTexture2D<unorm float4> PLWide : register(u4);
 ByteAddressBuffer BlueNoise : register(t10);
 // (50n) Remainder Ray (kFlagRemainder): the remainder sample per pixel (see kFlagRemainder). Not touched (a null view) without the flag.
 RWTexture2D<unorm float4> PLRem : register(u5);
-// (R6, spec-r6-r8 2.3 / 2.4) New Rules: Light Selection: each slot's band weight w (6 x 5 bits: round(w x 31) at bits 5k), read by PointResolveCS
+// (R6, spec-r6-r8 2.3 / 2.4) New Rules: Light Selection: each slot's weight w (6 x 5 bits: round(w x 31) at bits 5k), read by PointResolveCS
 // (V = w V_slot + (1 - w) R). Written only by the PL_R6 variant.
 RWTexture2D<uint> PLBand : register(u9);
 // (53v) The merged characters' surface records (SkinSurfaceCS) and
@@ -220,8 +226,8 @@ static const uint kRemainderTurn = 6u;  // the ray loop's last turn (main): the 
 static const float kSoftCutRange = 1.5;
 // (R6, spec-r6-r8 2.3) PL_R6: the kernel's variant for New Rules: Light Selection (R6); Backend::RecordPointTrace takes it while the header record
 // carries kFamLightSelection (the R6 producer's table is in Sources). Per pixel: the top K by contribution, no body-first rank, no share
-// cut; one floor (the absolute minimum, raised by the sun gate as a ray budget); every light that holds no slot (engine-map lights, spots and window
-// beams included) joins the ratio group, a slotted light with its band remainder (p - w) C; the band weights go to PLBand for PointResolveCS.
+// cut; one floor for a ray of its own (the absolute minimum); every light that holds no slot (engine-map lights, spots and window
+// beams included) joins the ratio group; the slots' weights go to PLBand for PointResolveCS.
 #if defined(PL_R6)
 static const bool kR6 = true;
 #else
@@ -282,6 +288,7 @@ static const uint kPairRecords = 64u;     // Backend kPointPairs
 // kOpeningWordBase + j x kOpeningWordsPerProbe (token, then three 10-bit ray codes per word). Off: no record read, no probe (53ai exactly).
 static const uint kFlagBeamOpening = 16u;
 static const uint kSourceOpening = 2048u;            // RayTracingPointLights::kSourceOpening
+static const uint kSourceLeaving = 4096u;            // (R6) RayTracingPointLights::kSourceLeaving: see GroupShare
 static const uint kOpeningProbeBase = 129u;          // Backend kPointOpeningProbeRecord
 static const uint kOpeningRecordBase = 131u;         // Backend kPointOpeningRecord (+ the source's slot)
 static const float kOpenTanMax = 0.36397023;         // BeamOpening kTanMax (tan 20 deg)
@@ -475,10 +482,37 @@ float SpotFactor(PLSource s, float3 P)
 	return saturate(1.0 - pow(max(r, 1e-6), max(asfloat(s.Info.z), 0.01)));
 }
 
-// The ranking's contribution of a source at P (normal N): attenuation x N.L x intensity x the spot's cone; 0 = it does not light P
+/// The surface as the choice of lights sees it. It decides how much a light counts at the pixel, never where a ray starts or what it hits.
+struct LampSurface
+{
+	float3 n;
+	float wrap;  // a light counts down to N.L = -wrap (Curved Surfaces, skin)
+#if defined(PL_R6)
+	float spread;  // > 0: n is the mean of normals spread about it by this much (LampNormal.hlsli): a light counts by the N.L they have on average
+#endif
+};
+/// The share of a light's N.L term the surface takes (a_ndl: of its normal n); 0: the light is behind it.
+float LampFacing(float a_ndl, LampSurface s)
+{
+#if defined(PL_R6)
+	[branch] if (s.spread > 0.0)
+	{
+		// The mean of max(N.L, 0) over a normal distribution about the mean's N.L (its CDF after Bowling et al. 2009). Under 1e-4 of the light: none.
+		const float z = clamp(a_ndl / s.spread, -8.0, 8.0);
+		const float cdf = 1.0 / (1.0 + exp(-1.5976 * z - 0.070565 * z * z * z));
+		const float f = s.spread * 0.39894228 * exp(-0.5 * z * z) + a_ndl * cdf;
+		return f > 1e-4 ? f : 0.0;
+	}
+#endif
+	if (a_ndl <= -s.wrap)
+		return 0.0;
+	return s.wrap > 0.0 ? (a_ndl + s.wrap) / (1.0 + s.wrap) : a_ndl;
+}
+
+// The ranking's contribution of a source at P (surface s): attenuation x N.L x intensity x the spot's cone; 0 = it does not light P
 // (outside its rooms' box, facing away, out of range or outside the cone). Shared by the ranking and the remainder.
-// (47x) a_wrap > 0 (Curved Surfaces): facing away only below N.L = -a_wrap, the N.L term wrapped; a_wrap = 0: exactly 47w.
-float Contribution(PLSource src, float3 P, float3 N, float a_wrap)
+// In the PL_R6 variant it is also a light's weight in the shared estimate and in the pick of its ray: one value for all.
+float Contribution(PLSource src, float3 P, LampSurface s)
 {
 	// (46x) A room-bound light (Light Limit Fix lights only the geometry of its rooms): not ranked outside its rooms' box.
 	[branch] if (src.Info.x & kSourceRoomBox)
@@ -491,10 +525,9 @@ float Contribution(PLSource src, float3 P, float3 N, float a_wrap)
 	}
 	const float3 toLight = src.PosRadius.xyz - P;
 	const float d = length(toLight);
-	const float ndl = d > 1e-3 ? dot(N, toLight / d) : 0.0;
-	if (ndl <= -a_wrap)
+	const float facing = LampFacing(d > 1e-3 ? dot(s.n, toLight / d) : 0.0, s);
+	if (facing <= 0.0)
 		return 0.0;
-	const float facing = a_wrap > 0.0 ? (ndl + a_wrap) / (1.0 + a_wrap) : ndl;
 	// (46c) Window beams: the sun through a window, no fall-off with distance; spots: inside their cone only.
 	// (47z, kFlagBeamRange) ... but nothing past the beam's radius (the engine's spot does not light there either).
 	const bool beam = (src.Info.x & kSourceBeam) != 0u;
@@ -502,26 +535,6 @@ float Contribution(PLSource src, float3 P, float3 N, float a_wrap)
 		return 0.0;
 	const float atten = beam ? 1.0 : Attenuation(src, d);
 	return src.Atten.w * atten * facing * SpotFactor(src, P);
-}
-
-/// (R6 fix 54m, New Rules: Light Selection: Shading Weights) The light's unshadowed shading term as Lighting has it (N.L x attenuation x cone,
-/// no ranking wrap), from its ranking value a_contribution (> 0) made with a_rankN / a_rankW: the same attenuation and cone, the facing swapped.
-/// Heitz, Hill & McGuire (I3D 2018): the ratio estimator's weights must be the unshadowed term it multiplies, else R is the visibility of
-/// another weighting (grazing / back-facing lights, more often blocked, weigh too much: recesses too dark). a_N: the depth normal (the kernel
-/// has no normal map; Lighting's normal-mapped N.L averages to it over the filter).
-float ShadingFromContribution(PLSource src, float3 P, float a_contribution, float3 a_rankN, float a_rankW, float3 a_N)
-{
-	const float3 toLight = src.PosRadius.xyz - P;
-	const float d = length(toLight);
-	if (d <= 1e-3 || a_contribution <= 0.0)
-		return 0.0;
-	const float3 L = toLight / d;
-	const float ndl = dot(a_N, L);
-	if (ndl <= 0.0)
-		return 0.0;
-	const float rankNdl = dot(a_rankN, L);
-	const float rankFacing = a_rankW > 0.0 ? (rankNdl + a_rankW) / (1.0 + a_rankW) : rankNdl;
-	return rankFacing > 1e-6 ? a_contribution * (ndl / rankFacing) : 0.0;
 }
 
 // (S1.3 C2) The point trace's scene ray is RayLib's row kPointSlot (RayLib.hlsli; generated by RayLibTrace.inl): cut-outs
@@ -602,17 +615,47 @@ bool FitNormal(int2 p, int s, float depth, float3 P, float3 V, int2 maxP, out fl
 	return made;
 }
 
+/// A light's emitter as its shadow rays aim at it: a disc about the light's point, facing where the rays start.
+struct EmitterDisc
+{
+	float3 centre;
+	float3 T;
+	float3 B;
+	float3 L;      // from the start toward the centre, and how far
+	float dist;
+	float radius;  // SourceEmitter
+};
+/// The disc about a_centre facing a_from, without its radius.
+EmitterDisc EmitterFacing(float3 a_centre, float3 a_from)
+{
+	EmitterDisc e;
+	const float3 L0 = a_centre - a_from;
+	e.centre = a_centre;
+	e.dist = length(L0);
+	e.L = L0 / max(e.dist, 1e-3);
+	const float3 helper = abs(e.L.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
+	e.T = normalize(cross(helper, e.L));
+	e.B = cross(e.L, e.T);
+	e.radius = 0.0;
+	return e;
+}
+/// The one sampling of an emitter: its point for two uniform numbers (every lamp ray: the slots and the ratio, a character's own segment, water, hair).
+float3 EmitterPoint(EmitterDisc e, float2 u)
+{
+	float sn, cs;
+	sincos(6.2831853 * u.y, sn, cs);
+	return e.centre + (e.T * cs + e.B * sn) * (sqrt(u.x) * e.radius);
+}
+
 // (49m) What a slot's ray takes from its source.
 struct SlotGeom
 {
-	float3 rayTarget;
-	float3 T;
-	float3 B;
-	float emitter;
+	EmitterDisc disc;
 	bool isBeam;
 	bool beamLike;
 	bool softBeam;
 	float encScale;  // (53am) a soft beam sample's blocker-distance scale (its tan / kOpenTanMax with kFlagBeamOpening, else 1)
+	float beamTan;   // a soft beam: the tangent of its half angle here
 };
 
 SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, uint flags)
@@ -628,17 +671,19 @@ SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, uint flags)
 	const float beamTan = g.beamLike ? BeamTan(src, slot, P, flags, opening) : C.Bounds.w;
 	g.softBeam = g.beamLike && (C.Bounds.w > 0.0 || opening);
 	g.encScale = (flags & kFlagBeamOpening) ? beamTan * (1.0 / kOpenTanMax) : 1.0;
-	g.rayTarget = isAim ? src.Spot.xyz : src.PosRadius.xyz;
-	// A point on the emitter's disc facing the surface.
-	const float3 L0 = g.rayTarget - RayOriginScene(P, N, g_roDepthErr);
-	const float len0 = length(L0);
-	const float3 Ln = L0 / max(len0, 1e-3);
-	const float3 helper = abs(Ln.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
-	g.T = normalize(cross(helper, Ln));
-	g.B = cross(Ln, g.T);
+	g.beamTan = beamTan;
+	g.disc = EmitterFacing(isAim ? src.Spot.xyz : src.PosRadius.xyz, RayOriginScene(P, N, g_roDepthErr));
 	// (46x) A direct fill without a window spot: its own (larger) emitter.
-	g.emitter = SourceEmitter(src, isAim, g.softBeam, len0, beamTan);  // (50a) + the Soft fill's per-pixel disc clamp
+	g.disc.radius = SourceEmitter(src, isAim, g.softBeam, g.disc.dist, beamTan);  // (50a) + the Soft fill's per-pixel disc clamp
 	return g;
+}
+
+/// The radius of the shadow's edge (world units) where a ray of a_len toward the light was blocked after a_tHit: the light's own size seen past the
+/// blocker, whatever kind of light it is (a soft beam: its cone's width over the way from the blocker).
+float SlotEdgeRadius(SlotGeom g, float a_tHit, float a_len)
+{
+	const float q = clamp(a_tHit / max(a_len, 1.0), 0.0, 0.95);
+	return g.softBeam ? a_tHit * g.beamTan : max(g.disc.radius, 0.5) * q / (1.0 - q);
 }
 
 // (U2) The pixel's receiving surface for the ray segment (set in main from the receiver: SurfaceHit.hlsli RaySurfaceOf).
@@ -651,7 +696,7 @@ RaySegment PointSeg(RaySurface a_s, PLSource src, float3 a_point, bool a_box)
 		float3(C.Rect.x, C.Rect.y, C.Bounds.x), float3(C.Rect.z, C.Rect.w, C.Bounds.y), C.Bounds.z));
 }
 
-// (49m / U2) One ray of a slot toward the sampled point rayTarget + (T cos + B sin) sqrt(u.x) emitter: one segment per sample from the pixel's
+// (49m / U2) One ray of a slot toward the sampled point EmitterPoint(g.disc, u): one segment per sample from the pixel's
 // receiving surface (g_plSurf) to the sampled lamp point -- the scene ray, the world restart's segment and the character query all from it (one start,
 // its direction and interval: RayOriginTable.hlsli RaySegmentOf); a character receiver's own-body test of an aimed direct fill its own segment to its
 // own point on the lamp (aimLamp). World surfaces need no dark-side rule: the surface blocks a ray that goes into it when it is in the scene. Beam rays
@@ -661,9 +706,7 @@ RaySegment PointSeg(RaySurface a_s, PLSource src, float3 a_point, bool a_box)
 bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float dist, uint flags, bool characters, bool beamSmooth, BodyRecv recv,
 	inout uint rays, out float o_tHit, out float o_len, out bool o_skip, out float o_shadow)
 {
-	float sn, cs;
-	sincos(6.2831853 * u.y, sn, cs);
-	const float3 target = g.rayTarget + (g.T * cs + g.B * sn) * (sqrt(u.x) * g.emitter);
+	const float3 target = EmitterPoint(g.disc, u);
 	const RaySegment seg = PointSeg(g_plSurf, src, target, g.beamLike);
 	o_len = seg.lampDist;
 	o_tHit = 0.0;
@@ -675,13 +718,9 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 	RaySegment segO = seg;
 	[branch] if (aimLamp)
 	{
-		const float3 Lc = src.PosRadius.xyz - seg.origin;
-		const float lc = length(Lc);
-		const float3 nc = Lc / max(lc, 1e-3);
-		const float3 helperC = abs(nc.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
-		const float3 Tc = normalize(cross(helperC, nc));
-		const float3 Bc = cross(nc, Tc);
-		segO = PointSeg(g_plSurf, src, src.PosRadius.xyz + (Tc * cs + Bc * sn) * (sqrt(u.x) * min(C.Bias.w, kFillDiscFraction * lc)), false);
+		EmitterDisc own = EmitterFacing(src.PosRadius.xyz, seg.origin);
+		own.radius = min(C.Bias.w, kFillDiscFraction * own.dist);
+		segO = PointSeg(g_plSurf, src, EmitterPoint(own, u), false);
 	}
 	// (U2-3) No valid segment (a non-finite start or direction): no ray and no sample -- the caller leaves this light out (g_roSegVoid).
 	g_roSegVoid = seg.state == kRaySegNone || (aimLamp && segO.state == kRaySegNone);
@@ -701,7 +740,7 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 	DbgLightStore3(15u, seg.dir);
 	DbgLightStore(40u, asuint(u.x));
 	DbgLightStore(41u, asuint(u.y));
-	DbgLightStore(42u, asuint(g.emitter));
+	DbgLightStore(42u, asuint(g.disc.radius));
 	DbgLightOr(kPLStatusTraced | (g.beamLike ? kPLStatusBeam : 0u) | (RecvIsCharacter(recv) ? kPLStatusOwn : 0u) | (below ? kPLStatusInto : 0u) |
 			   ((seg.state == kRaySegLit && !below) ? kPLStatusSkip : 0u));
 #endif
@@ -765,7 +804,7 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 		[branch] if (mask != 0u)
 		{
 			const uint owner = src.Info.w & kOwnerMask;
-			g_visConePerT = g.emitter / max(seg.lampDist, 1.0);
+			g_visConePerT = g.disc.radius / max(seg.lampDist, 1.0);
 			DBG_RAY(kRayBody);
 			[branch] if (segO.state == kRaySegEmit)
 			{
@@ -859,18 +898,10 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 		const float3 rayTarget = isAim ? src.Spot.xyz : src.PosRadius.xyz;
 		if (dot(N, rayTarget - W) <= 0.0)
 			continue;  // the light is below the water surface: no shadow from here (lit)
-		const float3 L0 = rayTarget - start;
-		const float len0 = length(L0);
-		const float3 Ln = L0 / max(len0, 1e-3);
-		const float3 helper = abs(Ln.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
-		const float3 T = normalize(cross(helper, Ln));
-		const float3 B = cross(Ln, T);
-		const float u1 = frac(n0 + float(k) * 0.7548776662);
-		const float u2 = frac(n1 + float(k) * 0.5698402910);
-		float sn, cs;
-		sincos(6.2831853 * u2, sn, cs);
-		const float emitter = SourceEmitter(src, isAim, softBeam, len0, beamTan);  // (50a)
-		const RaySegment seg = PointSeg(water, src, rayTarget + (T * cs + B * sn) * (sqrt(u1) * emitter), beamLike);
+		EmitterDisc disc = EmitterFacing(rayTarget, start);
+		disc.radius = SourceEmitter(src, isAim, softBeam, disc.dist, beamTan);  // (50a)
+		const float2 u = float2(frac(n0 + float(k) * 0.7548776662), frac(n1 + float(k) * 0.5698402910));
+		const RaySegment seg = PointSeg(water, src, EmitterPoint(disc, u), beamLike);
 		if (seg.state != kRaySegEmit)
 			continue;  // inside the fixture clearance: lit (U2-3, as before); no ray without a direction
 		float tHit;
@@ -1017,12 +1048,20 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	return code | (cutout ? 512u : 0u);
 }
 
+#if defined(PL_R6)
+/// A source's presence in the table (its keep byte): how far its own rays have faded in.
+float TablePresence(uint a_info) { return float((a_info >> 16u) & 0xFFu) * (1.0 / 255.0); }
+/// The share of a light that its slot ray and the group's ratio carry together: all of a light the frame lists, whatever its table entry's presence (it
+/// moves between the two while that rises or falls), and as much as is left of one that is gone from the lists.
+float GroupShare(uint a_info) { return (a_info & kSourceLeaving) != 0u ? TablePresence(a_info) : 1.0; }
+#endif
+
 /// The remainder turn's light (kRemainderTurn), picked from the pixel's ratio group with p_j = its weight / the group's sum (Heitz, Hill, McGuire 2018).
 struct RatioPick
 {
 	uint id;    // the light's record + 1; 0 = no sample here
 	float sum;  // the group's weight
-	float z;    // PLRem.z (0 without a sample)
+	float z;    // PLRem.z (0 without a sample): the group's weight (RemEncodeWeight); the old estimate: the traced set's hash
 };
 
 /// An 8-bit value from the xor of the set's PcgHash words (order-free).
@@ -1034,7 +1073,7 @@ float SetHashByte(uint a_hash)
 #if !defined(PL_R6)
 /// (50n) Remainder Ray (Ratio Estimator; see kFlagRemainder): the group = the sources of the tile that light P and hold no slot here (engine shadow-map
 /// lights and spots excluded). Pass 1 sums their contributions, pass 2 walks the CDF to the light j with sum_{i<=j} C_i >= u x sum C.
-RatioPick PickRatioLight(int2 p, uint2 a_mask, uint a_slots[6], float3 P, float3 a_rankN, float a_rankW, float a_floor, uint a_flags)
+RatioPick PickRatioLight(int2 p, uint2 a_mask, uint a_slots[6], float3 P, LampSurface a_surf, float a_floor, uint a_flags)
 {
 	RatioPick r = (RatioPick)0;
 	[loop] for (uint rw = 0u; rw < 2u; ++rw)
@@ -1051,7 +1090,7 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint a_slots[6], float3 P, float3
 			const uint rid = ri + 1u;
 			if (a_slots[0] == rid || a_slots[1] == rid || a_slots[2] == rid || a_slots[3] == rid || a_slots[4] == rid || a_slots[5] == rid)
 				continue;
-			r.sum += max(Contribution(rsrc, P, a_rankN, a_rankW), 0.0);  // (53r) the ranking's normal and wrap (the body's on a body pixel)
+			r.sum += max(Contribution(rsrc, P, a_surf), 0.0);  // (53r) the ranking's normal and wrap (the body's on a body pixel)
 		}
 	}
 	// The whole group under the absolute minimum / the sun gate: invisible by the per-light rule, no sample (Lighting keeps the old path).
@@ -1073,7 +1112,7 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint a_slots[6], float3 P, float3
 				const uint pid = pIndex + 1u;
 				if (a_slots[0] == pid || a_slots[1] == pid || a_slots[2] == pid || a_slots[3] == pid || a_slots[4] == pid || a_slots[5] == pid)
 					continue;
-				const float pc = Contribution(psrc, P, a_rankN, a_rankW);
+				const float pc = Contribution(psrc, P, a_surf);
 				if (pc <= 0.0)
 					continue;
 				acc += pc;
@@ -1100,28 +1139,21 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint a_slots[6], float3 P, float3
 /// (R6) What the ranking knows of the pixel when the remainder turn starts.
 struct R6Pixel
 {
-	float sumPC;      // sum of p C over the table's and the group-only lights
-	float topV[4];    // the four largest p C, and their lights (record + 1)
-	uint topI[4];
-	uint band;        // the planned slots' quantized band weights (5 bits each)
-	bool shade;       // Shading Weights on this pixel
-	float leastC;     // the floor: the absolute minimum, raised by the sun gate
+	float sumPC;  // sum of s C over the table's and the group-only lights (s: GroupShare)
+	uint band;    // the planned slots' weights (5 bits each)
 };
 
 /// (R6, spec-r6-r8 2.3) The group: every source of the tile that lights P (Contribution > 0) -- engine shadow-map lights, spots and window beams
-/// included (ARCH G1, U = 1) -- with weight g = p C without a slot here and g = (p - w) C with one, w = the slot's band weight
-/// p x smoothstep(C_x, 1.5 C_x, C) (FamBandWeight; C_x = the strongest contribution without a slot, at least the floor). Shown light
-/// sum(w C V_slot) + R sum(g) has the expectation sum(C V) for every w (with all p = 1): the band blends two unbiased estimators. p = the
-/// source's presence (keep byte, Info.x bits 16 - 23, written by the R6 producer). Under the floor no sample. Group-only sources (records
-/// kFamGroupRecord.., the lights past the table) join the group and the pick: every valid light is in the table or the ratio (P5).
-/// z hashes only the lights holding more than 25 % of the group (it changes smoothly with the band). The band weights go to PLBand.
-RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], float a_slotC[6], R6Pixel a_px, float3 P, float3 N, float3 a_rankN, float a_rankW,
-	uint a_famBits, uint a_flags)
+/// included -- with weight g = s C without a slot here and g = (s - w) C with one, s = GroupShare, w = the slot's weight. The slot shows w of its light by
+/// its own ray, R the rest: w is the light's presence in the table (1 but for the moments it enters or leaves), so a light with a slot is shown by its
+/// own ray alone and none that has one darkens the others. Shown light sum(w C V_slot) + R sum(g) has the expectation sum(C V). Group-only sources
+/// (records kFamGroupRecord.., the lights past the table) join the group and the pick: every light the frame lists is in the table or the group. The
+/// weights go to PLBand.
+RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], float a_slotC[6], R6Pixel a_px, float3 P, LampSurface a_surf, uint a_famBits, uint a_flags)
 {
 	RatioPick r = (RatioPick)0;
-	// The group's weight: sum(p C) over the tile's lights (the ranking's pass) and the group-only sources, minus each slot's band share w C,
-	// so the slotted lights count (p - w) C and the others p C (2.3), w = the quantized band weight (also what the resolve reads).
-	// A planned slot left without a ray (band 0, or the slot turn's own skips) is unslotted: w = 0.
+	// The group's weight: sum(s C) over the tile's lights (the ranking's pass) and the group-only sources, minus each slot's share w C (w quantized,
+	// as the resolve reads it). A planned slot left without a ray (w = 0, or the slot turn's own skips) is unslotted.
 	float gSlot[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
 	r.sum = a_px.sumPC;
 	uint band = 0u;
@@ -1132,19 +1164,18 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 			const uint code = (a_px.band >> (5u * bk)) & 31u;
 			const float wq = float(code) * (1.0 / 31.0);
 			const PLSource ssrc = Sources[a_slots[bk] - 1u];
-			const float pk = float((ssrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0);
-			const float sk = a_px.shade ? ShadingFromContribution(ssrc, P, a_slotC[bk], a_rankN, a_rankW, N) : a_slotC[bk];  // (54m) Shading Weights
-			gSlot[bk] = FamGroupWeight(sk, pk, wq);
-			r.sum -= wq * sk;
+			gSlot[bk] = FamGroupWeight(a_slotC[bk], GroupShare(ssrc.Info.x), wq);
+			r.sum -= wq * a_slotC[bk];
 			band |= code << (5u * bk);
 		}
 	}
 	r.sum = max(r.sum, 0.0);
 	PLBand[p] = band;
 	// (54m) Shared Estimate off (kFamNoShared, A/B): no sample; the lights without a slot show unshadowed (Lighting: U = 1 without an answer).
-	[branch] if (r.sum > a_px.leastC && (a_famBits & kFamNoShared) == 0u)
+	// Any light with a weight is sampled, however weak: a group without a sample would show lit.
+	[branch] if (r.sum > 0.0 && (a_famBits & kFamNoShared) == 0u)
 	{
-		// The CDF walk: the table's lights in mask order (slotted: their g; others: p C), then the group-only sources (p C). Source id = record + 1.
+		// The CDF walk: the table's lights in mask order (slotted: their g; others: s C), then the group-only sources (s C). Source id = record + 1.
 		const float target = RemainderPick(uint2(p), PLFrame(), (a_flags & kFlagBlueNoise) != 0u) * r.sum;
 		float acc = 0.0;
 		[loop] for (uint pw = 0u; pw < 4u; ++pw)
@@ -1162,8 +1193,7 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 				[branch] if (pg < 0.0)
 				{
 					const PLSource psrc = Sources[pIndex];
-					const float pc = max(Contribution(psrc, P, a_rankN, a_rankW), 0.0);
-					pg = float((psrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * (a_px.shade ? ShadingFromContribution(psrc, P, pc, a_rankN, a_rankW, N) : pc);
+					pg = GroupShare(psrc.Info.x) * Contribution(psrc, P, a_surf);
 				}
 				if (pg <= 0.0)
 					continue;
@@ -1175,29 +1205,7 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 			if (acc >= target)
 				break;
 		}
-		// The set hash: the lights holding more than 25 % of the group (at most three). Slotted: their g; the others from the four largest
-		// p C (a light past those four can exceed 25 % only when four slotted lights with larger p C keep little g: not hashed, by design).
-		uint setHash = 0u;
-		[unroll] for (uint hk = 0u; hk < 6u; ++hk)
-		{
-			if (a_slots[hk] != 0u && gSlot[hk] > 0.25 * r.sum)
-				setHash ^= PcgHash(a_slots[hk] * 0x9E3779B9u);
-		}
-		[unroll] for (uint hs = 0u; hs < 4u; ++hs)
-		{
-			const uint hid = a_px.topI[hs];
-			const bool slotted = hid != 0u && (a_slots[0] == hid || a_slots[1] == hid || a_slots[2] == hid || a_slots[3] == hid || a_slots[4] == hid || a_slots[5] == hid);
-			if (hid != 0u && !slotted && a_px.topV[hs] > 0.25 * r.sum)
-				setHash ^= PcgHash(hid * 0x9E3779B9u);
-		}
-		r.z = SetHashByte(setHash);
-		// (54m) Stable Shared Estimate (kFamStableShared): z = the group weight sum g (log2, RemEncodeWeight) in place of the set hash:
-		// PointRemainderCS filters the shadowed sum (g V) and the unshadowed sum (g) with the same weights and takes their ratio (Heitz,
-		// Hill & McGuire 2018), so neighbours of another group composition need not be cut off.
-		[branch] if ((a_famBits & kFamStableShared) != 0u)
-		{
-			r.z = saturate((log2(max(r.sum, 1e-30)) + kRemWeightLog2Bias) * (1.0 / kRemWeightLog2Range));
-		}
+		r.z = RemEncodeWeight(r.sum);  // the very sum the pick was drawn from: PointRemainderCS filters g V and g alike (Heitz, Hill & McGuire 2018)
 	}
 	return r;
 }
@@ -1473,12 +1481,25 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 		}
 		bodyN = normalize(nSum);
 	}
-	// (53r) The ranking's normal and facing wrap on a body pixel.
-	const float3 rankN = bodyPixel ? bodyN : NRank;
-	const float rankW = bodyPixel ? kBodyRankWrap : rankWrap;
-	// (R6 fix 54m) New Rules: Light Selection: Shading Weights (kFamShadingWeights): the ratio group's weights are the shading term (N.L, no wrap)
-	// on world pixels; a body pixel keeps its ranking terms (its own wrap stands in for the skin's wrapped lighting).
-	const bool r6Shade = kR6 && (famBits & kFamShadingWeights) != 0u && !bodyPixel;
+	// The surface the lights are weighed on. (53r) A body pixel: its own normal and wrap.
+	LampSurface lamp;
+	lamp.n = bodyPixel ? bodyN : NRank;
+	lamp.wrap = bodyPixel ? kBodyRankWrap : rankWrap;
+#if defined(PL_R6)
+	// Else the normals Lighting will shade with, as last frame had them on this surface; where it had none, the depth normal and the spread G-buffer
+	// normals have about it (measured 0.18 - 0.22 per axis on three interiors).
+	lamp.spread = 0.0;
+	[branch] if (!bodyPixel)
+	{
+		lamp.wrap = 0.0;
+		const bool known = LampNormalUnpack(LampNormal[p], lamp.n, lamp.spread);
+		[flatten] if (!known)
+		{
+			lamp.n = N;
+			lamp.spread = 0.22;
+		}
+	}
+#endif
 
 	// Top K by contribution. (48a) Up to 6 (K <= 4 leaves entries 4 - 5 empty: their insertion steps are behind a uniform branch).
 	float best[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };   // ranking value
@@ -1486,12 +1507,8 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 	uint bestIdx[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
 	float outC = 0.0;  // (53p) the best contribution that did not make the ranking, and its source
 	uint outIdx = 0u;
-	// (R6) The ratio group's first pass, made by the ranking itself (one Contribution per light, not two): sum of p C over the tile's lights
-	// that light P, and the four largest p C (the set hash). C_x = the strongest contribution without a slot = outC or a ranked entry left
-	// without a slot (below).
+	// (R6) The ratio group's first pass, made by the ranking itself (one Contribution per light, not two): sum of s C over the tile's lights that light P.
 	float r6SumPC = 0.0;
-	float r6TopV[4] = { 0.0, 0.0, 0.0, 0.0 };
-	uint r6TopI[4] = { 0u, 0u, 0u, 0u };
 	float total = 0.0;
 	uint count = 0u;
 	[loop] for (uint word = 0u; word < 2u; ++word)
@@ -1503,28 +1520,12 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 			bits &= bits - 1u;
 			const uint i = word * 32u + bit;
 			const PLSource src = Sources[i];
-			const float contribution = Contribution(src, P, rankN, rankW);  // (47w) the same terms as before, in a function; (47x) NRank / wrap
+			const float contribution = Contribution(src, P, lamp);  // (47w) the same terms as before, in a function; (47x) NRank / wrap
 			if (contribution <= 0.0)
 				continue;
-			[branch] if (kR6)
-			{
-				// (54m) Shading Weights: the group weight is p x the shading term (ShadingFromContribution), else p x C.
-				const float gw = r6Shade ? ShadingFromContribution(src, P, contribution, rankN, rankW, N) : contribution;
-				float tv = float((src.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * gw;
-				r6SumPC += tv;
-				uint ti = i + 1u;
-				[unroll] for (uint t = 0u; t < 4u; ++t)
-				{
-					if (tv > r6TopV[t]) {
-						const float sv = r6TopV[t];
-						const uint si = r6TopI[t];
-						r6TopV[t] = tv;
-						r6TopI[t] = ti;
-						tv = sv;
-						ti = si;
-					}
-				}
-			}
+#if defined(PL_R6)
+			r6SumPC += GroupShare(src.Info.x) * contribution;
+#endif
 			// (47z, kFlagBeamRange) A window beam does not raise the share cut of the pixel's other lights.
 			if (!(beamRange && (src.Info.x & kSourceBeam)))
 				total += contribution;
@@ -1583,75 +1584,44 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 	float threshold = max(total * C.Extra.x, C.Extra.y);
 	// The sun gate (outside the traced area the sun trace wrote 1: lit), from the filtered sun visibility.
 	float sunGate = 0.0;
-	[branch] if (C.Sun.w > 0.0)
+	// (R6) None: a light weak beside the sun is ranked like any other. Left to the group, it cost the pixel the group's ray anyway (measured outdoors: 0.005
+	// - 0.27 rays per pixel more with the gate than without), and the choice of rays turned with the sun's shadow.
+	[branch] if (!kR6 && C.Sun.w > 0.0)
 	{
 		const float sunVisibility = FilteredSunVisibility(p, dist, maxP);
 		const float sunTerm = C.Sun.w * saturate(dot(N, C.Sun.xyz)) * sunVisibility;
 		sunGate = sunTerm * C.Extra.z;
 		threshold = max(threshold, sunGate);
 	}
-	// (R6) No share cut: the floor alone (the absolute minimum; the sun gate only as a ray budget). It is also the band's least C_x (2.3).
+	// (R6) No share cut: the floor alone (the absolute minimum): under it a light gets no ray of its own and is part of the shared estimate.
 	[branch] if (kR6)
+		threshold = C.Extra.y;
+	// (R6, spec-r6-r8 2.3) The slots' weights before any slot ray: a planned slot (ranked, at the floor, slots 4 - 5 only with PLWide: the slot turns' own
+	// rules) shows its light by its presence in the table. One whose quantized weight is 0 shows R alone (the resolve reads w = code / 31): it is not
+	// traced and joins the group whole. The group's weights use the quantized w, so both match exactly.
+	uint r6Band = 0u;  // 6 x 5-bit quantized w of the planned slots
+#if defined(PL_R6)
+	[loop] for (uint gw = 0u; gw < 2u; ++gw)
 	{
-		threshold = max(C.Extra.y, sunGate);
-	}
-	// (R6, spec-r6-r8 2.3) C_x and the band weights before any slot ray. The slots-to-be: ranked, at the floor, slots 4 - 5 only with PLWide (the
-	// slot turns' own rules). C_x = the strongest contribution without a slot (outC: the best that fell out of the ranking; a
-	// ranked entry under the floor; a group-only source), at least the floor. A slot whose quantized band weight is 0 shows R alone (the resolve
-	// reads w = code / 31), so its own ray has no value in the picture: it is not traced and joins the group with g = p C (cost, step 5 item 4).
-	// The group weights use the quantized w, so the resolve's w and the group's (p - w) C match exactly (the 2.3 expectation identity).
-	float r6Cx = 0.0;
-	float r6SumGO = 0.0;  // the group-only sources' sum of p C
-	uint r6Band = 0u;     // 6 x 5-bit quantized w of the planned slots
-	[branch] if (kR6)
-	{
-		float cxr = outC;
-		[unroll] for (uint ck = 0u; ck < 6u; ++ck)
+		uint gbits = maskG[gw];
+		[loop] while (gbits != 0u)
 		{
-			const bool planned = bestIdx[ck] != 0u && bestC[ck] >= threshold && (ck < 4u || wide) && (ck < K || !r6Crowd || bestC[ck] >= total * kExtraShare);
-			if (bestIdx[ck] != 0u && !planned)
-				cxr = max(cxr, bestC[ck]);
-		}
-		[loop] for (uint gw = 0u; gw < 2u; ++gw)
-		{
-			uint gbits = maskG[gw];
-			[loop] while (gbits != 0u)
-			{
-				const uint gbit = firstbitlow(gbits);
-				gbits &= gbits - 1u;
-				const uint gIndex = kFamGroupRecord + gw * 32u + gbit;
-				const PLSource gsrc = Sources[gIndex];
-				const float gc = max(Contribution(gsrc, P, rankN, rankW), 0.0);
-				if (gc <= 0.0)
-					continue;
-				cxr = max(cxr, gc);
-				float tv = float((gsrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * (r6Shade ? ShadingFromContribution(gsrc, P, gc, rankN, rankW, N) : gc);
-				r6SumGO += tv;
-				uint ti = gIndex + 1u;
-				[unroll] for (uint t = 0u; t < 4u; ++t)
-				{
-					if (tv > r6TopV[t]) {
-						const float sv = r6TopV[t];
-						const uint si = r6TopI[t];
-						r6TopV[t] = tv;
-						r6TopI[t] = ti;
-						tv = sv;
-						ti = si;
-					}
-				}
-			}
-		}
-		r6Cx = max(cxr, threshold);
-		[unroll] for (uint bk = 0u; bk < 6u; ++bk)
-		{
-			[branch] if (bestIdx[bk] != 0u && bestC[bk] >= threshold && (bk < 4u || wide) && (bk < K || !r6Crowd || bestC[bk] >= total * kExtraShare))
-			{
-				const float pk = float((Sources[bestIdx[bk] - 1u].Info.x >> 16u) & 0xFFu) * (1.0 / 255.0);
-				// (54m) Shared Estimate off (kFamNoShared, A/B): every planned slot shows its own ray alone (w = 1) and is traced.
-				r6Band |= ((famBits & kFamNoShared) != 0u ? 31u : min(uint(round(FamBandWeight(bestC[bk], r6Cx, pk) * 31.0)), 31u)) << (5u * bk);
-			}
+			const uint gbit = firstbitlow(gbits);
+			gbits &= gbits - 1u;
+			const PLSource gsrc = Sources[kFamGroupRecord + gw * 32u + gbit];
+			r6SumPC += GroupShare(gsrc.Info.x) * Contribution(gsrc, P, lamp);
 		}
 	}
+	[unroll] for (uint bk = 0u; bk < 6u; ++bk)
+	{
+		[branch] if (bestIdx[bk] != 0u && bestC[bk] >= threshold && (bk < 4u || wide) && (bk < K || !r6Crowd || bestC[bk] >= total * kExtraShare))
+		{
+			// (54m) Shared Estimate off (kFamNoShared, A/B): every planned slot shows its own ray alone and is traced.
+			const float w = (famBits & kFamNoShared) != 0u ? 1.0 : TablePresence(Sources[bestIdx[bk] - 1u].Info.x);
+			r6Band |= uint(round(w * 31.0)) << (5u * bk);
+		}
+	}
+#endif
 	const bool beamSample = ((p.x & 3) | (p.y & 3)) == 0;  // (46g) 1 of 16 pixels feeds the beam counters
 	uint rays = (((flags & kFlagRtSurface) && !probeShared) ? 1u : 0u) + bodyProbeRays;  // (46y) the surface probe above; (53v) the receiver probe
 	const bool beamSmooth = (flags & kFlagBeamSmooth) != 0u;  // (48a)
@@ -1752,7 +1722,7 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 				extraUsed = true;
 				softStart = max(softStart, total * kExtraShare);
 			}
-			// (R6) Band weight 0: the picture shows R alone for this light, so no ray (it joins the ratio group unslotted).
+			// (R6) Weight 0: the picture shows R alone for this light, so no ray (it joins the ratio group unslotted).
 			if (kR6 && ((r6Band >> (5u * k)) & 31u) == 0u)
 				continue;
 			id = bestIdx[k];
@@ -1763,15 +1733,11 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 				continue;
 #if defined(PL_R6)
 			R6Pixel px;
-			px.sumPC = r6SumPC + r6SumGO;
-			px.topV = r6TopV;
-			px.topI = r6TopI;
+			px.sumPC = r6SumPC;
 			px.band = r6Band;
-			px.shade = r6Shade;
-			px.leastC = threshold;
-			pick = PickRatioLight(p, mask, maskG, idxA, bestC, px, P, N, rankN, rankW, famBits, flags);
+			pick = PickRatioLight(p, mask, maskG, idxA, bestC, px, P, lamp, famBits, flags);
 #else
-			pick = PickRatioLight(p, mask, idxA, P, rankN, rankW, max(C.Extra.y, sunGate), flags);
+			pick = PickRatioLight(p, mask, idxA, P, lamp, max(C.Extra.y, sunGate), flags);
 #endif
 			if (pick.id == 0u)
 				continue;
@@ -1850,15 +1816,13 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], f
 			const bool shadowed = blocked && !skip;
 			// (53q) 0 at full strength. The partial shadow of coverage candidates alone scales it (shadowAmount).
 			rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) * shadowAmount : 1.0;
-			// (54m) Fade at the Floor (kFamFadeFloor): the estimate fades to lit over sum g in [floor, 2 x floor] (the pixels under the floor take
-			// no sample and show lit): no hard step at the floor's iso-line (fade, never cut: CoD MW 2019 / HDRP light and shadow fades).
-			[branch] if (kR6 && (famBits & kFamFadeFloor) != 0u)
-			{
-				rem.x = lerp(1.0, rem.x, saturate(pick.sum / max(threshold, 1e-12) - 1.0));
-			}
 			rem.y = 1.0;
 			rem.z = pick.z;
-			rem.w = shadowed ? hitRatio : 1.0;
+#if defined(PL_R6)
+			rem.w = shadowed ? RemEncodeRadius(SlotEdgeRadius(g, tHit, len)) : 1.0;
+#else
+			rem.w = shadowed ? hitRatio : 1.0;  // the old estimate: the blocker's share of the light's distance
+#endif
 			continue;
 		}
 		idxA[k] = id;

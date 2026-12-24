@@ -104,6 +104,8 @@ HR_Row HR_MakeRow(float rel, float absTol, float slope, float shape, float lo, f
 #define kHRSsrtConfHistory HR_MakeRow(0.05, 0.0, 0.0, kHRStep, 1.0, 1.0, kHRNone, 0.0, 0.0, 0.0)  // SSRT confidence history: stored depth vs expected
 #define kHRAoNormalA HR_MakeRow(0.0, 1.5, 4.0, kHRRamp, 1.0, 3.0, kHRNRamp, 0.1, 0.4, 0.0)      // RTAO smooth normals history, camera candidate: 1.5 + 4 x slant, ramp T .. 3T, normal 0.1 .. 0.4
 #define kHRAoNormalB HR_MakeRow(0.0, 6.0, 8.0, kHRRamp, 1.0, 3.0, kHRNRamp, 0.1, 0.4, 0.0)      // ... motion-vector candidate: 6 + 8 x slant
+#define kHRLampNormalA HR_MakeRow(0.0, 1.5, 4.0, kHRStep, 2.0, 2.0, kHRNone, 0.0, 0.0, 0.0)     // the lamps' shading normal (AONormalPrepCS RT_LAMP_NORMAL), camera candidate: kHRAoNormalA's distance, no normal test (the normal is the answer)
+#define kHRLampNormalB HR_MakeRow(0.0, 6.0, 8.0, kHRStep, 2.0, 2.0, kHRNone, 0.0, 0.0, 0.0)     // ... motion-vector candidate
 #define kHRSssEdge HR_MakeRow(0.03, 0.0, 0.0, kHRRamp, 0.0, 1.0, kHRNone, 0.0, 0.0, 0.0)        // screen-space shadow edge smoothing: neighbour depth, ramp 0 .. T
 #define kHRSsrtConfNormal HR_MakeRow(0.02, 0.0, 0.0, kHRStep, 1.0, 1.0, kHRNStep, 0.707, 0.707, 0.0)  // SSRT confidence filter passes: relative depth (rel = the pass's tolerance) + normal gate
 #define kHRSsrtConfPlane HR_MakeRow(0.02, 0.0, 0.0, kHRStep, 1.0, 1.0, kHRNStep, 0.707, 0.707, 0.0)   // SSRT confidence blur: 1/z against the centre plane's prediction + 45 degree normal gate

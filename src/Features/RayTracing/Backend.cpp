@@ -1079,7 +1079,7 @@ namespace RayTracingRT
 		ranges[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[9].NumDescriptors = 1;
 		ranges[9].BaseShaderRegister = 10;
-		ranges[9].OffsetInDescriptorsFromTableStart = kDynTraceShadeNormal - kDynSun;  // (U3) a reserved view: always null, no shader reads it
+		ranges[9].OffsetInDescriptorsFromTableStart = kDynLampNormal - kDynSun;  // (U3) the point table's view below: no sun shader reads it
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[0].NumDescriptors = 1;
 		ranges[0].BaseShaderRegister = 1;
@@ -1254,8 +1254,7 @@ namespace RayTracingRT
 			nullUav.Format = kSurfIdFormat;
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynSunSurfId));
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointSurfId));
-			// (U3) The trace tables' reserved view (sun t10, point t17): always null, no shader reads it.
-			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynTraceShadeNormal));
+			WriteLampNormalDescriptor();  // (R6) null until its texture exists
 			// (47i) Point Light Shadows on Water.
 			nullSrv.Format = kPointWaterDistFormat;
 			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynWater));
@@ -1401,7 +1400,7 @@ namespace RayTracingRT
 		// tools/harness53z rootsig53aj).
 		// (fix54m F4) + the world surface records (t15) and this frame's per-instance index (t16), raw buffers, in the same table (two more ranges:
 		// the table stays 1 DWORD; 64 in all).
-		// (54n D1) + a reserved range (t17): always a null view, no shader reads it (the descriptor slots do not move).
+		// (54n D1, R6) + the lamps' shading normal (t17; a null view while New Rules: Light Selection does not run).
 		// (U3-3) + the reference normal UAV (u10; a null view unless the point trace writes it this frame, StageRefNormal).
 		// (F2-D) + the surface identity UAV (u11; a null view unless the point trace writes it this frame, StageSurfId).
 		D3D12_DESCRIPTOR_RANGE ranges[19]{};  // t8, t9 and t11 stay unused
@@ -1416,7 +1415,7 @@ namespace RayTracingRT
 		ranges[4].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[4].NumDescriptors = 1;
 		ranges[4].BaseShaderRegister = 17;
-		ranges[4].OffsetInDescriptorsFromTableStart = kDynTraceShadeNormal - kDynPoint;  // (U3) a reserved view: always null, no shader reads it
+		ranges[4].OffsetInDescriptorsFromTableStart = kDynLampNormal - kDynPoint;  // (R6) the lamps' shading normal (a null view while its texture does not exist)
 		ranges[17].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[17].NumDescriptors = 1;
 		ranges[17].BaseShaderRegister = 15;
@@ -2012,6 +2011,47 @@ namespace RayTracingRT
 		return true;
 	}
 
+	bool Backend::EnsureLampNormalTexture()
+	{
+		// Not recorded as a call, as the band weights' texture: only New Rules: Light Selection makes it (the replay makes it itself for --switch r6=on).
+		if (!PointAvailable() || !pointVis_.resource12 || pointWidth_ == 0 || pointHeight_ == 0)
+			return false;
+		if (lampNormal_.resource12) {
+			D3D11_TEXTURE2D_DESC d{};
+			lampNormal_.resource11->GetDesc(&d);
+			if (d.Width == pointWidth_ && d.Height == pointHeight_)
+				return true;
+		}
+		ReleaseLampNormalTexture();
+		if (!CreateSharedTexture(pointWidth_, pointHeight_, DXGI_FORMAT_R32_UINT, true, false, lampNormal_, "RayTracing LampNormal", false)) {
+			lampNormal_ = {};
+			logger::warn("[RayTracing] Point lights: could not create the shading normal texture; New Rules: Light Selection is not available");
+			return false;
+		}
+		WriteLampNormalDescriptor();
+		return true;
+	}
+
+	void Backend::ReleaseLampNormalTexture()
+	{
+		if (lampNormal_.resource12)
+			Retire(lampNormal_.resource12, 0, nullptr);
+		lampNormal_ = {};
+		WriteLampNormalDescriptor();
+	}
+
+	void Backend::WriteLampNormalDescriptor()
+	{
+		if (!stagingHeap_ || !device_)
+			return;
+		D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+		srv.Format = DXGI_FORMAT_R32_UINT;
+		srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		srv.Texture2D.MipLevels = 1;
+		device_->CreateShaderResourceView(lampNormal_.resource12.Get(), &srv, StagingCpu(kDynLampNormal));
+	}
+
 	void Backend::ReleasePointBandTexture()
 	{
 		if (pointBand_.resource12)
@@ -2032,6 +2072,7 @@ namespace RayTracingRT
 		ReleasePointWideTextures();   // (48a) likewise
 		ReleasePointRemainderTexture();  // (50n) likewise
 		ReleasePointBandTexture();  // (R6) likewise
+		ReleaseLampNormalTexture();
 		ReleaseHairLayer();  // (53aj) likewise
 		// A submission in flight may still use them: D3D12 keeps them until it is done.
 		if (pointVis_.resource12)
@@ -2685,6 +2726,12 @@ namespace RayTracingRT
 			D3D12_RESOURCE_BARRIER bandPre = Transition(pointBand_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			a_list->ResourceBarrier(1, &bandPre);
 		}
+		// (R6) The lamps' shading normal (t17), written by D3D11 before this frame's ready signal.
+		const bool lampNormal = r6 && lampNormal_.resource12;
+		if (lampNormal) {
+			D3D12_RESOURCE_BARRIER normalPre = Transition(lampNormal_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			a_list->ResourceBarrier(1, &normalPre);
+		}
 		if (dbgPoint)
 			RecordDebugPixelBarrier(a_list, true);
 		a_list->Dispatch((a_input.renderWidth + 7) / 8, (a_input.renderHeight + 7) / 8, 1);
@@ -2715,6 +2762,10 @@ namespace RayTracingRT
 		if (remainder) {
 			D3D12_RESOURCE_BARRIER remPost = Transition(pointRem_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 			a_list->ResourceBarrier(1, &remPost);
+		}
+		if (lampNormal) {
+			D3D12_RESOURCE_BARRIER normalPost = Transition(lampNormal_.resource12.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+			a_list->ResourceBarrier(1, &normalPost);
 		}
 		if (bandBound) {
 			D3D12_RESOURCE_BARRIER bandPost = Transition(pointBand_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
@@ -4236,6 +4287,7 @@ namespace RayTracingRT
 		dbgPixelView_ = 0;
 		pointRem_ = {};   // (50n)
 		pointBand_ = {};  // (R6)
+		lampNormal_ = {};
 		pointBlueNoise_.Reset();  // (50b)
 		pointBlueNoiseUpload_.Reset();
 		pointBlueNoiseCopyPending_ = pointBlueNoiseRetirePending_ = false;
@@ -4544,7 +4596,7 @@ namespace RayTracingRT
 		}
 		for (auto* resource : { tlas_.Get(), scratch_.Get(), skinScratch_.Get(), alphaUv_.Get(), alphaLayers12_.Get(), postbuild_.Get(), pointCounter_.Get(),
 				 aoCounter_.Get(), depthMask_.resource12.Get(), visibility_.resource12.Get(), pointVis_.resource12.Get(), pointIdx_.resource12.Get(),
-				 aoRaw_.resource12.Get(), aoNormal_.resource12.Get(), aoBent_.resource12.Get(), pointWide_.resource12.Get(), pointRem_.resource12.Get(), pointBand_.resource12.Get(), fogSun_[0].resource12.Get(), fogSun_[1].resource12.Get(),
+				 aoRaw_.resource12.Get(), aoNormal_.resource12.Get(), aoBent_.resource12.Get(), pointWide_.resource12.Get(), pointRem_.resource12.Get(), pointBand_.resource12.Get(), lampNormal_.resource12.Get(), fogSun_[0].resource12.Get(), fogSun_[1].resource12.Get(),
 				 fogLightVis_[0].resource12.Get(), fogLightVis_[1].resource12.Get(), fogLightId_[0].resource12.Get(), fogLightId_[1].resource12.Get() })
 			if (resource)
 				objects.push_back(resource);

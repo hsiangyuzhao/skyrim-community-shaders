@@ -247,6 +247,8 @@ winrt::com_ptr<ID3D11ComputeShader>& RayTracing::PrewarmSlot(Prewarm::Id a_id)
 		return pointRemTemporalLdsCS;
 	case Id::kPointMask:
 		return pointMaskCS;
+	case Id::kLampNormal:
+		return lampNormalCS;  // (R6)
 	case Id::kPointResolve:
 		return pointResolveCS;  // (R6)
 	case Id::kAOTemporal:
@@ -505,6 +507,10 @@ void RayTracing::RunPrewarm(PrewarmWhen a_when)
 				pointV2RemSharedFailed = true;
 				logger::warn("[RayTracing] PointRemainderCS (REM_LDS) did not compile: Shared-Memory Remainder is off this session");
 				changed = true;
+				break;
+			case Prewarm::Id::kLampNormal:
+				pointR6Fault = "its normal pass (AONormalPrepCS RT_LAMP_NORMAL) did not compile (see the log)";
+				logger::warn("[RayTracing] New Rules: Light Selection: AONormalPrepCS (RT_LAMP_NORMAL) did not compile; off this session");
 				break;
 			case Prewarm::Id::kPointRem:
 			case Prewarm::Id::kPointRemTemporal:

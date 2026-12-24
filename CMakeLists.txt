@@ -200,6 +200,8 @@ set(CS_RT_RAYLIB_INCLUDE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayCounterWords.hlsli"  # the RayCounter words (included by the trace shaders and by Backend.h)
     "${CMAKE_SOURCE_DIR}/package/Shaders/Common/SurfaceNormal.hlsli"  # (A2) the one depth normal (included by RayOrigin.hlsli)
     "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"  # (A2) the octahedral decoders
+    "${CMAKE_SOURCE_DIR}/package/Shaders/Common/RemainderSample.hlsli"  # the shared estimate's encodings
+    "${CMAKE_SOURCE_DIR}/package/Shaders/Common/LampNormal.hlsli"  # the normal the lights are weighed by (PL_R6)
 )
 # (53ac) The shared character / surface visibility rules (included by TraceShadowsCS RT_CHARACTERS and TracePointLightsCS), and what else those kernels
 # and TraceHairCS include.

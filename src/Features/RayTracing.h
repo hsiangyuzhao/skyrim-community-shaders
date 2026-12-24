@@ -671,16 +671,9 @@ public:
 		// (R6 fix 54m, reviews\fix54m-b-report.md) the R6 shared estimate's fixes, one new / old switch each (Diagnostics > New Rules):
 		//   NewRuleR6MergedEmitters "New Rules: Light Selection: Merged Emitters": lights within Light Merge Distance cast from their cluster's
 		//     disc (Lightcuts' representative; the old 50o merge emitter) while ranking and weights stay per light;
-		//   NewRuleR6ShadingWeights "...: Shading Weights": group weights = the shading term (Heitz 2018), and a light the trace does not cover
-		//     (no table entry, no group record) keeps its old shadows (t57 word 0) instead of borrowing the group's ratio;
-		//   NewRuleR6FadeFloor "...: Fade at the Floor": the estimate fades to lit toward the floor instead of a hard cut;
-		//   NewRuleR6StableShared "...: Stable Shared Estimate": the remainder denoiser filters g V and g together (Heitz 2018), NRD SIGMA's band;
 		//   NewRuleR6SharedEstimate "New Rules: Light Selection: Shared Estimate (R6)" (A/B, on): off = no remainder sample, every planned slot
 		//     w = 1 (lights without a slot unshadowed / their engine map).
 		bool NewRuleR6MergedEmitters = true;
-		bool NewRuleR6ShadingWeights = true;
-		bool NewRuleR6FadeFloor = true;
-		bool NewRuleR6StableShared = true;
 		bool NewRuleR6SharedEstimate = true;
 		// (53q) "Steady Light Shadows" (Point Light Shadows page; master off = 53p for every part below):
 		//   A3: a static group that made the cap holds its place kCapHoldSecondsSteady x kCapHoldBonusSteady (53p: 0.5 s x 1.25).
@@ -1140,22 +1133,16 @@ public:
 	/// (R6, specs\spec-r6-r8.md 2.4) Light Limit Fix, after its upload list: whether this frame's contract words (t57) carry U = 1 for every point light
 	/// it uploads (New Rules: Light Selection made this frame's table and the trace went out with it); false: every word 0 (the D1 contract).
 	[[nodiscard]] bool R6ContractWordsThisFrame() const { return pointR6ThisFrame && pointThisFrame && pointRemThisFrame; }
-	/// (R6 settings) A light the user's Player / Spell-Effect Lights Cast RT Shadows knob left out of this frame's selection: its contract word stays 0
-	/// (the old shadows, as under the old selection).
-	[[nodiscard]] bool R6ExcludesLight(const RE::BSLight* a_light) const { return pointR6ThisFrame && pointR6.Excludes(a_light); }
-	/// (R6 fix 54m) Light Limit Fix's t57 word U for a light on an R6 frame: 0 when the user's knob left it out, or (New Rules: Light Selection:
-	/// Shading Weights) when the trace does not cover it at all (no table entry, no group-only record: its own old shadows, never another light's
-	/// ratio: the ratio estimator answers only for the lights in its group, Heitz, Hill & McGuire 2018); else 1.
+	/// (R6) Light Limit Fix's t57 word U for a light on an R6 frame, from who answers for it (RayTracingR6::Producer::AnswerOf). 0: the trace does not
+	/// (its old shadows). 1: where the pixel has no ray of its own for it, the shared ratio. 2: a spot: likewise, but where the draw reads the
+	/// game's shadow mask its answer is there, times its cone (PointMaskCS), and nowhere else.
 	[[nodiscard]] std::uint32_t R6ContractWord(const RE::BSLight* a_light) const
 	{
 		if (!pointR6ThisFrame)
 			return 1u;
-		if (pointR6.Excludes(a_light))
-			return 0u;
-		return (settings.NewRuleR6ShadingWeights && !pointR6.Covers(a_light)) ? 0u : 1u;
+		const auto answer = pointR6.AnswerOf(a_light);
+		return !answer.Traced() ? 0u : (answer.spot ? 2u : 1u);
 	}
-	/// (R6 fix 54m) New Rules: Light Selection: Stable Shared Estimate runs (the kernel's kFamStableShared and PointRemainderCS's kRemStable agree).
-	[[nodiscard]] bool R6StableShared() const { return settings.NewRuleR6StableShared && settings.NewRuleR6SharedEstimate; }
 	/// (R6) F7 r6_enter / r6_leave / r6_fade_dropped / r6_cap_lights: the sums since the last call (-1 each when the producer made no table since).
 	void TakeR6TraceCounters(std::int64_t& o_enter, std::int64_t& o_leave, std::int64_t& o_fadeDropped, std::int64_t& o_capLights);
 	/// (R6) F7: a recording starts: the sums start over (the first row covers only its own frame).
@@ -1816,6 +1803,8 @@ private:
 	DenoiseTexture pointResolved, pointResolvedWide;
 	DenoiseTexture pointResolvedFx, pointResolvedFxWide;  // (R6, DLSS RR) the effect draws' filtered copy, resolved the same way
 	winrt::com_ptr<ID3D11ComputeShader> pointResolveCS;
+	winrt::com_ptr<ID3D11ComputeShader> lampNormalCS;  // AONormalPrepCS RT_LAMP_NORMAL
+	std::unique_ptr<ConstantBuffer> lampNormalCB;
 	bool pointResolvedBound = false;  // t40 / t46 hold the resolved values this frame
 	bool pointResolvedFxReady = false;  // (R6, DLSS RR) pointResolvedFx holds this frame's resolved filtered copy (BindEffectPointVisibility)
 	// (R6) Resolve failures: this frame's trace went out with band weights but the resolve did not run (no remainder bound, a failed pass): the
@@ -2319,6 +2308,11 @@ private:
 	/// (47u) a_defer: everything but the dispatch now (constants, the trace's flag); the dispatch goes behind the ready signal
 	/// (DispatchDeferredAONormal, reading last frame's depth from aoPrevDepth).
 	bool RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_depth, std::uint32_t a_width, std::uint32_t a_height, bool a_defer = false, bool a_ao = true);
+	/// (R6) Before PrepareCS, on every frame of New Rules: Light Selection: the surface normals its light weights take from last frame's G-buffer; without
+	/// a usable last frame (the first one, a cut, a new size) the texture says "none" everywhere.
+	void RunLampNormal(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_depth, std::uint32_t a_width, std::uint32_t a_height);
+	/// Whether DepthMask and the G-buffer still hold last frame at this size.
+	[[nodiscard]] bool LastFrameSurface(std::uint32_t a_width, std::uint32_t a_height) const;
 	/// After PrepareCS: this frame's camera, for next frame's reprojection.
 	void RememberAONormalFrame(std::uint32_t a_width, std::uint32_t a_height);
 	// (47u) "RT: Start Sun Trace Earlier": RTAO's normal prep (0.27-0.43 ms of D3D11 work that only RTAO reads)
@@ -2665,6 +2659,8 @@ private:
 	/// After the point-light denoiser (or without a trace: a_traced false): writes the shadow mask channels of the
 	/// engine shadow lights with a source (and of every light whose shadow map was not drawn).
 	void WritePointMask(bool a_traced);
+	/// (R6) Outdoors, with New Rules: Light Selection, the engine shadow lights' mask channels hold the trace's answers as indoors (when there is one).
+	[[nodiscard]] bool OutdoorPointMask() const { return pointR6ThisFrame && pointThisFrame && pointDenoised && !pointSelector.MaskEntries().empty(); }
 	std::unique_ptr<ConstantBuffer> pointMaskCB;
 	winrt::com_ptr<ID3D11ComputeShader> pointMaskCS;
 	bool interiorThisFrame = false;      // this frame's trace is an interior one

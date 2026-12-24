@@ -28,6 +28,23 @@ namespace RayTracingPointLights
 
 namespace RayTracingR6
 {
+	/// Who answers for a light's shadow this frame: the one place that says so (Producer::AnswerOf). Every light of the frame has one.
+	enum class LampAnswer : std::uint8_t
+	{
+		Table,         // a table entry: a ray of its own where it counts most, else the shared ratio
+		Group,         // the shared ratio alone (past the table, or past Max Distance)
+		UserExcluded,  // a switch of the user's leaves it out: its old shadows
+		NoCone,        // a spot whose cone could not be read: its engine shadow map (its shape is only in there)
+		PastCapacity,  // neither the table nor the group had room: its old shadows
+		NotTraced,     // nothing to trace: a negative light, no identity yet, outside the loaded scene, not a light of this frame
+	};
+	struct LampAnswerOf
+	{
+		LampAnswer by = LampAnswer::NotTraced;
+		bool spot = false;  // its shape is the engine's spot mask: the answer reaches the picture through its mask channel (PointMaskCS)
+		[[nodiscard]] bool Traced() const { return by == LampAnswer::Table || by == LampAnswer::Group; }
+	};
+
 	/// Group-only records per frame (Backend.h kPointGroupRecords; static_assert in R6Producer.cpp).
 	inline constexpr std::uint32_t kGroupRecords = 64;
 
@@ -40,11 +57,11 @@ namespace RayTracingR6
 		std::uint32_t enter = 0;        // Counters::enter
 		std::uint32_t leave = 0;        // Counters::leave
 		std::uint32_t fadeDropped = 0;  // Counters::fadeDropped
-		std::uint32_t capLights = 0;    // valid lights neither in the table nor group-only (they read the neighbourhood's ratio)
+		std::uint32_t capLights = 0;    // valid lights neither in the table nor group-only (LampAnswer::PastCapacity)
 		std::uint32_t noSerial = 0;     // valid lights the registry gave no serial (left out, counted)
-		std::uint32_t spotNoCone = 0;   // spot shadow lights without a readable cone (left out: no bounded score)
+		std::uint32_t spotNoCone = 0;   // spot shadow lights without a readable cone (LampAnswer::NoCone)
 		std::uint32_t userExcluded = 0;    // player / spell-effect lights left out by the user's tier knobs (not traced, t57 word 0)
-		std::uint32_t beyondDistance = 0;  // lights past Max Distance (no ray of their own; they read the shared estimate)
+		std::uint32_t beyondDistance = 0;  // lights past Max Distance (no table entry: they are group-only records)
 	};
 
 	class Producer
@@ -60,12 +77,13 @@ namespace RayTracingR6
 		[[nodiscard]] const FrameCounts& Counts() const { return counts_; }
 		/// Whether a light holds a table entry (the light registry's holder: it does not trim an identity in use).
 		[[nodiscard]] bool Holds(const void* a_light) const;
-		/// (R6 settings) Whether the user's Player / Spell-Effect Lights knob left this light out this frame (Light Limit Fix keeps its t57 word 0:
-		/// the old shadows, as under the old selection).
-		[[nodiscard]] bool Excludes(const void* a_light) const { return std::binary_search(excluded_.begin(), excluded_.end(), a_light, std::less<const void*>()); }
-		/// (R6 fix 54m) Whether this frame's trace covers the light: a table entry (or its exact duplicate) or a group-only record. A light it does
-		/// not cover never borrows the group's ratio (RayTracing::R6ContractWord).
-		[[nodiscard]] bool Covers(const void* a_light) const { return std::binary_search(covered_.begin(), covered_.end(), a_light, std::less<const void*>()); }
+		/// Who answers for this light's shadow this frame. Only a light the trace answers takes the group's ratio: the ratio estimator speaks for
+		/// the lights in its group and no other (Heitz, Hill & McGuire 2018).
+		[[nodiscard]] LampAnswerOf AnswerOf(const void* a_light) const
+		{
+			const auto it = std::lower_bound(answers_.begin(), answers_.end(), a_light, [](const auto& a_entry, const void* a_key) { return std::less<const void*>()(a_entry.first, a_key); });
+			return it != answers_.end() && it->first == a_light ? it->second : LampAnswerOf{};
+		}
 		/// (R6 fix 54m) This frame's merged emitters: clusters of two or more lights, and the lights in them (status line).
 		[[nodiscard]] std::uint32_t MergedClusters() const { return mergedClusters_; }
 		[[nodiscard]] std::uint32_t MergedLights() const { return mergedLights_; }
@@ -119,8 +137,7 @@ namespace RayTracingR6
 		double clock_ = 0.0;
 		std::int64_t lastQpc_ = 0;
 		std::vector<const void*> held_;  // sorted: the keys of the table entries
-		std::vector<const void*> excluded_;  // sorted: the lights the user's Player / Spell-Effect knobs left out this frame
-		std::vector<const void*> covered_;   // (54m) sorted: the lights with a table entry, an exact duplicate's tag or a group-only record
+		std::vector<std::pair<const void*, LampAnswerOf>> answers_;  // sorted by light: this frame's AnswerOf
 		std::uint32_t mergedClusters_ = 0, mergedLights_ = 0;  // (54m)
 		bool mergedEmitters_ = false;  // (54m)
 	};

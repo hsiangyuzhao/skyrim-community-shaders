@@ -32,6 +32,7 @@
 #include "Common/HistoryReproject.hlsli"
 #endif
 #include "Common/SurfaceNormal.hlsli"
+#include "Common/RemainderSample.hlsli"  // how the samples and the ratio are encoded
 #include "RayTracing/PointNoAnswer.hlsli"  // (U1-3)
 cbuffer PointRemainderCB : register(b1)
 {
@@ -41,32 +42,36 @@ cbuffer PointRemainderCB : register(b1)
 static const uint kRemHistory = 1u;
 static const uint kRemOff = 2u;
 static const uint kRemRaw = 4u;
-// (R6 fix 54m) New Rules: Light Selection: Stable Shared Estimate: PLRem.z holds the pixel's group weight sum g (TracePointLightsCS
-// kFamStableShared: (log2 g + kRemWeightLog2Bias) / kRemWeightLog2Range) instead of the group hash. Heitz, Hill & McGuire (I3D 2018) denoise the
-// shadowed estimate (g V: one sample of the CDF pick is an unbiased estimate of sum g V) and the unshadowed sum (g, exact) with the SAME filter
-// and take the ratio: the taps weigh g_q / g_p, and no tap is cut off for another group composition (the hash split left a pixel with few or no
-// same-group taps while the camera moves: the 1-sample noise went straight into the history). The temporal clamp takes NRD SIGMA's band
-// (SIGMA_TS_SIGMA_SCALE 3) instead of 1.5: with the wider spatial support the means it is built from are steady enough.
-static const uint kRemStable = 8u;
+// New Rules: Light Selection (the PL_R6 kernel's samples, Common/RemainderSample.hlsli): PLRem.z holds the pixel's group weight sum g and w the shadow edge's
+// own radius. Heitz, Hill & McGuire (I3D 2018) denoise the shadowed estimate (g V: one sample of the CDF pick is an unbiased estimate of sum g V) and the
+// unshadowed sum (g, exact) with the SAME filter and take the ratio: the taps weigh g_q / g_p, and no tap is cut off for another group composition. The
+// temporal clamp takes NRD SIGMA's band (SIGMA_TS_SIGMA_SCALE 3) instead of 1.5: with the wider spatial support the means it is built from are steady
+// enough. Without the flag (the old estimate): z an 8-bit hash of the traced set, w the square root of the blocker's share of the light's distance, read
+// as a lamp of the global Light Size.
+static const uint kRemR6 = 8u;
 // (U1-3) (F2-D) The entry's surface identity (t28, NoAnswerFill.hlsli NaSurfId) is this frame's: the no-answer donor search's same-surface test reads it.
 // A pixel WITHOUT AN ANSWER (PointNoAnswer.hlsli PLRemNoAnswer: no sample, PLRem.z 1) takes, in pass 1, the raw sample of the nearest
 // same-surface pixel with a sample (PLNaDonor kPLNaRemainder) as its own -- in its own computation only: neighbours read Raw, where it has
 // no sample -- and reads no history; pass 2 writes it without history (the far distance bytes: next frame's distance gate fails) and keeps it
 // out of its neighbours' moments. No donor: no sample (the lamps' own shadows).
 static const uint kRemNaIdentity = 16u;
-static const float kRemWeightLog2Bias = 24.0;   // RayLibFamilies.hlsli
-static const float kRemWeightLog2Range = 48.0;  // RayLibFamilies.hlsli
-static const float kRemStableSigmaScale = 3.0;  // NRD SIGMA_TS_SIGMA_SCALE
-static const float kRemStableMaxRatio = 64.0;   // a tap's g_q / g_p is held to [1/64, 64] (8-bit log weights; one bright tap cannot take the disc)
-/// The tap weight of the S / U filter: g_q / g_p from the two encoded weights (1 without kRemStable).
+static const float kRemR6SigmaScale = 3.0;  // NRD SIGMA_TS_SIGMA_SCALE
+static const float kRemR6MaxRatio = 64.0;   // a tap's g_q / g_p is held to [1/64, 64] (8-bit log weights; one bright tap cannot take the disc)
+/// The tap weight of the S / U filter: g_q / g_p from the two encoded weights (1 without kRemR6).
 float RemWeightRatio(uint a_flags, float a_zq, float a_zp)
 {
-	return (a_flags & kRemStable) ? clamp(exp2((a_zq - a_zp) * kRemWeightLog2Range), 1.0 / kRemStableMaxRatio, kRemStableMaxRatio) : 1.0;
+	return (a_flags & kRemR6) ? clamp(RemWeightRatioOf(a_zq, a_zp), 1.0 / kRemR6MaxRatio, kRemR6MaxRatio) : 1.0;
 }
-/// Whether a tap may join (the same group hash; with kRemStable every tap: the weights carry the composition).
+/// The radius of a blocked sample's shadow edge (world units).
+float RemEdgeRadius(uint a_flags, float a_w)
+{
+	const float qc = clamp(a_w * a_w, 0.0, 0.95);
+	return (a_flags & kRemR6) ? RemDecodeRadius(a_w) : 0.5 * (2.0 * max(RemParams.x, 0.5) * qc / (1.0 - qc));
+}
+/// Whether a tap may join (the same group hash; with kRemR6 every tap: the weights carry the composition).
 bool RemSameGroup(uint a_flags, float a_zq, uint a_group)
 {
-	return (a_flags & kRemStable) || uint(a_zq * 255.0 + 0.5) == a_group;
+	return (a_flags & kRemR6) || uint(a_zq * 255.0 + 0.5) == a_group;
 }
 
 static const float kLenMax = 15.0;       // PointDenoiseV2CS
@@ -212,11 +217,11 @@ uint Pcg(uint a_v)
 		}
 		const float youth = n0 < 0.0 ? 1.0 : saturate(1.0 - n0 / kYouthFrames);
 
-		// The 3 x 3 (always): the samples on this pixel's plane, and the smallest blocker distance ratio of their blocked rays.
+		// The 3 x 3 (always): the samples on this pixel's plane, and the narrowest shadow edge of their blocked rays.
 		float sum = raw.x, wsum = 1.0;
-		float qMin = 2.0;
+		float edge = 1e30;
 		if (raw.x < 0.5)
-			qMin = raw.w * raw.w;
+			edge = RemEdgeRadius(flags, raw.w);
 		[unroll] for (int k = 0; k < 9; ++k)
 		{
 			const int2 q = clamp(p + int2(k % 3 - 1, k / 3 - 1), int2(0, 0), maxP);
@@ -236,18 +241,16 @@ uint Pcg(uint a_v)
 						sum += rq.x * w;
 						wsum += w;
 						if (rq.x < 0.5)
-							qMin = min(qMin, rq.w * rq.w);
+							edge = min(edge, RemEdgeRadius(flags, rq.w));
 					}
 				}
 			}
 		}
 		// The disc: radius by youth, never wider than the physical penumbra of the blocked samples around (PointDenoiseV2CS).
 		float radius = (flags & kRemOff) ? 0.0 : lerp(kOldRadius, kYoungRadius, youth);
-		[branch] if (qMin < 1.5)
+		[branch] if (edge < 1e29)
 		{
-			const float qc = clamp(qMin, 0.0, 0.95);
-			const float physical = clamp(0.5 * (2.0 * max(RemParams.x, 0.5) * qc / (1.0 - qc)) / footprint, kMinRadius, kYoungRadius);
-			radius = min(radius, physical);
+			radius = min(radius, clamp(edge / footprint, kMinRadius, kYoungRadius));
 		}
 		[branch] if (radius > kMinRadius)
 		{
@@ -299,7 +302,7 @@ static const uint kRemNoKey = 0xFFFFFFFFu;
 groupshared float3 gsRemPos[kRemTile * kRemTile];
 groupshared float gsRemMean[kRemTile * kRemTile];
 groupshared uint gsRemKey[kRemTile * kRemTile];
-groupshared float gsRemZ[kRemTile * kRemTile];  // (54m) PLRem.z (the weight under kRemStable)
+groupshared float gsRemZ[kRemTile * kRemTile];  // (54m) PLRem.z (the weight under kRemR6)
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
 	const int2 p = int2(dtid.xy);
@@ -364,7 +367,7 @@ groupshared float gsRemZ[kRemTile * kRemTile];  // (54m) PLRem.z (the weight und
 			const float planeGate = (dist * 0.01 + 2.0) * 2.9957323;  // PointDenoiseV2StabCS
 #endif
 			const float zp = Raw[p].z;
-			const uint group = uint(zp * 255.0 + 0.5);  // the same remainder group only (pass 1); (54m) kRemStable: every tap, weighed g_q / g_p
+			const uint group = uint(zp * 255.0 + 0.5);  // the same remainder group only (pass 1); (54m) kRemR6: every tap, weighed g_q / g_p
 			float m1 = s.x, m2 = s.x * s.x, wsum = 1.0;
 			[loop] for (int j = -kBorder; j <= kBorder; ++j)
 			{
@@ -403,7 +406,7 @@ groupshared float gsRemZ[kRemTile * kRemTile];  // (54m) PLRem.z (the weight und
 				}
 			}
 			const float mean = m1 / wsum;
-			const float sigma = sqrt(abs(m2 / wsum - mean * mean)) * lerp((flags & kRemStable) ? kRemStableSigmaScale : kTSSigmaScale, 1.0, 1.0 / (1.0 + n0));
+			const float sigma = sqrt(abs(m2 / wsum - mean * mean)) * lerp((flags & kRemR6) ? kRemR6SigmaScale : kTSSigmaScale, 1.0, 1.0 / (1.0 + n0));
 			const float h = s.z;
 			float clamped = clamp(h, mean - sigma, mean + sigma);
 			const float antilag = saturate(1.0 - sqrt(saturate(abs(clamped - h))));

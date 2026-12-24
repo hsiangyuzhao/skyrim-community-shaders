@@ -122,6 +122,8 @@ namespace Util
 		// when the fog did not wait); Water This Frame: the water surface pass (vertex copies + draw, in Ray Tracing's prepass).
 		RayTracingFogSync,
 		RayTracingWaterSurface,
+		// (R6) New Rules: Light Selection: AONormalPrepCS RT_LAMP_NORMAL (right before PrepareCS).
+		RayTracingLampNormal,
 		Count
 	};
 

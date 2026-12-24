@@ -199,6 +199,9 @@ namespace Util
 			{ "RT Lamp Shadows: Water Surface",
 				"New Rules: Water This Frame: GPU time of the pass that draws this frame's water surface for the water's own light shadows (vertex "
 				"copies + draw). F7 column water_surface_gpu_ms." CS_TOOLTIP_LIGHTS },  // (R8)
+			{ "RT Lamp Shadows: Surface Normals",
+				"New Rules: Light Selection: GPU time of moving last frame's surface normals to this frame, by which the lights at each pixel are "
+				"weighed, right before the trace. F7 column rt_pl_normal_gpu_ms." CS_TOOLTIP_LIGHTS },  // (R6)
 		};
 
 		static_assert(sizeof(kBucketInfo) / sizeof(kBucketInfo[0]) == static_cast<size_t>(GpuBucket::Count),

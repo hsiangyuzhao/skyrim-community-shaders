@@ -711,6 +711,7 @@ namespace Util::FrameTrace
 			int gpuSegStamps = -1;
 			float gpuWaterMs = -1.0f;      // (47j) GPU wall time of the water draws (stamp pairs; -1 = not read back)
 			float waterPrepGpuMs = -1.0f;  // (47j) WaterPrepCS (GpuPassTimers RayTracingWaterPrep)
+			float lampNormalGpuMs = -1.0f;    // (R6) AONormalPrepCS RT_LAMP_NORMAL (GpuPassTimers RayTracingLampNormal)
 			float aoNormalPrepGpuMs = -1.0f;  // (47l) AONormalPrepCS (GpuPassTimers RayTracingAONormalPrep)
 			float softSunGpuMs = -1.0f;  // (53b) Volumetric Shadows' Soft Sun Shadows by Blocker Distance (GpuPassTimers SoftSunShadows)
 			float postGpuMs = -1.0f;  // (46p) our post-processing chain, last GPU sample (GpuPassTimers PostProcessing)
@@ -1105,6 +1106,7 @@ namespace Util::FrameTrace
 			// (47j, 47l) (47q) -1 unless the pass ran this frame or the last (47p: the last value stayed for 8 frames after RT was switched off).
 			a_row.waterPrepGpuMs = timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingWaterPrep);
 			a_row.aoNormalPrepGpuMs = timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingAONormalPrep);
+			a_row.lampNormalGpuMs = timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingLampNormal);
 			a_row.softSunGpuMs = timers->LastSampleMsIfRan(Util::GpuBucket::SoftSunShadows);  // (53b)
 			if (vf) {
 				a_row.vfGrid[0] = ehf.currentGridSize.x;
@@ -1562,7 +1564,8 @@ namespace Util::FrameTrace
 				out << ",rt_ch_tess_heads,rt_ch_tess_tris,rt_ch_tess_vertices_frame,rt_ch_tess_kb,rt_ch_tess_gpu_ms";  // (54n E)
 				out << ",cmp_vis_n,cmp_vis_ms,cmp_diag_n,cmp_bg_n,pso_wait_ms";  // (54o)
 				out << ",vh_reset,vh_reason_bits,vh_epoch,vh_frames_since_reset,vh_camera_mismatch,vh_legacy_disagree";  // (stage C, C1)
-				out << ",vh_reset_missed";  // (stage C, C4) the last one now
+				out << ",vh_reset_missed";  // (stage C, C4)
+				out << ",rt_pl_normal_gpu_ms";  // (R6) AONormalPrepCS RT_LAMP_NORMAL; the last one now
 				out << "\n";
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
@@ -1884,6 +1887,7 @@ namespace Util::FrameTrace
 					extra += std::format(",{},{},{},{},{},{}", (r.vh.bits & Util::ViewHistory::kScreenMask) ? 1 : 0, r.vh.bits, r.vh.epoch, r.vh.framesSinceReset,
 						r.vh.cameraMismatch ? 1 : 0, r.vh.legacyDisagree);
 					extra += std::format(",{}", r.vhResetMissed);  // (stage C, C4) after vh_legacy_disagree
+					extra += std::format(",{:.3f}", r.lampNormalGpuMs);  // (R6) after vh_reset_missed
 					extra += "\n";
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;

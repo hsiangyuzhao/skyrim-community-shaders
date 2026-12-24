@@ -89,7 +89,8 @@ namespace ScreenSpacePointLightShadows
 	///       kSSPLSNonRT (grass / terrain / LOD are not in the ray tracer's scene, so SSPLS still shadows those, with contact length 0)
 	///       and the light is not skipped here.
 	///   R3: an engine spot shadow light / window beam whose mask channel holds the traced visibility at this pixel (PointMaskCS: its
-	///       source in the pixel's slots 0 - 5; case F, double shadow before).
+	///       source in the pixel's slots 0 - 5; case F, double shadow before), or the shared ratio (kRemainder on a light without a low source:
+	///       PointMaskCS wrote it there).
 	/// Precedent: UE5 MegaLights / Contact Shadows (the screen-space ray only bridges what the ray-traced ray cannot see) and FidelityFX
 	/// Hybrid Shadows (screen / ray-traced classification per pixel: a pixel gets one answer, not two multiplied).
 	bool RtSkips(uint a_tag, RtPixel p, float2 a_position, float2 a_screenUV)
@@ -99,21 +100,25 @@ namespace ScreenSpacePointLightShadows
 		const uint source = a_tag & RTPointShadows::kSourceMask;
 		const uint maskSource = (a_tag >> kTagMaskSourceShift) & RTPointShadows::kSourceMask;
 		const uint wanted = source != 0u ? source : maskSource;
-		// Outdoors (kSSPLSNonRT): an answered light still runs SSPLS for the non-RT casters (R1); a mask source is never outdoors.
-		const bool candidate = source != 0u ? (a_tag & RTPointShadows::kSSPLSNonRT) == 0u : maskSource != 0u;
+		// Outdoors (kSSPLSNonRT): an answered light still runs SSPLS for the non-RT casters (R1); a spot (its
+		// mask channel holds the traced visibility) has no share of its own for them.
+		const bool candidate = source != 0u ? (a_tag & RTPointShadows::kSSPLSNonRT) == 0u : (maskSource != 0u || (a_tag & RTPointShadows::kRemainder) != 0u);
 		[branch] if (p.valid && p.surface && candidate && !((a_tag & RTPointShadows::kSplit) && a_screenUV.x >= 0.5))
 		{
 			const int3 pixel = int3(int2(a_position), 0);
 			// (53p) Give to Nearby Fires: a light with a low source may carry a second one in the mask-source bits (traced if either is).
 			const uint second = source != 0u ? maskSource : 0u;
-			bool traced = any(p.ids == wanted.xxxx) || (second != 0u && any(p.ids == second.xxxx));
+			bool traced = (wanted != 0u && any(p.ids == wanted.xxxx)) || (second != 0u && any(p.ids == second.xxxx));
 			[branch] if (!traced && (a_tag & RTPointShadows::kWide))
 			{
 				const uint2 wideIds = uint2(RTPointShadows::WideSlots.Load(pixel).xy * 255.0 + 0.5) & RTPointShadows::kSourceMask;
-				traced = wideIds.x == wanted || wideIds.y == wanted;
+				traced = wanted != 0u && (wideIds.x == wanted || wideIds.y == wanted);
 			}
-			[branch] if (!traced && source != 0u && (a_tag & RTPointShadows::kRemainder) && !(a_tag & RTPointShadows::kNative))
-				traced = RTPointShadows::RemainderVisibility.Load(pixel).y > (15.5 / 255.0);
+			[branch] if (!traced && (a_tag & RTPointShadows::kRemainder) && !(a_tag & RTPointShadows::kNative))
+			{
+				float unused;
+				traced = RTPointShadows::Remainder(pixel, unused);
+			}
 			skip = traced;
 		}
 #endif

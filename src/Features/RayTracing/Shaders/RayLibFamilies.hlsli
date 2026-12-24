@@ -31,40 +31,14 @@ static const uint kFamRoFixShift = 12u;
 static const uint kFamRoSmooth = 1u << 14u;  // (F4) "Smooth Start on World Surfaces"
 static const uint kFamSoftTerm = 1u << 15u;  // (54n D1) "Soft Terminator on Characters (Chiang 2019)" (g_roFix kRoFixSoftTerm)
 static const uint kFamSkinReliefShift = 20u;  // (contract T) bits 20 - 27: "Skin: Shallow Relief Tolerance" in thousandths of a unit (SurfaceHit.hlsli g_skinRelief); bits 16 - 19 (older recordings carry them): not read
-static const uint kFamShadingWeights = 128u; // R6 fix (54m): group weights = the shading term N.L x attenuation (Heitz 2018), not the ranking value
-static const uint kFamFadeFloor = 256u;      // R6 fix (54m): the shared estimate fades to lit toward the floor instead of a hard cut
-static const uint kFamStableShared = 512u;   // R6 fix (54m): PLRem.z = the pixel's group weight (log2), for the S / U filter of PointRemainderCS
+// 128u, 256u, 512u (bits 7 - 9): not used again (older recordings carry them: the R6 estimate's trial switches)
 static const uint kFamNoShared = 1024u;      // R6 A/B (54m): Shared Estimate off: no remainder sample, every planned slot has w = 1
-// (54m) PLRem.z under kFamStableShared: the pixel's group weight sum g as (log2(g) + bias) / range (PointRemainderCS: the same constants).
-static const float kRemWeightLog2Bias = 24.0;
-static const float kRemWeightLog2Range = 48.0;
 
-// The width of the hand-over band at the K boundary: 1.5 x the strongest contribution without a slot (spec-r6-r8 2.3, Q1; TracePointLightsCS
-// kSoftCutRange, the old soft cut's width).
-static const float kFamBandWidth = 1.5;
-
-/// (R6, spec-r6-r8 2.3) The band weight of a slotted light: w = p x smoothstep(C_x, 1.5 C_x, C), C_x = the strongest contribution WITHOUT a slot at
-/// this pixel, or the floor if that is larger. w = 1: the slot alone; w = 0: the light is shown by the remainder ratio. Two lights that swap rank have
-/// C = C_x, so both show the ratio; a light entering or leaving the table has p = 0. Shared by the point kernel and R3's hair kernel (spec-r3-r5 /
-/// spec-r6-r8 6: the hair filter applies it in its last pass).
-// Caller: a_strongestUnslotted = max(the strongest contribution without a slot, the floor) (spec 2.3); only 1e-12 is clamped here.
-float FamBandWeight(float a_contribution, float a_strongestUnslotted, float a_presence)
+/// (R6) The light's weight in the remainder group: (s - w) x C for a slotted light (its energy not carried by its slot), s x C for one without a slot; s =
+/// its share (TracePointLightsCS GroupShare). With all s = 1 the shown light sum(w C V) + R sum(g) has the expectation sum(C V) for every w (2.3).
+float FamGroupWeight(float a_contribution, float a_share, float a_slotWeight)
 {
-	const float cx = max(a_strongestUnslotted, 1e-12);
-	return saturate(a_presence) * smoothstep(cx, kFamBandWidth * cx, a_contribution);
-}
-
-/// (R6) The light's weight in the remainder group: (p - w) x C for a slotted light (its energy not carried by its slot), p x C for one without a slot.
-/// With all p = 1 the shown light sum(w C V) + R sum(g) has the expectation sum(C V) for every w (2.3).
-float FamGroupWeight(float a_contribution, float a_presence, float a_band)
-{
-	return max(saturate(a_presence) - a_band, 0.0) * a_contribution;
-}
-
-/// (R6) The final slot value: V = w V_slot + (1 - w) R.
-float FamBandBlend(float a_slot, float a_ratio, float a_band)
-{
-	return lerp(a_ratio, a_slot, saturate(a_band));
+	return max(saturate(a_share) - a_slotWeight, 0.0) * a_contribution;
 }
 
 #endif

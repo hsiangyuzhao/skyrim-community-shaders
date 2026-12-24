@@ -281,13 +281,13 @@ namespace VisContract
 	/// The remainder bucket a_bucket of a prepass pixel: t44 (bucket 0) or t59 (bucket 1, with bit 14).
 	bool ScreenRemainder(uint a_strict, int3 a_pixel, uint a_bucket, out float o_visibility)
 	{
-		float2 rem = float2(1.0, 0.0);
+		o_visibility = 1.0;
+		bool found = false;
 		[branch] if (a_bucket == 0u)
-			rem = RTPointShadows::RemainderVisibility.Load(a_pixel).xy;
+			found = RTPointShadows::Remainder(a_pixel, o_visibility);
 		else if (Bit(a_strict, kStrictFlagRemB1))
-			rem = RemainderB1.Load(a_pixel).xy;
-		o_visibility = rem.y > (15.5 / 255.0) ? rem.x : 1.0;
-		return rem.y > (15.5 / 255.0);
+			found = RemRatio(RemainderB1.Load(a_pixel).xy, o_visibility);
+		return found;
 	}
 
 	/// View 1: which screen estimator RTPointShadows::GetEx answered from (debug only; it re-reads the pixel's slots).

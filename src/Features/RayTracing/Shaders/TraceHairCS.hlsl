@@ -362,18 +362,10 @@ groupshared float gsHairDist[64];
 				const float beamTan = beamLike ? BeamTan(src, id - 1u, P, pointFlags, opening) : C.Bounds.w;
 				const bool softBeam = beamLike && (C.Bounds.w > 0.0 || opening);
 				const float3 rayTarget = isAim ? src.Spot.xyz : src.PosRadius.xyz;
-				const float3 L0 = rayTarget - P;
-				const float len0 = length(L0);
-				const float3 Ln = L0 / max(len0, 1e-3);
-				const float3 helper = abs(Ln.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
-				const float3 T = normalize(cross(helper, Ln));
-				const float3 B = cross(Ln, T);
-				const float2 u = HairSample(p, frame, k, id, pointFlags);
-				float sn, cs;
-				sincos(6.2831853 * u.y, sn, cs);
-				const float emitter = SourceEmitter(src, isAim, softBeam, len0, beamTan);
-				const float3 target = rayTarget + (T * cs + B * sn) * (sqrt(u.x) * emitter);
-				if (skin && dot(N, Ln) > kTransFrontCos)
+				EmitterDisc disc = EmitterFacing(rayTarget, P);
+				disc.radius = SourceEmitter(src, isAim, softBeam, disc.dist, beamTan);
+				const float3 target = EmitterPoint(disc, HairSample(p, frame, k, id, pointFlags));
+				if (skin && dot(N, disc.L) > kTransFrontCos)
 					continue;  // (B5) lit from the front: no transmission, no answer
 				vis[k] = HairLampSeg(hairSurf, src, target, beamLike, skin, recvKey, recvInst, recvGeom, recvPrim, footprint, rays);
 			}

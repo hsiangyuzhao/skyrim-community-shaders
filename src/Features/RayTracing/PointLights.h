@@ -106,6 +106,8 @@ namespace RayTracingPointLights
 	// (53p) A window fill light traced as a soft source (Window Fill Lights: Trace Soft; with kSourceEmitter | kSourceFill): the trace counts
 	// the pixels where it holds a slot while a non-window light ranked just past the pixel's K (the displacement readout).
 	inline constexpr std::uint32_t kSourceWindowFill = 1024u;
+	// (R6) Its light left the lists while its table entry fades out: it counts in the shared estimate by its presence (a listed light counts whole).
+	inline constexpr std::uint32_t kSourceLeaving = 4096u;
 	// 2048u: (53p) kSourceShaft (Light Shafts: Soft), deleted in 53r; (53am) kSourceOpening.
 	// (53am) Window Beams: Softness From the Opening: this beam (or an aimed fill aiming at it) has an opening record at the trace's
 	// kPointOpeningRecord + its slot (BeamOpening.h); with the trace's kFlagBeamOpening its cone follows the opening's solid angle per receiver.
