@@ -33,6 +33,7 @@
 #include "Utils/GpuTimers.h"
 #include "Utils/FrameTrace.h"
 #include "Utils/LightRegistry.h"
+#include "Utils/LightShadowCache.h"
 
 void State::Draw()
 {
@@ -55,6 +56,9 @@ void State::Draw()
 	// (perf-keptgroup) Ray Tracing's kept sun-shadow casters: every draw lands in the cascade its pass belongs to. Outside the
 	// shader-cache gate below: the redirect itself runs whether or not the CS effects are toggled on. One branch while idle.
 	RayTracingCasterFilter::OnDraw(context);
+
+	// Lights' kept shadow maps: the same, for the draws of still objects. One branch while none is being drawn into.
+	LightShadowCache::OnDraw(context);
 
 	if (shaderCache->IsEnabled()) {
 		if (terrainBlending.loaded)

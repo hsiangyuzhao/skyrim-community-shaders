@@ -68,7 +68,7 @@ int main()
 	{
 		// Two lights, one of them in every second frame only.
 		for (int i = 0; i < 100; ++i) {
-			const LightWork work[2] = { { &ids[0], 0x000CC20D, true, 1.005f, 4.005f, 4000 }, { &ids[1], 0x13000007, false, 0.505f, 1.005f, 1000 } };
+			const LightWork work[2] = { { &ids[0], 0x000CC20D, true, false, 1.005f, 0.0f, 4.005f, 4000 }, { &ids[1], 0x13000007, false, true, 0.505f, 0.105f, 1.005f, 1000 } };
 			window->Add(work, i % 2 ? 2 : 1);
 		}
 		Check(window->Frames() == 100 && window->LightCount() == 2, "frames and lights");
@@ -77,9 +77,9 @@ int main()
 		const auto line = window->Describe("SolitudeBluePalace", 60.0);
 		std::printf("%s\n", line.c_str());
 		Check(line.starts_with("SolitudeBluePalace, 60 s, 100 frames, median / max: 1 / 2 lights, collect ") && line.find('\n') == std::string::npos, "the line's head");
-		Check(line.find("| 000CC20D spot 100 frames: ") != std::string::npos && line.find("| 13000007 point 50 frames: ") != std::string::npos, "the line's lights");
+		Check(line.find("| 000CC20D spot 100 frames: ") != std::string::npos && line.find("| 13000007 point 50 frames: ") != std::string::npos && line.find("with its kept map, 50 times: collect 0.50 / 0.50 ms (check 0.10 / 0.10)") != std::string::npos, "the line's lights");
 		// The order of the lights in a frame does not matter.
-		const LightWork swapped[2] = { { &ids[1], 0x13000007, false, 0.5f, 1.0f, 1000 }, { &ids[0], 0x000CC20D, true, 1.0f, 4.0f, 4000 } };
+		const LightWork swapped[2] = { { &ids[1], 0x13000007, false, false, 0.5f, 0.0f, 1.0f, 1000 }, { &ids[0], 0x000CC20D, true, false, 1.0f, 0.0f, 4.0f, 4000 } };
 		window->Add(swapped, 2);
 		Check(window->LightCount() == 2 && window->At(0).cost.draws.Count() == 101, "same lights, another order");
 	}
@@ -88,7 +88,7 @@ int main()
 		Check(window->Frames() == 0 && window->LightCount() == 0, "cleared");
 		LightWork work[12];
 		for (int i = 0; i < 12; ++i)
-			work[i] = { &ids[i], static_cast<std::uint32_t>(i), false, 1.0f, 1.0f, 10 };
+			work[i] = { &ids[i], static_cast<std::uint32_t>(i), false, false, 1.0f, 0.0f, 1.0f, 10 };
 		window->Add(work, 12);
 		Check(window->LightCount() == Window::kLights && window->Frame().draws.Max() == 120.0f, "more lights than slots: totals keep them");
 		Check(window->Describe("", 1.0).starts_with("?, 1 s, 1 frames"), "no scene name");

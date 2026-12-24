@@ -33,6 +33,7 @@
 #include "Utils/EngineTiming.h"
 #include "Utils/GpuPhaseTimeline.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/LightShadowCache.h"
 #include "Utils/ReflectionCensus.h"
 #include "Utils/ViewHistory.h"  // (stage C, C1)
 #include "Utils/WorldTiming.h"
@@ -261,6 +262,8 @@ void Deferred::SetupResources()
 		copyShadowCS = nullptr;
 		copyShadowCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\CopyShadowDataCS.hlsl", {}, "cs_5_0")));
 	}
+
+	LightShadowCache::SetupResources();
 
 	{
 		D3D11_TEXTURE2D_DESC texDesc;

@@ -108,9 +108,11 @@ namespace Util
 		OpaqueObjectsSnowSparkle,  // technique MultiIndexSparkle (snow with sparkles)
 		OpaqueObjectsProjected,    // ProjectedUV flag (directional snow / moss cover), plain technique
 
-		// The scene walk that finds the casters of a light's shadow maps (CPU only, before ShadowLocalLights draws them). The rows of the
-		// light shadow cache (check, copy) belong right after it.
+		// The scene walk that finds the casters of a light's shadow maps (CPU only, before ShadowLocalLights draws them), and LightShadowCache's
+		// two parts: comparing the kept maps with the scene, copying / clearing / joining them.
 		ShadowCollect,
+		ShadowCheck,
+		ShadowCopy,
 
 		Count
 	};
@@ -159,6 +161,8 @@ namespace Util
 		ShadowSlice,  // (batch 37a) one engine RenderShadowmap call; pushed with an explicit phase
 		ShadowLocal,
 		ShadowCollect,  // a light's scene walk (vfunc 0x09)
+		ShadowCheck,    // LightShadowCache, inside ShadowCollect
+		ShadowCopy,     // LightShadowCache, inside ShadowLocal
 		ShadowMask,
 		WaterPrep,
 		DepthPrepass,  // (batch 39) splits per draw into the Depth* rows
@@ -343,6 +347,8 @@ namespace Util
 		/// The window being filled, how long it has run, and whether the collection is measured (SE 1.5.97).
 		const LightShadowWindow::Window& LightWindow() const { return lightWindow; }
 		double LightWindowSeconds() const;
+		/// LightShadowCache, inside the light's collect scope: what the check took, and whether the light's kept map is used this frame.
+		void NoteLightCheck(float a_ms, bool a_kept);
 		bool LightCollectMeasured() const { return lightCollectHooks; }
 
 		void Reset();
@@ -436,7 +442,8 @@ namespace Util
 		bool lightCollectHooks = false;
 		std::array<LightShadowWindow::LightWork, 8> frameLights{};
 		size_t frameLightCount = 0;
-		LightShadowWindow::LightWork* lightWork = nullptr;  // the light whose maps are being drawn: its draws are counted
+		LightShadowWindow::LightWork* lightWork = nullptr;     // the light whose maps are being drawn: its draws are counted
+		LightShadowWindow::LightWork* lightWalked = nullptr;  // the light whose scene walk runs
 		LightShadowWindow::Window lightWindow;
 		int64_t lightWindowStart = 0;            // 0: no frame yet
 		const void* lightWindowPlace = nullptr;  // interior cell or worldspace

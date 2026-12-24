@@ -25,6 +25,7 @@
 #include "Utils/GpuTimers.h"
 #include "Utils/LatencyPacer.h"
 #include "Utils/LightRegistry.h"
+#include "Utils/LightShadowCache.h"
 #include "Utils/OnScreenMessage.h"
 #include "Utils/HistoryRegistry.h"  // (stage C, C4)
 #include "Utils/ViewHistory.h"  // (stage C, C1)
@@ -2210,6 +2211,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11Resource* d, UINT ds, UINT x, UINT y, UINT z, ID3D11Resource* s, UINT ss, const D3D11_BOX* b)
 			{
+				LightShadowCache::OnResourceWritten(d);
 				Timed<DriverCall::Upload> t(This, "CopySubresourceRegion", d);
 				func(This, d, ds, x, y, z, s, ss, b);
 			}
@@ -2219,6 +2221,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11Resource* d, ID3D11Resource* s)
 			{
+				LightShadowCache::OnResourceWritten(d);
 				Timed<DriverCall::Upload> t(This, "CopyResource", d);
 				func(This, d, s);
 			}
@@ -2228,6 +2231,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11Resource* d, UINT ds, const D3D11_BOX* b, const void* p, UINT rp, UINT dp)
 			{
+				LightShadowCache::OnResourceWritten(d);
 				Timed<DriverCall::Upload> t(This, "UpdateSubresource", d);
 				func(This, d, ds, b, p, rp, dp);
 			}

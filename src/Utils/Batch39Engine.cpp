@@ -18,6 +18,7 @@
 #include <unordered_map>
 
 #include "Deferred.h"
+#include "Utils/LightShadowCache.h"
 #include "Features/RayTracing/CasterFilter.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/RayTracing.h"
@@ -161,6 +162,7 @@ namespace Batch39Engine
 				// (47p, A) Small far objects cast no sun shadow in the far cascade (one branch while off).
 				if (g_smallCullOn && CullSmallCaster(a_pass))
 					return;
+				LightShadowCache::OnPass(a_pass);  // into the light's map or its kept map (one branch while no kept map is being drawn into)
 				// (47z) Keep Buildings in the Game's Sun Shadow Map: drawn into the forward cascades instead (skipped as in 47y when
 				// that is not possible).
 				const bool redirect = decision == RayTracingCasterFilter::Decision::kRedirect;

@@ -13,6 +13,7 @@
 #include "Utils/FrameTrace.h"
 #include "Utils/Game.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/LightShadowCache.h"
 
 namespace Util
 {
@@ -33,6 +34,10 @@ namespace Util
 				return GpuPhase::ShadowLocalLights;
 			case GpuScope::ShadowCollect:
 				return GpuPhase::ShadowCollect;
+			case GpuScope::ShadowCheck:
+				return GpuPhase::ShadowCheck;
+			case GpuScope::ShadowCopy:
+				return GpuPhase::ShadowCopy;
 			case GpuScope::ShadowMask:
 				return GpuPhase::ShadowMask;
 			case GpuScope::WaterPrep:
@@ -296,7 +301,17 @@ namespace Util
 
 		using Main_RenderWaterEffects = ScopedCall<GpuScope::WaterPrep>;  // void()
 		using Main_RenderDepth = ScopedCall<GpuScope::DepthPrepass>;      // void(bool, bool)
-		using Main_RenderShadowmasks = ScopedCall<GpuScope::ShadowMask>;  // void(bool)
+		/// The shadow mask (void(bool)) compares with the radius the lights' maps were drawn with.
+		struct Main_RenderShadowmasks
+		{
+			static void thunk(uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4)
+			{
+				GpuPhaseScope scope(GpuScope::ShadowMask);
+				LightShadowCache::SteadyScope steady;
+				func(a1, a2, a3, a4);
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
 		using Main_RenderImagespace = ScopedCall<GpuScope::Imagespace>;   // void(uint32_t)
 		using MenuManager_DrawInterface = ScopedCall<GpuScope::UI>;       // void(MenuManager*)
 
@@ -319,7 +334,10 @@ namespace Util
 			{
 				GpuPhaseTimeline::GetSingleton()->NoteLocalShadowMap();
 				GpuPhaseScope scope(GpuScope::ShadowLocal);
+				if (!LightShadowCache::NeedsMap(a_light))
+					return;
 				GpuPhaseTimeline::LightWorkScope work(a_light, true, false);
+				LightShadowCache::SteadyScope steady(a_light);
 				func(a_light, a2);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -331,15 +349,18 @@ namespace Util
 			{
 				GpuPhaseTimeline::GetSingleton()->NoteLocalShadowMap();
 				GpuPhaseScope scope(GpuScope::ShadowLocal);
+				if (!LightShadowCache::NeedsMap(a_light))
+					return;
 				GpuPhaseTimeline::LightWorkScope work(a_light, false, false);
+				LightShadowCache::SteadyScope steady(a_light);
 				func(a_light, a2);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
 		/// A light's scene walk: BSShadowFrustumLight / BSShadowParabolicLight::Cull (vfunc 0x09, SE 1.5.97 IDs 101612 / 101623), called once
-		/// per light and frame by ID 100419 only. The one hook on it. Its fourth argument is a plain pointer in a register (the caller passes
-		/// null), its second the running light number the engine counts on.
+		/// per light and frame by ID 100419 only. The one hook on it; LightShadowCache decides how far the walk goes. Its fourth argument is a
+		/// plain pointer in a register (the caller passes null), its second the running light number the engine counts on.
 		template <bool Spot>
 		struct BSShadowLight_Cull
 		{
@@ -347,7 +368,8 @@ namespace Util
 			{
 				GpuPhaseScope scope(GpuScope::ShadowCollect);
 				GpuPhaseTimeline::LightWorkScope work(a_light, Spot, true);
-				func(a_light, a_lightNumber, a_selected, a_objects);
+				LightShadowCache::Collect(a_light, a_lightNumber, a_selected, a_objects,
+					[](RE::BSShadowLight* a_l, uint32_t* a_n, uint32_t a_s, void* a_o) { func(a_l, a_n, a_s, a_o); });
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
@@ -467,6 +489,7 @@ namespace Util
 				stl::write_vfunc<0x9, BSShadowLight_Cull<true>>(RE::VTABLE_BSShadowFrustumLight[0]);
 				stl::write_vfunc<0x9, BSShadowLight_Cull<false>>(RE::VTABLE_BSShadowParabolicLight[0]);
 				GetSingleton()->lightCollectHooks = true;
+				LightShadowCache::InstallHooks();
 			} else {
 				logger::warn("[GpuPhaseTimeline] The lights' scene walk is hooked by something else; its time is not measured");
 			}
@@ -767,8 +790,7 @@ namespace Util
 			lights[i] = { a_light, reference ? reference->GetFormID() : 0u, a_spot };
 		}
 		work = &lights[i];
-		if (!collect)
-			timeline->lightWork = work;
+		(collect ? timeline->lightWalked : timeline->lightWork) = work;
 		start = QpcNow();
 	}
 
@@ -777,8 +799,15 @@ namespace Util
 		if (!work)
 			return;
 		(collect ? work->collectMs : work->drawMs) += static_cast<float>(static_cast<double>(QpcNow() - start) * QpcToMs());
-		if (!collect)
-			GetSingleton()->lightWork = nullptr;
+		(collect ? GetSingleton()->lightWalked : GetSingleton()->lightWork) = nullptr;
+	}
+
+	void GpuPhaseTimeline::NoteLightCheck(float a_ms, bool a_kept)
+	{
+		if (!lightWalked)
+			return;
+		lightWalked->checkMs += a_ms;
+		lightWalked->kept = a_kept;
 	}
 
 	double GpuPhaseTimeline::LightWindowSeconds() const
