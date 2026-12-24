@@ -12,6 +12,7 @@
 
 #include "Backend.h"
 #include "SheetPairing.h"
+#include "PoseHeld.h"  // (54z) SkinPoseHeld: which pose a merged BLAS holds
 #include "CharacterVertexNormals.h"  // (54o E2c) the one builder of character vertex normals (face parts rebuilt on rest updates)
 #include "ShapeClassify.h"  // (A2) HairTwinTest: the one hair-twin test
 
@@ -810,6 +811,14 @@ namespace RayTracingRT
 	bool Backend::SkinRestStale(SkinHandle a_shape) const
 	{
 		return a_shape < skins_.size() && skins_[a_shape].live && skins_[a_shape].restVersion != skins_[a_shape].restSkinned;
+	}
+
+	bool Backend::SkinPoseHeld(SkinHandle a_shape, std::uint32_t a_pose) const
+	{
+		if (!IsSkinShapeReady(a_shape))
+			return false;
+		const auto& shape = skins_[a_shape];
+		return shape.grouped ? GroupsHoldPose(skinGroups_, shape.serial, a_pose) : shape.blasPoseFrame == a_pose;
 	}
 
 	bool Backend::SkinRestKept(SkinHandle a_shape) const
@@ -1920,12 +1929,12 @@ namespace RayTracingRT
 				}
 				// (U1-1) The BLAS just read every member's skinned vertices (a build, or a refit of the same member list): the versions' copies,
 				// in geometry order. A kept or held BLAS keeps the ones of its last build / refit.
-				group.versions.resize(op.memberCount * 3);
+				group.versions.resize(op.memberCount * kGroupVersionWords);
 				for (std::size_t m = 0; m < op.memberCount; ++m) {
 					const auto& shape = skins_[draws[skinGroupMembers_[op.firstMember + m]].shape];
-					group.versions[m * 3] = shape.poseFrame;
-					group.versions[m * 3 + 1] = shape.morphFrame;
-					group.versions[m * 3 + 2] = shape.restSkinned;
+					group.versions[m * kGroupVersionWords] = shape.poseFrame;
+					group.versions[m * kGroupVersionWords + 1] = shape.morphFrame;
+					group.versions[m * kGroupVersionWords + 2] = shape.restSkinned;
 				}
 			} else {
 				++skinStats_.groupKeptLastFrame;
@@ -1947,7 +1956,7 @@ namespace RayTracingRT
 			// A held BLAS: its geometries are the last build's members; one that left the member list, or whose shape is another one now, has no
 			// draw to take a bound from.
 			instance.firstVersion = static_cast<std::uint32_t>(skinGroupVersions_.size());
-			const std::size_t geometries = group.versions.size() / 3;
+			const std::size_t geometries = group.versions.size() / kGroupVersionWords;
 			for (std::size_t g = 0; g < geometries; ++g) {
 				const SkinDraw* member = nullptr;
 				if (!op.held && g < op.memberCount)
@@ -1956,8 +1965,8 @@ namespace RayTracingRT
 					if (skins_[draws[skinGroupMembers_[op.firstMember + m]].shape].serial == group.serials[g])
 						member = &draws[skinGroupMembers_[op.firstMember + m]];
 				// (54r F3) Through the version function also without a member (its bound, its weight term's stand-in).
-				skinGroupVersions_.push_back(PublishedVersion(member, member ? &skins_[member->shape] : nullptr, group.versions[g * 3], group.versions[g * 3 + 1],
-					group.versions[g * 3 + 2]));
+				skinGroupVersions_.push_back(PublishedVersion(member, member ? &skins_[member->shape] : nullptr, group.versions[g * kGroupVersionWords], group.versions[g * kGroupVersionWords + 1],
+					group.versions[g * kGroupVersionWords + 2]));
 			}
 			instance.versions = static_cast<std::uint32_t>(geometries);
 			skinGroupFrame_.push_back(instance);

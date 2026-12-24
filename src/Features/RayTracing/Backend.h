@@ -1454,6 +1454,11 @@ namespace RayTracingRT
 		}
 		/// (53k) Whether the shape has rest positions it was not skinned with yet (its next draw must skin it: no still-pose / off-frame reuse).
 		[[nodiscard]] bool SkinRestStale(SkinHandle a_shape) const;
+		/// (54z) Whether the traced BLAS (the shape's own, or its character's merged one) holds the pose a_pose (SkinDraw::poseFrame): the one condition
+		/// under which a draw may reuse it. False when no skinning was recorded for the draw that carried it (a frame without a trace, a loading
+		/// screen's build-only submission) or when a held merged BLAS has not read it yet. RecordSkinning states it as it records: nothing is pending
+		/// between two frames' calls. The versions are the published ones (SkinShape::blasPoseFrame, SkinGroup::versions).
+		[[nodiscard]] bool SkinPoseHeld(SkinHandle a_shape, std::uint32_t a_pose) const;
 		/// (54k, scene snapshot) The rest pose this backend holds for a live keepRest shape: positions as last refreshed (UpdateSkinRest), the
 		/// normals of its creation (a refresh leaves them). Null vertices: not live, not keepRest, no CPU copy. Valid until the next call.
 		struct HeldRest

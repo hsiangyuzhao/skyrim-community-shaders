@@ -2166,7 +2166,9 @@ namespace RayTracingCharacters
 				shape->freshOk = false;
 				// (53k) Update in Place: new rest positions not skinned yet -> skinned this frame (no culled / off-frame / still-pose reuse), so the
 				// face in the BLAS is never the old one.
-				if (a_backend.SkinRestStale(shape->handle)) {
+				// (54z) THE condition of every reuse below: the traced BLAS holds the pose these matrices are (poseFrame). A draw nothing was recorded
+				// for (a frame without a trace, a loading screen), or one its held merged BLAS has not read, left it at an older pose: skinned now.
+				if (a_backend.SkinRestStale(shape->handle) || !a_backend.SkinPoseHeld(shape->handle, shape->poseFrame)) {
 					shape->matrices.swap(shape->fresh);
 					shape->poseFrame = frame32;  // (U1-1) this frame's read
 					std::copy_n(actor->origin, 3, shape->origin);
@@ -2188,11 +2190,10 @@ namespace RayTracingCharacters
 					skipped = skipped || std::memcmp(shape->fresh.data(), shape->matrices.data(), shape->fresh.size() * sizeof(float)) != 0;
 					continue;
 				}
-				// (45n) Still pose: bit-identical to the matrices of last frame's draw (drawable then, so
-				// skinned with them or itself reused from identical ones): last frame's skinned BLAS is
-				// exact. The matrices are relative to the origin, which still moves the instance.
+				// (45n) Still pose: bit-identical to the matrices the traced BLAS was skinned with (the condition
+				// above): that BLAS is exact. The matrices are relative to the origin, which still moves the instance.
 				// (47p) "Ray tracing: ignore bone noise": within float noise of them (BonesWithinTolerance) counts as still too; the matrices kept are
-				// then the ones last skinned (never the drifting fresh ones), so noise can not add up to a visible shift.
+				// then the ones the BLAS holds (never the drifting fresh ones), so noise can not add up to a visible shift.
 				const bool comparable = shape->drawable && !shape->matrices.empty() && shape->fresh.size() == shape->matrices.size() &&
 				                        a_backend.IsSkinShapeReady(shape->handle);
 				const bool still = comparable &&
