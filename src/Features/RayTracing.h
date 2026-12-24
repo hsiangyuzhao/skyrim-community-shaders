@@ -2610,6 +2610,8 @@ private:
 	// (47u) "RT: Skip Updates That Cannot Affect the Image". Early Prep culls with the early region (last
 	// frame's exact rays, widened: relevanceLast); before this frame's trace, everything culled is checked against this frame's exact rays
 	// (ResolveRelevance): plants reachable after all are refit before the TLAS, a reachable NPC redoes the frame's characters unculled.
+	// The regions bound the sun's, the point lights' and the short rays, not the reflection rays: while those meet characters none is culled
+	// (CharacterRelevance).
 	RayTracingRelevance::Inputs relevanceLast;
 	RayTracingRelevance::Region relevanceEarly;
 	std::uint32_t relevanceEarlyFrame = UINT32_MAX;
@@ -2624,6 +2626,9 @@ private:
 	/// Characters::Update with the scene's skinned references (every caller).
 	void UpdateSkins(const float a_rect[4], double a_budgetMs, std::uint32_t a_maxCaptures, const RE::NiPoint3* a_eye = nullptr);
 	const RayTracingRelevance::Region* CurrentRelevance();
+	const RayTracingRelevance::Region* CharacterRelevance();  // ... for the characters: none culled while reflection rays meet them
+	[[nodiscard]] bool ReflectionsMeetCharacters() const;
+	void CharacterRect(float o_rect[4]) const;  // the area characters are taken in (nothing captured: one that holds nobody)
 	/// The exact region of this exterior frame (its sun, point and RTAO inputs), kept for the next frame's early region.
 	void BuildExactRelevance(const RayTracingRT::FrameInput& a_input, const float a_traceRect[4], double a_camX, double a_camY, double a_camZ);
 	/// Checks what this frame culled against a_exact (null: everything is reachable) and updates what is reachable before the trace.

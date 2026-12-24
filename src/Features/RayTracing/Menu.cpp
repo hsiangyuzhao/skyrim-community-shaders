@@ -1389,10 +1389,9 @@ void RayTracing::DrawDiagnostics()
 				// (U1-1) The deformation versions published with the traced geometry (diagnostic counts only).
 				ImGui::Text("  Deformation versions: %u traced geometries, %u not this frame's pose or morph (%u of them without a bound: their receivers are unmatched)",
 					sk.versionGeometriesLastFrame, sk.versionStaleLastFrame, sk.versionUnboundLastFrame);
-				// (54r F3 / F1) Where the morphs' bounds came from, and the weight term's stand-ins (a held character's part that left it).
-				ImGui::Text("  Morphs: %u faces waiting with a bound, %u face reads failed (no bound: no answer there), %u other morphing parts checked (%u unchanged); "
-				            "%u weight terms taken as the frame's largest",
-					ch.faceBounded, ch.faceReadFailed, ch.morphChecked, ch.morphConfirmed, sk.versionWeightAssumedLastFrame);
+				// (54r F3 / F1) Where the morphs' bounds came from.
+				ImGui::Text("  Morphs: %u faces waiting with a bound, %u face reads failed (no bound: no answer there), %u other morphing parts checked (%u unchanged)",
+					ch.faceBounded, ch.faceReadFailed, ch.morphChecked, ch.morphConfirmed);
 				{
 					// (U1-3) Pixels without an answer (the receiving surface's entry could not tell their surface: nothing traced there), per frame, by
 					// channel: counted in the traces (no answer; the sun and the hair pass also fill in the trace), the D3D11 fills / fall-backs read back

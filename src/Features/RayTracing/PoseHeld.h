@@ -32,4 +32,16 @@ namespace RayTracingRT
 		}
 		return held;
 	}
+
+	/// The BLAS pool has no room for a character's grown merged BLAS this frame: the parts [a_first, a_last) its present memory takes, built there now, all at
+	/// this frame's pose. Reordered: the parts the BLAS holds already (a_held) before the new ones; the last ones go until a_fits(a_first, end). The rest is
+	/// not traced this frame (its reason: being built).
+	template <class It, class Held, class Fits>
+	It PartsThatFit(It a_first, It a_last, Held&& a_held, Fits&& a_fits)
+	{
+		std::stable_partition(a_first, a_last, a_held);
+		while (a_last != a_first && !a_fits(a_first, a_last))
+			--a_last;
+		return a_last;
+	}
 }

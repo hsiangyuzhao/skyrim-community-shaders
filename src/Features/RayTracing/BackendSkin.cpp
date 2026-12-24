@@ -464,7 +464,6 @@ namespace RayTracingRT
 		std::copy(lists.begin(), lists.end(), io_shape.tessStaticCpu.begin() + static_cast<std::ptrdiff_t>(listOff / 4));
 		io_shape.tess = true;
 		io_shape.tessLift = maxLift;  // (F2-D) the one place the lift is made: PublishedVersion folds it into the bound
-		skinTessLiftMax_ = std::max(skinTessLiftMax_, maxLift);
 		io_shape.tessFlip = agree < 0.0;
 		io_shape.tessFaceRule = a_geometry.tessRequest == SkinGeometry::kTessRequestFresh;  // (54o E2d) row flag 2
 		io_shape.tessVertices = traced;
@@ -710,17 +709,10 @@ namespace RayTracingRT
 		skinStaticPool_.Free(shape.rest, RetireValue());
 		skinStaticPool_.Free(shape.index, RetireValue());
 		skinOutputPool_.Free(shape.output, RetireValue());
-		skinStaticPool_.Free(shape.tessStatic, RetireValue());  // (54n E) invalid ranges are ignored
-		skinOutputPool_.Free(shape.tessOutput, RetireValue());
+		if (shape.tess)
+			DropSkinTess(shape);  // (54n E)
 		if (shape.FaceNormals())  // (54o E2b)
 			skinStats_.faceNormalShapes -= std::min<std::uint32_t>(skinStats_.faceNormalShapes, 1);
-		if (shape.tess) {
-			skinStats_.tessShapes -= std::min<std::uint32_t>(skinStats_.tessShapes, 1);
-			skinStats_.tessParentTriangles -= std::min<std::uint64_t>(skinStats_.tessParentTriangles, shape.triangles);
-			skinStats_.tessTriangles -= std::min<std::uint64_t>(skinStats_.tessTriangles, shape.TracedTriangles());
-			skinStats_.tessVertices -= std::min<std::uint64_t>(skinStats_.tessVertices, shape.tessVertices);
-			skinStats_.tessBytes -= std::min<std::uint64_t>(skinStats_.tessBytes, shape.tessStaticBytes + shape.tessOutputBytes);
-		}
 		asPool_.Free(shape.blas, RetireValue());
 		if (shape.uvOffset != UINT32_MAX)
 			FreeAlphaUv(shape.uvOffset, shape.uvCount);
@@ -1174,13 +1166,59 @@ namespace RayTracingRT
 		recWork_.skinVertices += skinStats_.verticesLastFrame;
 	}
 
+	void Backend::DropSkinTess(SkinShape& a_shape)
+	{
+		skinStaticPool_.Free(a_shape.tessStatic, RetireValue());
+		skinOutputPool_.Free(a_shape.tessOutput, RetireValue());
+		skinStats_.tessShapes -= std::min<std::uint32_t>(skinStats_.tessShapes, 1);
+		skinStats_.tessParentTriangles -= std::min<std::uint64_t>(skinStats_.tessParentTriangles, a_shape.triangles);
+		skinStats_.tessTriangles -= std::min<std::uint64_t>(skinStats_.tessTriangles, a_shape.TracedTriangles());
+		skinStats_.tessVertices -= std::min<std::uint64_t>(skinStats_.tessVertices, a_shape.tessVertices);
+		skinStats_.tessBytes -= std::min<std::uint64_t>(skinStats_.tessBytes, a_shape.tessStaticBytes + a_shape.tessOutputBytes);
+		skinStats_.bytes -= std::min(skinStats_.bytes, a_shape.tessStaticBytes + a_shape.tessOutputBytes);
+		a_shape.tessStatic = a_shape.tessOutput = {};
+		a_shape.tessStaticBytes = a_shape.tessOutputBytes = 0;
+		a_shape.tessStaticCpu = {};
+		a_shape.tess = false;
+		a_shape.tessLift = 0.0f;
+	}
+
+	void Backend::PrepareSkinTess(CommandContext& a_context, const std::vector<SkinDraw>& a_draws)
+	{
+		// (54n E) What RecordSkinTess needs for this frame's tessellated heads, before the member lists are made. Not there: every head becomes its flat
+		// shape for good (another geometry, so a new serial: the merged BLASes that hold it are built again), never the last frame's tessellated copy.
+		std::uint64_t groups = 0, shapes = 0;
+		for (const auto& draw : a_draws)
+			if (draw.shape < skins_.size() && skins_[draw.shape].live && skins_[draw.shape].tess) {
+				groups += (skins_[draw.shape].tessVertices + kSkinGroupSize - 1) / kSkinGroupSize;
+				++shapes;
+			}
+		if (shapes == 0)
+			return;
+		D3D12_GPU_DESCRIPTOR_HANDLE table{};
+		std::string reason;
+		if (!SkinTessAvailable())
+			reason = "its pipelines are not there";
+		else if (WriteSkinMergedDescriptors(a_context, SkinMergedRange::Skinning, table, reason) &&
+				 !EnsureSkinTable(a_context.tessTable, a_context.tessTableMapped, a_context.tessTableCapacity, AlignUp(groups * 4, 256) + shapes * 64, L"CS RayTracing smooth heads table"))
+			reason = "its table could not be created";
+		if (reason.empty())
+			return;
+		skinTessOff_ = true;
+		logger::warn("[RayTracing] Smooth Coarse Heads: off until Ray Tracing starts again, the heads are traced as drawn: {}", reason);
+		for (auto& shape : skins_)
+			if (shape.live && shape.tess) {
+				DropSkinTess(shape);
+				shape.serial = ++skinSerial_;
+				shape.built = false;
+			}
+	}
+
 	void Backend::RecordSkinTess(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, const std::vector<SkinHandle>& a_shapes)
 	{
 		// (54n E) Smooth Coarse Heads (SkinTessCS.hlsl): one row per tessellated shape skinned this frame, the edge-point pass, a UAV barrier, the
-		// normals pass. Every skinned-output block is UAV here (RecordSkinning), so the skinned positions / normals are read through the UAVs. A
-		// frame that cannot record it leaves the traced copy as it was (last frame's pose): the BLAS is still refit from it (never undefined data).
-		if (!SkinTessAvailable())
-			return;
+		// normals pass. Every skinned-output block is UAV here (RecordSkinning), so the skinned positions / normals are read through the UAVs. What
+		// they need was made by PrepareSkinTess.
 		std::uint32_t groups = 0;
 		for (const SkinHandle h : a_shapes)
 			groups += (skins_[h].tessVertices + kSkinGroupSize - 1) / kSkinGroupSize;
@@ -1190,9 +1228,8 @@ namespace RayTracingRT
 		const std::uint64_t tableBytes = rowsOffset + a_shapes.size() * 64;
 		D3D12_GPU_DESCRIPTOR_HANDLE table{};
 		std::string reason;
-		if (!WriteSkinMergedDescriptors(a_context, SkinMergedRange::Skinning, table, reason) ||
-			!EnsureSkinTable(a_context.tessTable, a_context.tessTableMapped, a_context.tessTableCapacity, tableBytes, L"CS RayTracing smooth heads table"))
-			return;
+		if (!WriteSkinMergedDescriptors(a_context, SkinMergedRange::Skinning, table, reason) || a_context.tessTableCapacity < tableBytes)
+			return;  // (not reached: PrepareSkinTess checked both for this frame)
 		auto* groupRows = static_cast<std::uint32_t*>(a_context.tessTableMapped);
 		auto* rows = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(a_context.tessTableMapped) + rowsOffset);
 		std::uint32_t firstGroup = 0;
@@ -1248,13 +1285,6 @@ namespace RayTracingRT
 		skinDrawVersions_.clear();
 		skinFrame_ = a_input.skinDraws && !a_input.skinDraws->empty() ? a_input.skinDraws->front().frame : 0u;
 		skinVersionsAssumed_ = a_input.skinVersionsAssumed;
-		// (54r F1) The largest weight term of this frame's drawn shapes: the stand-in of a held merged BLAS's geometry without its shape (ruling 5).
-		skinWeightErrFrameMax_ = 0.0f;
-		skinStats_.versionWeightAssumedLastFrame = 0;
-		if (a_input.skinDraws)
-			for (const auto& draw : *a_input.skinDraws)
-				if (draw.shape < skins_.size() && skins_[draw.shape].live)
-					skinWeightErrFrameMax_ = std::max(skinWeightErrFrameMax_, skins_[draw.shape].weightErr);
 		if (skinVersionsAssumed_ && !skinVersionsAssumedLogged_) {
 			skinVersionsAssumedLogged_ = true;
 			logger::info("[RayTracing] Characters: deformation versions ASSUMED: this recording predates them. Every skinned draw is taken as posed and morphed "
@@ -1277,6 +1307,7 @@ namespace RayTracingRT
 			return;
 		}
 		const auto& draws = *a_input.skinDraws;
+		PrepareSkinTess(a_context, draws);
 		// (45l) Draws that reuse last frame's skinned BLAS (a still pose, or a character no ray can meet): nothing to record, traced as
 		// built. (46m) A merged shape's still pose: its skinned vertices are kept (its merged BLAS is ready once the group is, below).
 		std::size_t reused = 0;
@@ -1362,7 +1393,6 @@ namespace RayTracingRT
 			bool build, update;
 			std::uint64_t scratchOffset;
 			std::size_t firstMember, memberCount;
-			bool held;             // (50p) F1: the last built BLAS kept (firstMember / memberCount: the members it holds; may be 0)
 			std::size_t leadDraw;  // (50p) the draw whose origin the instance takes (the group's first member)
 		};
 		std::vector<GroupOp> groupOps;
@@ -1391,8 +1421,7 @@ namespace RayTracingRT
 			desc.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
 			return desc;
 		};
-		// (50p) Two steps: every group's member list first (GroupPlan), then the build decisions -- in key order as before, or with
-		// "Characters: Keep Shadows While Rebuilding" (skinKeep_) changed member lists first (F2). A dropped group's members stay in
+		// (50p) Two steps: every group's member list first (GroupPlan), then the build decisions, changed member lists first (skinKeep_). A dropped group's members stay in
 		// skinGroupMembers_ unreferenced (50o shrank the list; the ranges in use are the same).
 		struct GroupPlan
 		{
@@ -1476,7 +1505,7 @@ namespace RayTracingRT
 			const std::uint32_t l = bodyKey(a_lhs), r = bodyKey(a_rhs);
 			return l != r ? l < r : (!isCarried(a_lhs) && isCarried(a_rhs));
 		});
-		std::vector<std::uint32_t> pairChanged, bodyBuilt, bodyHeld;  // body keys
+		std::vector<std::uint32_t> pairChanged, bodyBuilt;  // body keys
 		for (const auto& plan : plans)
 			if (!plan.same)
 				pairChanged.push_back(bodyKey(plan));
@@ -1486,59 +1515,32 @@ namespace RayTracingRT
 			std::stable_partition(plans.begin(), plans.end(), [&](const GroupPlan& a_plan) { return has(pairChanged, bodyKey(a_plan)); });
 		bool changedWaiting = false;     // (50p) F2: a changed member list could not be built this frame
 		bool periodicTookSlot = false;   // (50p) D1: this frame's first merged build was a periodic rebuild
-		auto noteEvent = [&](const SkinGroup& a_group, std::size_t a_leadDraw, bool a_held, SkinGroupMiss a_reason, std::uint64_t a_tris) {
+		auto noteEvent = [&](const SkinGroup& a_group, std::size_t a_leadDraw, SkinGroupMiss a_reason, std::uint64_t a_tris) {
 			SkinGroupEvent e;
 			e.key = a_group.key;
 			e.owner = draws[a_leadDraw].owner;
 			e.npc = draws[a_leadDraw].npc;
-			e.held = a_held;
 			e.reason = a_reason;
 			e.groupBuildsNow = groupBuildsNow;
 			e.trisUsed = frameTrisUsed_;
 			e.triBudget = groupTriBudget;
 			e.trisNeeded = a_tris;
 			e.periodicTookSlot = periodicTookSlot;
-			e.holdFrames = a_group.holdFrames;
 			e.recordFrame = recordFrame;
 			std::scoped_lock lock(skinEventMutex_);
 			if (skinEvents_.size() < 256)
 				skinEvents_.push_back(e);
 		};
 		for (const auto& plan : plans) {
-			const std::size_t g = plan.group, first = plan.first, count = plan.count;
+			const std::size_t g = plan.group, first = plan.first;
+			std::size_t count = plan.count;
 			const bool same = plan.same, anySkinned = plan.anySkinned;
 			auto& group = skinGroups_[g];
 			std::uint64_t triangles = 0;
 			for (std::size_t m = 0; m < count; ++m)
 				triangles += skins_[draws[skinGroupMembers_[first + m]].shape].TracedTriangles();  // (54n E)
-			// (50p) F1: a changed member list that cannot be built now keeps the last built BLAS (allocated, its own copy of the geometry) in
-			// the TLAS at this frame's origin, without a refit (its pose is the last build / refit's; removed members still in it): while
-			// its grown BLAS waits for the pool. Only the members it holds count as traced; new members keep their shadow-map shadow. False: no
-			// BLAS to keep (first build, released), or the switch is off: no instance this frame (50o).
-			auto hold = [&](SkinGroupMiss a_reason) {
-				group.miss = a_reason;
-				group.missTris = triangles;
-				if (!skinKeep_ || !group.built || !group.blas.Valid() || group.serials.empty())
-					return false;
-				const std::size_t heldFirst = skinGroupMembers_.size();
-				for (std::size_t m = 0; m < count; ++m) {
-					const std::uint32_t d = skinGroupMembers_[first + m];
-					if (std::find(group.serials.begin(), group.serials.end(), skins_[draws[d].shape].serial) != group.serials.end())
-						skinGroupMembers_.push_back(d);
-				}
-				++group.holdFrames;
-				skinStats_.notReadyLastFrame += static_cast<std::uint32_t>(count - (skinGroupMembers_.size() - heldFirst));  // the new members
-				groupOps.push_back(GroupOp{ g, false, false, scratchTotal, heldFirst, skinGroupMembers_.size() - heldFirst, true, skinGroupMembers_[first] });
-				noteEvent(group, skinGroupMembers_[first], true, a_reason, triangles);
-				if (!isCarried(plan))
-					bodyHeld.push_back(bodyKey(plan));
-				changedWaiting = true;
-				return true;
-			};
 			bool build = !same;
 			bool periodic = false;
-			if (same)
-				group.holdFrames = 0;
 			if (!build && anySkinned && group.refits >= kSkinRebuildFrames && rebuilds < kSkinRebuildsPerFrame && !(skinKeep_ && changedWaiting)) {
 				build = true;  // periodic rebuild (a refit loosens the BVH as the pose drifts); (50p) F2: not while a changed list waits
 				periodic = true;
@@ -1551,12 +1553,9 @@ namespace RayTracingRT
 				// A character that is traced already is never put off: its last BLAS holds an older pose.
 				const bool forced = !same && group.built;
 				// (R2, review) A changed carried group goes with its body: built in the frame its body is built (past the cap: at most one per body
-				// build, and small); while the body keeps its last BLAS a carried group never built waits too, so the hands are not traced twice.
-				const bool carried = isCarried(plan);
-				const bool withBody = carried && !same && has(bodyBuilt, bodyKey(plan));
-				const bool bodyHolds = carried && !same && !group.built && has(bodyHeld, bodyKey(plan));
-				const bool fits = !bodyHolds && (groupBuildsNow == 0 || withBody ||
-													(groupBuildsNow < kGroupBuildCap && frameTrisUsed_ + triangles <= groupTriBudget));
+				// build, and small).
+				const bool withBody = isCarried(plan) && !same && has(bodyBuilt, bodyKey(plan));
+				const bool fits = groupBuildsNow == 0 || withBody || (groupBuildsNow < kGroupBuildCap && frameTrisUsed_ + triangles <= groupTriBudget);
 				if (fits || forced) {
 					if (groupBuildsNow == 0)
 						periodicTookSlot = periodic;
@@ -1565,9 +1564,8 @@ namespace RayTracingRT
 				} else {
 					++budget_.groupsDeferred;
 					if (!same) {
-						const SkinGroupMiss reason = groupBuildsNow >= kGroupBuildCap ? SkinGroupMiss::BuildCap : SkinGroupMiss::BuildBudget;
-						if (hold(reason))
-							continue;
+						group.miss = groupBuildsNow >= kGroupBuildCap ? SkinGroupMiss::BuildCap : SkinGroupMiss::BuildBudget;
+						group.missTris = triangles;
 						changedWaiting = true;
 						skinStats_.notReadyLastFrame += static_cast<std::uint32_t>(count);
 						continue;
@@ -1577,22 +1575,27 @@ namespace RayTracingRT
 			}
 			const bool update = !build && anySkinned;
 			if (build) {
-				skinGroupDescs_.clear();
-				for (std::size_t m = 0; m < count; ++m)
-					skinGroupDescs_.push_back(groupGeometry(skins_[draws[skinGroupMembers_[first + m]].shape]));
-				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
-				inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-				inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
-				inputs.NumDescs = static_cast<UINT>(count);
-				inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-				inputs.pGeometryDescs = skinGroupDescs_.data();
 				D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
-				device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
-				const std::uint64_t need = AlignUp(info.ResultDataMaxSizeInBytes, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
-				if (need == 0 || info.ScratchDataSizeInBytes == 0) {
-					if (!same && hold(SkinGroupMiss::Prebuild))
-						continue;
+				std::uint64_t need = 0;
+				auto sizes = [&](const std::uint32_t* a_first, const std::uint32_t* a_last) {
+					skinGroupDescs_.clear();
+					for (const auto* member = a_first; member != a_last; ++member)
+						skinGroupDescs_.push_back(groupGeometry(skins_[draws[*member].shape]));
+					D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
+					inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+					inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
+					inputs.NumDescs = static_cast<UINT>(skinGroupDescs_.size());
+					inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+					inputs.pGeometryDescs = skinGroupDescs_.data();
+					info = {};
+					device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
+					need = AlignUp(info.ResultDataMaxSizeInBytes, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
+					return need != 0 && info.ScratchDataSizeInBytes != 0;
+				};
+				auto* const members = skinGroupMembers_.data() + first;
+				if (!sizes(members, members + count)) {
 					group.miss = SkinGroupMiss::Prebuild;
+					group.missTris = triangles;
 					skinStats_.notReadyLastFrame += static_cast<std::uint32_t>(count);
 					continue;
 				}
@@ -1600,30 +1603,39 @@ namespace RayTracingRT
 					const std::uint64_t bytes = AlignUp(static_cast<std::uint64_t>(static_cast<double>(need) * kSkinGroupSlack),
 						D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
 					ArenaAlloc fresh;
-					if (!asPool_.Allocate(bytes, fresh)) {
-						// The pool grows on its thread: tried again next frame (the old BLAS, if any, stays allocated).
+					if (asPool_.Allocate(bytes, fresh)) {
+						if (group.blas.Valid()) {
+							asPool_.Free(group.blas, RetireValue());
+							skinStats_.bytes -= std::min(skinStats_.bytes, group.blasBytes);
+						}
+						group.blas = fresh;
+						group.blasBytes = bytes;
+						group.built = false;
+						skinStats_.bytes += bytes;
+					} else {
+						// The pool grows on its thread. Never the last pose meanwhile: the memory it has is built with the parts that fit, at this frame's pose
+						// (PartsThatFit); the others are not traced this frame. Tried again next frame (the member list differs).
 						++stats_.pools.allocFailsLastFrame;
-						if (hold(SkinGroupMiss::PoolAlloc))  // (50p) F1: a periodic rebuild never gets here (it fits in place: same list)
-							continue;
 						group.miss = SkinGroupMiss::PoolAlloc;
-						skinStats_.notReadyLastFrame += static_cast<std::uint32_t>(count);
-						continue;
+						group.missTris = triangles;
+						auto* const end = !group.blas.Valid() ? members :
+						                                        PartsThatFit(members, members + count,
+																	[&](std::uint32_t a_member) { return std::binary_search(group.serials.begin(), group.serials.end(), skins_[draws[a_member].shape].serial); },
+																	[&](const std::uint32_t* a_first, const std::uint32_t* a_last) { return sizes(a_first, a_last) && need <= group.blasBytes; });
+						const auto fitting = static_cast<std::size_t>(end - members);
+						skinStats_.notReadyLastFrame += static_cast<std::uint32_t>(count - fitting);
+						count = fitting;
+						if (count == 0)
+							continue;
+						noteEvent(group, members[0], SkinGroupMiss::PoolAlloc, triangles);
+						std::sort(members, members + count, [&](std::uint32_t a_lhs, std::uint32_t a_rhs) { return skins_[draws[a_lhs].shape].serial < skins_[draws[a_rhs].shape].serial; });
 					}
-					if (group.blas.Valid()) {
-						asPool_.Free(group.blas, RetireValue());
-						skinStats_.bytes -= std::min(skinStats_.bytes, group.blasBytes);
-					}
-					group.blas = fresh;
-					group.blasBytes = bytes;
-					group.built = false;
-					skinStats_.bytes += bytes;
 				}
 				group.buildScratch = AlignUp(info.ScratchDataSizeInBytes, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
 				group.updateScratch =
 					AlignUp(std::max<std::uint64_t>(info.UpdateScratchDataSizeInBytes, 256), D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
-				group.holdFrames = 0;  // (50p)
 			}
-			groupOps.push_back(GroupOp{ g, build, update, scratchTotal, first, count, false, skinGroupMembers_[first] });
+			groupOps.push_back(GroupOp{ g, build, update, scratchTotal, first, count, skinGroupMembers_[first] });
 			if (build && !isCarried(plan))
 				bodyBuilt.push_back(bodyKey(plan));  // (R2, review) its carried group follows
 			if (build && !same)
@@ -1631,7 +1643,7 @@ namespace RayTracingRT
 			if (build || update)
 				scratchTotal += AlignUp(build ? group.buildScratch : group.updateScratch, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
 		}
-		// (50p) D1: a group traced on the last recorded frame that is drawn now but has no instance (a hold is reported where it happens).
+		// (50p) D1: a group traced on the last recorded frame that is drawn now but has no instance (one built without some of its parts is reported where it happens).
 		for (const auto& op : groupOps)
 			skinGroups_[op.group].instancedFrame = recordFrame;
 		for (const auto& group : skinGroups_) {
@@ -1644,7 +1656,7 @@ namespace RayTracingRT
 					break;
 				}
 			if (leadDraw != SIZE_MAX)
-				noteEvent(group, leadDraw, false, group.miss == SkinGroupMiss::None ? SkinGroupMiss::Other : group.miss, group.missTris);
+				noteEvent(group, leadDraw, group.miss == SkinGroupMiss::None ? SkinGroupMiss::Other : group.miss, group.missTris);
 		}
 
 		auto finishGroups = [&]() {
@@ -1929,7 +1941,7 @@ namespace RayTracingRT
 					++skinStats_.groupRefitsLastFrame;
 				}
 				// (U1-1) The BLAS just read every member's skinned vertices (a build, or a refit of the same member list): the versions' copies,
-				// in geometry order. A kept or held BLAS keeps the ones of its last build / refit.
+				// in geometry order. A kept BLAS keeps the ones of its last build / refit.
 				group.versions.resize(op.memberCount * kGroupVersionWords);
 				for (std::size_t m = 0; m < op.memberCount; ++m) {
 					const auto& shape = skins_[draws[skinGroupMembers_[op.firstMember + m]].shape];
@@ -1944,7 +1956,6 @@ namespace RayTracingRT
 				o_ready[skinGroupMembers_[op.firstMember + m]] = 1;
 			const auto& lead = draws[op.leadDraw];  // (50p) the group's first member (50o: the same draw)
 			SkinGroupInstance instance;
-			instance.held = op.held;
 			instance.blas = asPool_.Address(group.blas);
 			instance.x = lead.x;
 			instance.y = lead.y;
@@ -1953,27 +1964,22 @@ namespace RayTracingRT
 			instance.owner = lead.owner;
 			instance.members = static_cast<std::uint32_t>(op.memberCount);
 			instance.firstMember = static_cast<std::uint32_t>(op.firstMember);  // (48g)
-			// (U1-1) The versions this instance's geometries are published with: one per geometry of the BLAS in the TLAS (the last build's order).
-			// A held BLAS: its geometries are the last build's members; one that left the member list, or whose shape is another one now, has no
-			// draw to take a bound from.
+			// (U1-1) The versions this instance's geometries are published with: one per geometry of the BLAS, in its members' order.
 			instance.firstVersion = static_cast<std::uint32_t>(skinGroupVersions_.size());
-			const std::size_t geometries = group.versions.size() / kGroupVersionWords;
-			for (std::size_t g = 0; g < geometries; ++g) {
-				const SkinDraw* member = nullptr;
-				if (!op.held && g < op.memberCount)
-					member = &draws[skinGroupMembers_[op.firstMember + g]];
-				for (std::size_t m = 0; op.held && !member && m < op.memberCount && g < group.serials.size(); ++m)
-					if (skins_[draws[skinGroupMembers_[op.firstMember + m]].shape].serial == group.serials[g])
-						member = &draws[skinGroupMembers_[op.firstMember + m]];
-				// (54r F3) Through the version function also without a member (its bound, its weight term's stand-in).
-				skinGroupVersions_.push_back(PublishedVersion(member, member ? &skins_[member->shape] : nullptr, group.versions[g * kGroupVersionWords], group.versions[g * kGroupVersionWords + 1],
+			instance.versions = std::min(instance.members, static_cast<std::uint32_t>(group.versions.size() / kGroupVersionWords));
+			for (std::uint32_t g = 0; g < instance.versions; ++g) {
+				const auto& member = draws[skinGroupMembers_[op.firstMember + g]];
+				skinGroupVersions_.push_back(PublishedVersion(member, skins_[member.shape], group.versions[g * kGroupVersionWords], group.versions[g * kGroupVersionWords + 1],
 					group.versions[g * kGroupVersionWords + 2]));
 			}
-			instance.versions = static_cast<std::uint32_t>(geometries);
 			skinGroupFrame_.push_back(instance);
 			++skinStats_.groupsLastFrame;
 			skinStats_.groupShapesLastFrame += instance.members;
 		}
+		// A merged part in no instance now: not traced, so not ready (its character gives it back to the shadow map until it is built in again).
+		for (std::size_t d = 0; d < draws.size(); ++d)
+			if (!o_ready[d] && draws[d].shape < skins_.size() && skins_[draws[d].shape].live && skins_[draws[d].shape].grouped)
+				skins_[draws[d].shape].built = false;
 		// (U1-1) The published versions of the draws with a BLAS of their own (skinned and built / refit now, or reused as built).
 		skinDrawVersions_.assign(draws.size(), SkinVersion{});
 		for (std::size_t d = 0; d < draws.size(); ++d) {
@@ -1981,12 +1987,12 @@ namespace RayTracingRT
 			if (draw.group != 0 || draw.shape >= skins_.size() || !o_ready[d])
 				continue;
 			const auto& shape = skins_[draw.shape];
-			skinDrawVersions_[d] = PublishedVersion(&draw, &shape, shape.blasPoseFrame, shape.blasMorphFrame, shape.blasRest);
+			skinDrawVersions_[d] = PublishedVersion(draw, shape, shape.blasPoseFrame, shape.blasMorphFrame, shape.blasRest);
 		}
 		finishGroups();
 	}
 
-	SkinVersion Backend::PublishedVersion(const SkinDraw* a_draw, const SkinShape* a_shape, std::uint32_t a_pose, std::uint32_t a_morph, std::uint32_t a_rest)
+	SkinVersion Backend::PublishedVersion(const SkinDraw& a_draw, const SkinShape& a_shape, std::uint32_t a_pose, std::uint32_t a_morph, std::uint32_t a_rest)
 	{
 		// (U1-1) What a reader may take the traced geometry for. The pose is this frame's when the BLAS read vertices skinned with this frame's
 		// bones (bound 0); a reused draw's bound holds only for the pose the producer names, so only when the BLAS holds exactly that pose. The
@@ -1994,34 +2000,29 @@ namespace RayTracingRT
 		// (54r F3) THE version function: it also gives the deformation bound the reader accepts with -- the pose's part plus the morph's part:
 		// 0 where this frame's; a morph not confirmed this frame: the producer's bound since its last confirmation (SkinDraw::morphBound: a face
 		// that waits for the budget), valid only while the BLAS holds the rest positions it describes; none known: no bound.
-		// (54r F1) And the shape's weight term (static); a held merged BLAS's geometry without its shape (a_draw null): the frame's largest.
+		// (54r F1) And the shape's weight term (static).
 		SkinVersion version;
 		version.poseFrame = a_pose;
 		version.morphFrame = a_morph;
 		if (skinFrame_ != 0 && a_pose == skinFrame_)
 			version.poseBound = 0.0f;
-		else if (a_draw && a_draw->reuse && a_pose != 0 && a_draw->poseFrame == a_pose && a_draw->poseBound >= 0.0f)
-			version.poseBound = a_draw->poseBound;
-		const bool restHeld = a_draw && a_shape && a_rest == a_shape->restVersion;
-		if (restHeld && a_draw->morphFrame != 0)
-			version.morphFrame = a_draw->morphFrame;
+		else if (a_draw.reuse && a_pose != 0 && a_draw.poseFrame == a_pose && a_draw.poseBound >= 0.0f)
+			version.poseBound = a_draw.poseBound;
+		const bool restHeld = a_rest == a_shape.restVersion;
+		if (restHeld && a_draw.morphFrame != 0)
+			version.morphFrame = a_draw.morphFrame;
 		float morphBound = -1.0f;
 		if (skinFrame_ != 0 && version.morphFrame == skinFrame_)
 			morphBound = 0.0f;
-		else if (restHeld && a_draw->morphBound >= 0.0f)
-			morphBound = a_draw->morphBound;
+		else if (restHeld && a_draw.morphBound >= 0.0f)
+			morphBound = a_draw.morphBound;
 		version.bound = version.poseBound >= 0.0f && morphBound >= 0.0f ? version.poseBound + morphBound : -1.0f;
-		if (a_shape && a_draw) {
-			version.weightErr = a_shape->weightErr;
-			version.skin = a_shape->skin;  // (F2-D)
-		} else {
-			version.weightErr = skinWeightErrFrameMax_;
-			++skinStats_.versionWeightAssumedLastFrame;
-		}
+		version.weightErr = a_shape.weightErr;
+		version.skin = a_shape.skin;  // (F2-D)
 		// (F2-D, roadmap "F2-D 修订" item 2) Smooth Coarse Heads: the traced head is its sub-triangles lifted off the flat triangles the raster
 		// draws, by at most the shape's largest Phong lift (BuildSkinTess, the one place): a third part of the bound (pose + morph + lift), also
-		// for a geometry of this frame's version. A held merged BLAS's geometry without its shape: the largest lift made this session.
-		const float tessLift = (a_shape && a_draw) ? (a_shape->tess ? a_shape->tessLift : 0.0f) : skinTessLiftMax_;
+		// for a geometry of this frame's version.
+		const float tessLift = a_shape.tess ? a_shape.tessLift : 0.0f;
 		if (version.bound >= 0.0f)
 			version.bound += tessLift;
 		return version;

@@ -6305,8 +6305,7 @@ namespace RayTracingRT
 			check_.written[kCategoryCharacter] += group.members;
 			if (instanceAttrs) {
 				// (48g) The group entry points at one entry per member geometry (CommittedGeometryIndex order = the build's member order).
-				// (50p) A held BLAS (F1): its geometry order is the last build's, not this frame's members: no per-member records.
-				if (!group.held && group.members > 0 && geometryEntries + group.members <= skinDraws.size() &&
+				if (group.members > 0 && geometryEntries + group.members <= skinDraws.size() &&
 					static_cast<std::size_t>(group.firstMember) + group.members <= skinGroupMembers_.size()) {
 					WriteInstanceAttr(instanceAttrs, instanceCount, geometryBase + geometryEntries, group.members, kNoMaterial, kInstanceAttrCharacterGroup);
 					for (std::uint32_t m = 0; m < group.members; ++m) {
@@ -6330,8 +6329,8 @@ namespace RayTracingRT
 			}
 			NormalsGroup(group, skinDraws);  // (53v) its member entries and record jobs (BackendNormals.cpp)
 			if (dbgTable) {
-				// Per member geometry (GeometryIndex = the build's member order); a held BLAS's order is the last build's: no member classes.
-				const bool listed = !group.held && group.members > 0 && static_cast<std::size_t>(group.firstMember) + group.members <= skinGroupMembers_.size();
+				// Per member geometry (GeometryIndex = the build's member order).
+				const bool listed = group.members > 0 && static_cast<std::size_t>(group.firstMember) + group.members <= skinGroupMembers_.size();
 				const std::uint32_t flags = RayProbe::kInstCharacter | (group.npc ? RayProbe::kInstNpc : 0u) | (listed ? RayProbe::kInstMembers : 0u);
 				dbgTable_.push_back(RayProbe::InstanceWord(listed ? RayProbe::kPartBody : RayProbe::kPartUnknown, flags, listed ? group.members : 0u));
 				dbgTable_.push_back(static_cast<std::uint32_t>(dbgMembers.size()));  // relative; made absolute after the loop
@@ -6348,7 +6347,7 @@ namespace RayTracingRT
 					}
 				}
 				if (dbgNames) {
-					name.name = listed ? "(merged character)" : "(merged character, held BLAS: member order unknown)";
+					name.name = listed ? "(merged character)" : "(merged character, member order unknown)";
 					name.category = kInstanceCategoryNames[kCategoryCharacter];
 					name.partClass = listed ? RayProbe::kPartBody : RayProbe::kPartUnknown;
 					name.character = true;

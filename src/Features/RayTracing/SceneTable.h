@@ -90,6 +90,7 @@ namespace RayTracingSceneTable
 		KindOff,
 		FarParts,
 		StaleSkeleton,
+		PoseUnread,
 		FirstPersonOff,
 		Count
 	};
@@ -102,7 +103,7 @@ namespace RayTracingSceneTable
 		"geometry type not supported", "bad data (index / bone out of range, unknown vertex layout)", "a drawn vertex hangs on a bone that is not there", "placement (skinned vertices outside the game's bounds)",
 		"alpha texture / record failed", "no room in the ray-traced scene's memory budget", "not met by the scene (its cell is not captured)",
 		"its acceleration structure or texture is being built", "ready, waiting for the area's hand-off", "left to the shadow map by Objects in Ray Tracing",
-		"a part of a far character that keeps its body only", "skeleton not where its character is", "the player in first person, set to the shadow map" };
+		"a part of a far character that keeps its body only", "skeleton not where its character is", "its bones could not be read this frame", "the player in first person, set to the shadow map" };
 	static_assert(std::size(kWhyText) == static_cast<std::size_t>(Why::Count));
 	[[nodiscard]] constexpr const char* Text(Why a_why) { return kWhyText[static_cast<std::size_t>(a_why)]; }
 

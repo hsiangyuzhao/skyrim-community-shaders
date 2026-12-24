@@ -10,7 +10,7 @@
 //   camera-relative world axes (character instances have identity rotation).
 // Table (per frame and command context, raw upload buffer, uint2 entries):
 //   [0] = (first character TLAS instance, character instance count); then per character instance in TLAS order (first member entry, member
-//   count), 0xFFFFFFFF = none (an alpha-tested own-BLAS shape, a held merged BLAS); then per member geometry (first record, triangle count),
+//   count), 0xFFFFFFFF = none (an alpha-tested own-BLAS shape); then per member geometry (first record, triangle count),
 //   0 triangles = none (a shape without normals, not skinned yet).
 // Lookup from a hit (instance, geometry, primitive): h = table[0]; valid if h.x <= inst < h.x + h.y; e = table[1 + inst - h.x]; valid if
 //   e.x != 0xFFFFFFFF && geom < e.y; m = table[e.x + geom]; valid if prim < m.y; the record at byte (m.x + prim) x kRecordBytes.
@@ -18,8 +18,8 @@
 //   meets them: it follows e.x): table[1 + h.y] = (this frame's producer frame, flags: kVersionFlagAssumed); table[2 + h.y] = (the largest
 //   deformation bound published this frame as float bits, (54r F1) the largest weight term published as float bits): how far a reader must
 //   search; then per character instance in
-//   TLAS order (first version entry, geometries) -- EVERY character instance has one, also an alpha-tested own-BLAS shape and a held merged
-//   BLAS; then per geometry kVersionWords words = (pose frame, morph frame, (54r F3) the deformation bound -- pose and morph -- as float bits or
+//   TLAS order (first version entry, geometries) -- EVERY character instance has one, also an alpha-tested own-BLAS shape;
+//   then per geometry kVersionWords words = (pose frame, morph frame, (54r F3) the deformation bound -- pose and morph -- as float bits or
 //   kVersionNoBound, first record + 1 of a cut-out shape with a BLAS of its own -- 0: none; a merged member's records are in its member entry --
 //   in the low 22 bits, (F2-D) the geometry's skin bit (bit 22: ShapeClassify IsSkinMaterial) and (54r F1) the weight term's code in the high 9: Shaders/CharVersionRule.hlsli): the frames the
 //   pose and the rest positions (morph) of the geometry AS THE TRACED BLAS HOLDS IT belong to, and for a pose that is not this frame's the

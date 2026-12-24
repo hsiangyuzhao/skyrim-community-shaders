@@ -282,10 +282,9 @@ namespace RayTracingRT
 		// (54r F3) The deformation bound THE version function (Backend::PublishedVersion) gives the reader: the pose's part plus the morph's part
 		// (0 where this frame's, the producer's bound since its last confirmation where not); < 0: no bound (CharVersionRule.hlsli).
 		float bound = -1.0f;
-		// (54r F1) The shape's weight term max |S - 1| (SkinGeometry::weightErr); a held merged BLAS's geometry that left its member list: the
-		// frame's largest (Backend::PublishedVersion).
+		// (54r F1) The shape's weight term max |S - 1| (SkinGeometry::weightErr).
 		float weightErr = 0.0f;
-		bool skin = false;  // (F2-D) the shape's skin bit (SkinGeometry::skin); a held merged BLAS's geometry without its shape: not skin (counted)
+		bool skin = false;  // (F2-D) the shape's skin bit (SkinGeometry::skin)
 		// (F2-D) Smooth Coarse Heads: the largest Phong lift of the shape's traced sub-triangles from its flat triangles (Backend::BuildTess, at
 		// creation; 0 for an untessellated shape), folded into the bound (PublishedVersion: pose + morph + this). Not a field of the entry.
 		float tessLift = 0.0f;
@@ -350,7 +349,6 @@ namespace RayTracingRT
 		std::uint32_t versionGeometriesLastFrame = 0;
 		std::uint32_t versionStaleLastFrame = 0;
 		std::uint32_t versionUnboundLastFrame = 0;
-		std::uint32_t versionWeightAssumedLastFrame = 0;  // (54r F1) a held merged BLAS's geometry without its shape: the frame's largest weight term
 		std::uint32_t tessShapesLastFrame = 0;
 		std::uint64_t tessVerticesLastFrame = 0;
 		std::uint32_t tessDispatchesLastFrame = 0;
@@ -1461,7 +1459,7 @@ namespace RayTracingRT
 		[[nodiscard]] std::uint64_t SkinBytesRefused() const { return skinBytesRefused_; }
 		/// (54z) Whether the traced BLAS (the shape's own, or its character's merged one) holds the pose a_pose (SkinDraw::poseFrame): the one condition
 		/// under which a draw may reuse it. False when no skinning was recorded for the draw that carried it (a frame without a trace, a loading
-		/// screen's build-only submission) or when a held merged BLAS has not read it yet. RecordSkinning states it as it records: nothing is pending
+		/// screen's build-only submission) or when no merged BLAS has read it yet. RecordSkinning states it as it records: nothing is pending
 		/// between two frames' calls. The versions are the published ones (SkinShape::blasPoseFrame, SkinGroup::versions).
 		[[nodiscard]] bool SkinPoseHeld(SkinHandle a_shape, std::uint32_t a_pose) const;
 		/// (54k, scene snapshot) The rest pose this backend holds for a live keepRest shape: positions as last refreshed (UpdateSkinRest), the
@@ -1493,12 +1491,10 @@ namespace RayTracingRT
 		}
 		[[nodiscard]] const SkinStats& GetSkinStats() const { return skinStats_; }
 		/// (54n E) Smooth Coarse Heads can run: the Phong pipelines exist (made with the merged skinning's root signature).
-		[[nodiscard]] bool SkinTessAvailable() const { return skinTessPipeline_ && skinTessNormalsPipeline_ && skinMergedRootSignature_; }
+		[[nodiscard]] bool SkinTessAvailable() const { return !skinTessOff_ && skinTessPipeline_ && skinTessNormalsPipeline_ && skinMergedRootSignature_; }
 		/// (53v) The character normals' counters (the owner unit, BackendNormals.cpp).
 		[[nodiscard]] const NormalsStats& GetNormalsStats() const { return normals_.stats; }
-		/// (50p) "Characters: Keep Shadows While Rebuilding" (RecordSkinning's merged builds): F1 a changed member list that cannot be built this
-		/// frame keeps the group's last built BLAS in the TLAS (while its grown BLAS waits for the pool; a build budget never puts it off);
-		/// F2 changed lists first, no periodic rebuild while one waits. Off: the 50o scheduling exactly.
+		/// (50p) RecordSkinning's merged builds: changed member lists first, no periodic rebuild while one waits. Off: in key order.
 		void SetSkinKeep(bool a_on)
 		{
 			RecScope rec(recorder_, RecOp::SetSkinKeep, a_on);
@@ -1532,13 +1528,13 @@ namespace RayTracingRT
 		/// (fix54m F4) "Smooth Start on World Surfaces": the world surface records' state (BackendNormals.cpp).
 		[[nodiscard]] std::string WorldSurfStatus() const;
 		[[nodiscard]] std::uint32_t MergedDispatchesLastFrame() const { return mergedDispatchesLastFrame_; }
-		/// (50p) D1: a character group traced on the last recorded frame without an instance now (or held by F1), with the reason.
+		/// (50p) D1: a character group traced on the last recorded frame without an instance now, or one built without some of its parts, with the reason.
 		enum class SkinGroupMiss : std::uint8_t
 		{
 			None = 0,
 			BuildBudget,   // the GPU-time triangle budget of merged builds was used up
 			BuildCap,      // kGroupBuildCap merged builds this frame already
-			PoolAlloc,     // its grown BLAS could not be allocated (the pool grows on its thread)
+			PoolAlloc,     // its grown BLAS could not be allocated (the pool grows on its thread): the parts that fit its present memory are traced
 			Prebuild,      // the driver's prebuild info was empty
 			NotUploaded,   // no member uploaded / skinned this frame
 			Other
@@ -1548,12 +1544,10 @@ namespace RayTracingRT
 			std::uint32_t key = 0;    // Characters' actor serial (SkinDraw::group)
 			std::uint32_t owner = 0;  // SkinDraw::owner
 			bool npc = false;
-			bool held = false;        // F1 kept the last built BLAS (else: no instance this frame)
 			SkinGroupMiss reason = SkinGroupMiss::None;
 			std::uint32_t groupBuildsNow = 0;
 			std::uint64_t trisUsed = 0, triBudget = 0, trisNeeded = 0;
 			bool periodicTookSlot = false;  // a periodic rebuild took this frame's first (guaranteed) merged build
-			std::uint32_t holdFrames = 0;
 			std::uint64_t recordFrame = 0;
 		};
 		/// The events since the last call (render thread; RecordSkinning may run on the recording thread).
@@ -2787,15 +2781,13 @@ namespace RayTracingRT
 			std::uint64_t buildScratch = 0, updateScratch = 0;
 			std::vector<std::uint64_t> serials;  // the built BLAS's members, in geometry order
 			// (U1-1) Per member, in geometry order: the deformation version its skinned vertices had when this BLAS last read them (a build or a
-			// refit) and the rest version that skinning had read: uint3 (pose frame, morph frame, rest version). A held BLAS keeps them.
+			// refit) and the rest version that skinning had read: uint3 (pose frame, morph frame, rest version).
 			std::vector<std::uint32_t> versions;
 			bool built = false;
 			bool seen = false;  // drawn this frame (unseen groups are released)
 			std::uint32_t refits = 0;
 			std::int64_t lastSeenQpc = 0;  // (46q) the grace period of Budget Builds by GPU Time
-			// (50p) F1 consecutive frames its old BLAS was held for a changed member list; D1 the last record frame it had an instance and why
-			// it has none this frame.
-			std::uint32_t holdFrames = 0;
+			// (50p) D1 the last record frame it had an instance, and why it has none (or not all its parts) this frame.
 			std::uint64_t instancedFrame = 0;
 			SkinGroupMiss miss = SkinGroupMiss::None;
 			std::uint64_t missTris = 0;
@@ -2808,7 +2800,6 @@ namespace RayTracingRT
 			std::uint32_t owner = 0;
 			std::uint32_t members = 0;
 			std::uint32_t firstMember = 0;  // (48g) its member draws (geometry order) at skinGroupMembers_[firstMember ..]
-			bool held = false;  // (50p) F1: the last built BLAS (its geometry order is not this frame's member list: no per-member records)
 			std::uint32_t firstVersion = 0, versions = 0;  // (U1-1) its geometries' published versions at skinGroupVersions_[firstVersion ..]
 		};
 		// (U1-1) This frame's published versions of the merged instances' geometries (SkinGroupInstance::firstVersion), made by RecordSkinning.
@@ -2820,9 +2811,7 @@ namespace RayTracingRT
 		bool skinVersionsAssumedLogged_ = false;
 		std::uint32_t skinVersionsStale_ = 0;  // (U1-1) geometries published this frame whose pose or morph is not this frame's
 		/// (U1-1) A draw's geometry version as published: a_pose / a_morph / a_rest are the copy the traced BLAS holds.
-		SkinVersion PublishedVersion(const SkinDraw* a_draw, const SkinShape* a_shape, std::uint32_t a_pose, std::uint32_t a_morph, std::uint32_t a_rest);
-		float skinWeightErrFrameMax_ = 0.0f;  // (54r F1) this frame's largest weight term of the drawn shapes (PublishedVersion's stand-in)
-		float skinTessLiftMax_ = 0.0f;        // (F2-D) the largest Smooth Coarse Heads lift made this session (PublishedVersion's stand-in)
+		SkinVersion PublishedVersion(const SkinDraw& a_draw, const SkinShape& a_shape, std::uint32_t a_pose, std::uint32_t a_morph, std::uint32_t a_rest);
 
 		bool skinKeep_ = false;  // (50p)
 		std::uint64_t skinRecordFrame_ = 0;  // (50p) RecordSkinning calls that reached the merged groups
@@ -2850,6 +2839,10 @@ namespace RayTracingRT
 		/// (54n E) Smooth Coarse Heads: the Phong passes (SkinTessCS: edge points, then the recomputed normals) of the tessellated shapes skinned
 		/// this frame (a_shapes), between the skinning and the builds; the skinned-output blocks are UAV. Uses the merged root signature.
 		void RecordSkinTess(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, const std::vector<SkinHandle>& a_shapes);
+		/// (54n E) Before the member lists of a frame: what RecordSkinTess needs, or every tessellated head becomes its flat shape (DropSkinTess).
+		void PrepareSkinTess(CommandContext& a_context, const std::vector<SkinDraw>& a_draws);
+		void DropSkinTess(SkinShape& a_shape);
+		bool skinTessOff_ = false;
 		/// (54n E) Builds the tessellated topology of a requested shape (CreateSkinShapeBody); false = not tessellated (o_fine: fine enough).
 		bool BuildSkinTess(const SkinGeometry& a_geometry, SkinShape& io_shape, bool& o_fine);
 		/// (54o E2b) Faces: Normals Follow Expressions: the weld clusters and lists of a face shape (at creation), and its normals from positions.

@@ -38,9 +38,9 @@ namespace RayTracingScene
  * name the skin's bones directly, as the game's vertex shader reads them; a shape whose sample of
  * skinned vertices does not fit the engine's bounds is left out (logged).
  *
- * Lifetime: an actor that leaves (range, unload, new 3D, disabled) or a shape that changes (equip,
- * dismember, new skin) is "retiring": still traced this frame with its last bone matrices, released
- * in EndFrame() after the trace was submitted. Loading screens, interiors and switch changes drop
+ * Lifetime: an actor that leaves (area, unload, new 3D, disabled) is not traced from that frame on. A shape that changes (equip,
+ * dismember, new skin) is "retiring": traced once more, at this frame's pose, while its replacement is made. Both are released in
+ * EndFrame() after the trace was submitted. Loading screens, interiors and switch changes drop
  * everything; the GPU resources go with the backend's fences (no CPU wait).
  *
  * Caster filter: a shape leaves the sun cascades once its BLAS is built (and, for an alpha part,
@@ -359,6 +359,7 @@ namespace RayTracingCharacters
 			// (46m) This frame's read (per-actor reads, possibly on a read lane): the matrices, whether they could be read.
 			std::vector<float> fresh;
 			bool freshOk = false;
+			bool poseUnread = false;  // this frame's bones could not be read: not traced this frame
 			bool grouped = false;  // (46m) in its actor's merged BLAS (opaque, Merge Character Parts when captured)
 			// (53k) Its signature's parts, its triangle count, its content sample decoded (the refresh log's largest move; face = morphed
 			// positions), and the replacement a real re-capture made for it (while retiring: SkinDraw::supersededBy).
@@ -428,7 +429,7 @@ namespace RayTracingCharacters
 			bool player = false;
 			bool world = false;  // a world object: its skinned shapes alone, no character key, a BLAS per shape
 			std::vector<std::unique_ptr<Shape>> shapes;
-			std::vector<std::unique_ptr<Shape>> retiringShapes;  // traced this frame, released in EndFrame
+			std::vector<std::unique_ptr<Shape>> retiringShapes;  // not traced any more, released in EndFrame
 			struct Refusal
 			{
 				RayTracingSceneTable::Why why;
@@ -532,6 +533,8 @@ namespace RayTracingCharacters
 		static bool ReadBones(const Shape& a_shape, const double a_origin[3], std::vector<float>& o_matrices);
 
 		std::vector<std::unique_ptr<Actor>> actors_;
+		static void Untrace(Shape& a_shape);              // out of the TLAS and of the roll's traced shapes now
+		void Retire(std::unique_ptr<Actor> a_actor);
 		std::vector<std::unique_ptr<Actor>> retiring_;  // traced this frame, released in EndFrame
 		mutable std::vector<std::pair<const void*, std::uint32_t>> owners_;  // (46e) CollectDraws
 		mutable float collectMs_ = 0.0f;  // (46m)

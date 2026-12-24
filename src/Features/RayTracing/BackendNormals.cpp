@@ -122,7 +122,7 @@ namespace RayTracingRT
 	void Backend::NormalsGroup(const SkinGroupInstance& a_group, const std::vector<SkinDraw>& a_draws)
 	{
 		auto& n = normals_;
-		// (U1-1) The versions of the geometries its BLAS holds (RecordSkinning made them; a held BLAS has them too: it has no records, not no version).
+		// (U1-1) The versions of the geometries its BLAS holds (RecordSkinning made them).
 		const bool versioned = static_cast<std::size_t>(a_group.firstVersion) + a_group.versions <= skinGroupVersions_.size();
 		if (n.wanted) {
 			n.versionInst.push_back(static_cast<std::uint32_t>(n.versions.size() / CharacterNormalsLayout::kVersionWords));
@@ -133,8 +133,8 @@ namespace RayTracingRT
 		if (!n.wanted)
 			return;
 		// (53v) One member entry per geometry (CommittedGeometryIndex = the build's member order, as the attribute entries above); a member
-		// without normals (or not skinned yet) has none. A held BLAS: none at all.
-		const bool listed = !a_group.held && a_group.members > 0 && static_cast<std::size_t>(a_group.firstMember) + a_group.members <= skinGroupMembers_.size();
+		// without normals (or not skinned yet) has none.
+		const bool listed = a_group.members > 0 && static_cast<std::size_t>(a_group.firstMember) + a_group.members <= skinGroupMembers_.size();
 		n.inst.push_back(listed ? static_cast<std::uint32_t>(n.members.size() / 2) : UINT32_MAX);
 		n.inst.push_back(listed ? a_group.members : 0u);
 		bool any = false;

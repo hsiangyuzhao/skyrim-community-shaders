@@ -1630,6 +1630,14 @@ void RayTracing::FillWind(RayTracingRT::FrameInput& a_input)
 
 bool RayTracing::SkinsWanted() const { return backend.SkinAvailable() && (settings.Characters || !scene.SkinnedRefs().empty()); }
 
+void RayTracing::CharacterRect(float o_rect[4]) const
+{
+	if (!scene.GetLoadedRect(o_rect, false)) {  // nothing captured: an area that holds nobody, so every character leaves the scene
+		o_rect[0] = o_rect[1] = 1.0f;
+		o_rect[2] = o_rect[3] = -1.0f;
+	}
+}
+
 void RayTracing::UpdateSkins(const float a_rect[4], double a_budgetMs, std::uint32_t a_maxCaptures, const RE::NiPoint3* a_eye)
 {
 	characters.SetWorld(scene.SkinnedRefs(), scene.LoadedActors(), scene.TableSwitches(), settings.Characters);
@@ -1658,9 +1666,13 @@ const RayTracingRelevance::Region* RayTracing::CurrentRelevance()
 	return relevanceEarlyOk ? &relevanceEarly : nullptr;
 }
 
+bool RayTracing::ReflectionsMeetCharacters() const { return settings.ReflectionsCharacters && ReflectionsWanted(); }
+
+const RayTracingRelevance::Region* RayTracing::CharacterRelevance() { return ReflectionsMeetCharacters() ? nullptr : CurrentRelevance(); }
+
 void RayTracing::BuildExactRelevance(const RayTracingRT::FrameInput& a_input, const float a_traceRect[4], double a_camX, double a_camY, double a_camZ)
 {
-	// (47u) Every ray this exterior frame traces: the sun's (from the trace rect toward the sun, kMaxRayLength), the point lights' (to a
+	// (47u) Every ray this exterior frame traces but the reflections' (CharacterRelevance): the sun's (from the trace rect toward the sun, kMaxRayLength), the point lights' (to a
 	// point of their emitter ball; beam / aimed sources cannot be bounded: everything) and the short ones (RTAO, probes). The frustum is
 	// the shaders' own (invViewProj), widened by 3 % with a 64-unit margin (the starts' error bounds and the skin's raise).
 	RayTracingRelevance::Inputs in;
@@ -1714,14 +1726,8 @@ void RayTracing::ResolveRelevance(const RayTracingRelevance::Region* a_exact, co
 		relLateTotal += late;
 	}
 	relNpcCulledThisFrame = characters.CulledLastUpdate();
-	if (relNpcCulledThisFrame == 0 || (a_exact && !characters.CulledReachable(*a_exact)))
+	if (relNpcCulledThisFrame == 0 || (a_exact && !ReflectionsMeetCharacters() && !characters.CulledReachable(*a_exact)))
 		return;
-	if (!a_world) {
-		// Cannot happen (NPCs are culled only on exterior sun frames, which pass their rect); counted, never silently.
-		relFallbackThisFrame = true;
-		++relFallbacks;
-		return;
-	}
 	relFallbackThisFrame = true;
 	++relFallbacks;
 	if (backend.HasPrepared())
@@ -1731,8 +1737,11 @@ void RayTracing::ResolveRelevance(const RayTracingRelevance::Region* a_exact, co
 	skinDraws.clear();
 	skinBones.clear();
 	characters.SetRelevance(nullptr);
-	if (a_world && SkinsWanted()) {
-		UpdateSkins(a_world, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
+	if (SkinsWanted()) {
+		float world[4];
+		if (!a_world)
+			CharacterRect(world);
+		UpdateSkins(a_world ? a_world : world, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
 		characters.CollectDraws(skinDraws, skinBones);
 	}
 	relNpcCulledThisFrame = 0;
@@ -2828,10 +2837,11 @@ void RayTracing::RunEarlyPrep()
 		skinBones.clear();
 		if (SkinsWanted()) {
 			float world[4];
-			characters.SetRelevance(interior ? nullptr : CurrentRelevance());  // (47u)
+			characters.SetRelevance(interior ? nullptr : CharacterRelevance());  // (47u)
+			CharacterRect(world);
 			if (interior)
 				UpdateSkins(interiorRect, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
-			else if (scene.GetLoadedRect(world, false))
+			else
 				UpdateSkins(world, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
 			characters.CollectDraws(skinDraws, skinBones);
 			charactersUpdatedEarly = true;
@@ -4020,10 +4030,9 @@ void RayTracing::RunFrame()
 		skinBones.clear();
 		if (SkinsWanted()) {
 			float world[4];
-			characters.SetRelevance(CurrentRelevance());  // (47u)
-			if (scene.GetLoadedRect(world, false))
-				UpdateSkins(world, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
-			// Every captured (and retiring) shape is traced, also on a frame without an update.
+			characters.SetRelevance(CharacterRelevance());  // (47u)
+			CharacterRect(world);
+			UpdateSkins(world, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
 			characters.CollectDraws(skinDraws, skinBones);
 		}
 		cpuLast.characters = static_cast<float>(static_cast<double>(Qpc() - charactersStart) * QpcMs());
@@ -8629,13 +8638,13 @@ std::string RayTracing::LogStamp()
 
 void RayTracing::LogCharacterEvents()
 {
-	// (50p) D1 (the backend's merged character groups: no instance this frame, or F1 holding the last built BLAS) and D2 (Characters::Update /
+	// (50p) D1 (the backend's merged character groups: no instance this frame, or one without some of its parts) and D2 (Characters::Update /
 	// EndFrame events). Rate-limited as LogPointMiss: at most kLines lines per kWindowMs, the rest counted and reported with the next line.
 	static constexpr std::uint32_t kLines = 12;
 	static constexpr double kWindowMs = 10000.0;
 	std::vector<std::string> lines;
 	static constexpr const char* kMiss[] = { "-", "build budget (GPU time of merged builds used up)", "build cap (3 merged builds this frame already)",
-		"pool allocation (the BLAS pool is growing)", "empty prebuild info", "not uploaded / skinned this frame", "other" };
+		"pool allocation (the BLAS pool is growing; the parts that fit are traced at this frame's pose)", "empty prebuild info", "not uploaded / skinned this frame", "other" };
 	for (const auto& e : backend.TakeSkinGroupEvents()) {
 		std::string who = characters.DescribeSerial(e.key);
 		if (who.empty())
@@ -8643,10 +8652,7 @@ void RayTracing::LogCharacterEvents()
 		const char* reason = kMiss[std::min<std::size_t>(static_cast<std::size_t>(e.reason), std::size(kMiss) - 1)];
 		const std::string numbers = std::format("merged builds this frame {}, triangles {} / {} (needed {}), periodic rebuild took the first slot: {}", e.groupBuildsNow,
 			e.trisUsed, e.triBudget, e.trisNeeded, e.periodicTookSlot ? "yes" : "no");
-		if (e.held)
-			lines.push_back(std::format("Character {} kept its last ray-traced shape (rebuild waiting, frame {}): {}; {}", who, e.holdFrames, reason, numbers));
-		else
-			lines.push_back(std::format("Character {} not in the RT scene this frame: {}; {}", who, reason, numbers));
+		lines.push_back(std::format("Character {} not (wholly) in the RT scene this frame: {}; {}", who, reason, numbers));
 	}
 	for (auto& text : characters.TakeEvents())
 		lines.push_back(std::move(text));

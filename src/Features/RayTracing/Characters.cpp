@@ -697,6 +697,21 @@ namespace RayTracingCharacters
 		}
 	}
 
+	void Characters::Untrace(Shape& a_shape)
+	{
+		if (a_shape.registered)
+			RayTracingSceneTable::TheRoll().Untrace(a_shape.geometry.get(), RayTracingSceneTable::Why::NotSeen);
+		a_shape.registered = a_shape.drawable = a_shape.reuse = false;
+	}
+
+	void Characters::Retire(std::unique_ptr<Actor> a_actor)
+	{
+		for (auto* shapes : { &a_actor->shapes, &a_actor->retiringShapes })
+			for (auto& shape : *shapes)
+				Untrace(*shape);
+		retiring_.push_back(std::move(a_actor));
+	}
+
 	void Characters::ReleaseAll(RayTracingRT::Backend& a_backend)
 	{
 		shapeNotes_.clear();  // (53p)
@@ -1207,6 +1222,9 @@ namespace RayTracingCharacters
 		a_actor.readOk = false;
 		a_actor.scanned = a_scan;
 		a_actor.bonesRead = 0;
+		for (auto* shapes : { &a_actor.shapes, &a_actor.retiringShapes })
+			for (auto& shape : *shapes)
+				shape->freshOk = false;  // until its bones are read below
 		RE::NiAVObject* root = a_actor.root.get();
 		const auto translate = root->world.translate;
 		a_actor.origin[0] = translate.x;
@@ -1231,11 +1249,12 @@ namespace RayTracingCharacters
 				}
 			}
 		}
-		for (auto& shape : a_actor.shapes) {
-			shape->freshOk = ReadBones(*shape, a_actor.origin, shape->fresh);
-			if (shape->freshOk)
-				a_actor.bonesRead += static_cast<std::uint32_t>(shape->bones.size());
-		}
+		for (auto* shapes : { &a_actor.shapes, &a_actor.retiringShapes })
+			for (auto& shape : *shapes) {
+				shape->freshOk = ReadBones(*shape, a_actor.origin, shape->fresh);
+				if (shape->freshOk)
+					a_actor.bonesRead += static_cast<std::uint32_t>(shape->bones.size());
+			}
 		// (54m) Sync Faces Every Frame: the whole morphed position buffer (under the engine's lock), compared bit for bit with what the ray
 		// tracer holds. A few thousand vertices: a copy and a memcmp, on this read lane.
 		bool anyFace = false;
@@ -1802,7 +1821,7 @@ namespace RayTracingCharacters
 		for (const auto& entry : world_)
 			worldNow.emplace(entry.ref.get(), entry.root.get());
 
-		// 2. Actors that left (or got new 3D) retire: traced this frame with their last matrices.
+		// 2. Actors that left (or got new 3D) retire: the game does not draw that 3D any more, so it is not traced either.
 		{
 			std::size_t keep = 0;
 			for (std::size_t a = 0; a < actors_.size(); ++a) {
@@ -1816,7 +1835,7 @@ namespace RayTracingCharacters
 							actors_[keep] = std::move(actor);
 						++keep;
 					} else
-						retiring_.push_back(std::move(actor));
+						Retire(std::move(actor));
 					continue;
 				}
 				const bool wanted = seen.erase(ref) != 0;  // what is left in it afterwards is not tracked yet
@@ -1830,7 +1849,7 @@ namespace RayTracingCharacters
 						actors_[keep] = std::move(actor);
 					++keep;
 				} else {
-					retiring_.push_back(std::move(actor));
+					Retire(std::move(actor));
 					if (wanted)
 						seen.insert(ref);
 				}
@@ -2065,6 +2084,8 @@ namespace RayTracingCharacters
 						++keep;
 					} else {
 						++stats_.retiredShapes;
+						if (it == found.end())
+							Untrace(*shape);  // the game does not draw it any more
 						actor->twinsDirty = true;  // (S1.1b)
 						actor->retiringShapes.push_back(std::move(shape));
 					}
@@ -2163,7 +2184,19 @@ namespace RayTracingCharacters
 		const std::int64_t commitStart = Qpc();
 		stillReused_ = 0;
 		culledActors_ = 0;
+		const std::uint32_t frame32 = static_cast<std::uint32_t>(frame_);
 		for (auto& actor : actors_) {
+			// Parts on their way out (replaced, or out for want of memory): once more, at this frame's pose, or not at all.
+			for (auto& shape : actor->retiringShapes) {
+				shape->reuse = false;
+				if (shape->freshOk && shape->fresh.size() == shape->matrices.size()) {
+					shape->freshOk = false;
+					shape->matrices.swap(shape->fresh);
+					shape->poseFrame = frame32;
+					std::copy_n(actor->origin, 3, shape->origin);
+				} else if (shape->poseFrame != frame32)
+					Untrace(*shape);  // no pose of this frame: not traced
+			}
 			// (47u) Skip Updates That Cannot Affect the Image: an NPC outside the early region (its bounds now and those of the pose its
 			// BLASes hold) for kCullAfterFrames Updates keeps that pose, moved with its root, unread (asleep), without skinning or
 			// refits; RayTracing checks it against the frame's exact rays before the trace (CulledReachable) and redoes the frame's
@@ -2172,6 +2205,7 @@ namespace RayTracingCharacters
 			actor->culled = false;
 			if (actor->asleep) {
 				for (auto& shape : actor->shapes) {
+					shape->poseUnread = false;
 					shape->freshOk = false;
 					shape->poseBound = -1.0f;
 					shape->reuse = shape->drawable && !a_backend.SkinRestStale(shape->handle) && a_backend.SkinPoseHeld(shape->handle, shape->poseFrame);
@@ -2185,7 +2219,6 @@ namespace RayTracingCharacters
 			// receivers that still match it (fresh: this frame's read; matrices: the held pose; both relative to the origin the instance moves
 			// with). Every part alike, a smoothed head (Smooth Coarse Heads) too: this is the move of its flat triangles, its lift off them is added in one
 			// place (Backend::PublishedVersion).
-			const std::uint32_t frame32 = static_cast<std::uint32_t>(frame_);
 			auto heldBound = [&](Shape& a_shape) {
 				a_shape.boundFrame = frame32;
 				if (std::memcmp(a_shape.fresh.data(), a_shape.matrices.data(), a_shape.fresh.size() * sizeof(float)) == 0)
@@ -2212,13 +2245,14 @@ namespace RayTracingCharacters
 						++stats_.morphConfirmed;
 					}
 				}
+				shape->poseUnread = !shape->freshOk && shape->poseFrame != frame32;  // (one captured this frame has this frame's pose)
 				if (!shape->freshOk)
-					continue;  // not read (captured this frame: read at capture; or a bad read: the last ones)
+					continue;
 				shape->freshOk = false;
 				// (53k) Update in Place: new rest positions not skinned yet -> skinned this frame (no culled / still-pose reuse), so the
 				// face in the BLAS is never the old one.
 				// (54z) THE condition of every reuse below: the traced BLAS holds the pose these matrices are (poseFrame). A draw nothing was recorded
-				// for (a frame without a trace, a loading screen), or one its held merged BLAS has not read, left it at an older pose: skinned now.
+				// for (a frame without a trace, a loading screen), or one no merged BLAS has read, left it at an older pose: skinned now.
 				if (a_backend.SkinRestStale(shape->handle) || !a_backend.SkinPoseHeld(shape->handle, shape->poseFrame)) {
 					shape->matrices.swap(shape->fresh);
 					shape->poseFrame = frame32;  // (U1-1) this frame's read
@@ -2303,7 +2337,15 @@ namespace RayTracingCharacters
 				// skeleton's: still traced this frame if they had left the cascades, so no frame without their shadow).
 				const bool excluded = actor->bodyOnly && !shape->BodyPart();
 				auto& roll = RayTracingSceneTable::TheRoll();
-				if (stale || excluded) {
+				const bool ready = a_backend.IsSkinShapeReady(shape->handle) && (!shape->alpha || a_backend.IsAlphaTextureReady(shape->texture));
+				if (shape->registered && (shape->poseUnread || !ready)) {
+					roll.Untrace(shape->geometry.get(), shape->poseUnread ? Why::PoseUnread : Why::Building);
+					shape->registered = false;
+				}
+				if (shape->poseUnread) {
+					roll.Set(shape->geometry.get(), Why::PoseUnread);
+					shape->drawable = shape->reuse = false;  // never at an older pose
+				} else if (stale || excluded) {
 					const auto why = excluded ? Why::FarParts : staleSkeleton ? Why::StaleSkeleton : Why::FirstPersonOff;
 					if (shape->registered) {
 						roll.Untrace(shape->geometry.get(), why);
@@ -2313,8 +2355,7 @@ namespace RayTracingCharacters
 						shape->drawable = false;
 					}
 				} else {
-					if (!shape->registered && a_backend.IsSkinShapeReady(shape->handle) &&
-						(!shape->alpha || a_backend.IsAlphaTextureReady(shape->texture))) {
+					if (!shape->registered && ready) {
 						roll.Trace(shape->geometry.get(), actor->world ? RayTracingSceneTable::Also::kForward : RayTracingSceneTable::Also::kCharacter);
 						shape->registered = true;
 					} else if (!shape->registered)
@@ -2440,33 +2481,26 @@ namespace RayTracingCharacters
 			std::copy_n(a_actor.origin, 3, actor.origin);
 			RayTracingCharacterCore::AddDraw(shape, actor, a_npc, a_owner, o_draws, o_bones);
 		};
-		for (const auto* list : { &actors_, &retiring_ }) {
-			for (const auto& actor : *list) {
-				// (46e) One key per reference (an actor with a new 3D may also be retiring with its old one).
-				const void* ref = actor->ref.get();
-				std::uint32_t owner = 0;
-				if (ref && !actor->world) {
-					for (const auto& [known, key] : owners_)
-						if (known == ref)
-							owner = key;
-					if (owner == 0) {
-						owner = static_cast<std::uint32_t>(owners_.size()) + 1;
-						owners_.emplace_back(ref, owner);
-					}
-				}
-				if (actor->player)
-					playerKey_ = owner;  // (R2)
-				if (splitCarried_ && list == &actors_ && owner != 0 && actor->root) {
-					std::vector<RE::NiPoint3> lights;
-					for (const char* hand : { "SHIELD", "WEAPON", "NPC L Hand [LHnd]", "NPC R Hand [RHnd]" })
-						CollectLights(actor->root->GetObjectByName(hand), lights);
-					for (const auto& position : lights)
-						heldLights_.push_back({ owner, position });
-				}
-				for (const auto* shapes : { &actor->shapes, &actor->retiringShapes })
-					for (const auto& shape : *shapes)
-						add(*shape, *actor, !actor->player && !actor->world, owner);
+		for (const auto& actor : actors_) {
+			// (46e) One key per reference.
+			const void* ref = actor->ref.get();
+			std::uint32_t owner = 0;
+			if (ref && !actor->world) {
+				owner = static_cast<std::uint32_t>(owners_.size()) + 1;
+				owners_.emplace_back(ref, owner);
 			}
+			if (actor->player)
+				playerKey_ = owner;  // (R2)
+			if (splitCarried_ && owner != 0 && actor->root) {
+				std::vector<RE::NiPoint3> lights;
+				for (const char* hand : { "SHIELD", "WEAPON", "NPC L Hand [LHnd]", "NPC R Hand [RHnd]" })
+					CollectLights(actor->root->GetObjectByName(hand), lights);
+				for (const auto& position : lights)
+					heldLights_.push_back({ owner, position });
+			}
+			for (const auto* shapes : { &actor->shapes, &actor->retiringShapes })
+				for (const auto& shape : *shapes)
+					add(*shape, *actor, !actor->player && !actor->world, owner);
 		}
 		std::sort(owners_.begin(), owners_.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 		collectMs_ = static_cast<float>(static_cast<double>(Qpc() - start) * QpcMs());
@@ -2498,7 +2532,7 @@ namespace RayTracingCharacters
 			const std::uint64_t bytes = a_backend.SkinShapeBytes(shape->handle);
 			actor.needBytes += bytes;
 			actor.refused[shape->signature] = { RayTracingSceneTable::Why::Budget, bytes };
-			actor.retiringShapes.push_back(std::move(shape));  // traced this frame, released in EndFrame
+			actor.retiringShapes.push_back(std::move(shape));  // traced this frame at this frame's pose, released in EndFrame
 		}
 		actor.shapes.clear();
 		actor.scanUntil = std::max(actor.scanUntil, frame_ + 1);  // its entries in the roll follow the next full scan
@@ -2570,56 +2604,54 @@ const Actor& a_actor, double o_lo[2][3], double o_hi[2][3])
 		bool haveOthers = false;
 		double oc[3]{};
 		double orad = 0.0;
-		for (const auto* list : { &actors_, &retiring_ }) {
-			for (const auto& actor : *list) {
-				if (!actor || !actor->root || actor->world)
-					continue;
-				const auto& bound = actor->root->worldBound;
-				const auto& translate = actor->root->world.translate;
-				double c[3];
-				double r;
-				if (std::isfinite(bound.radius) && bound.radius > 1.0f && bound.radius < 4096.0f) {
-					c[0] = bound.center.x;
-					c[1] = bound.center.y;
-					c[2] = bound.center.z;
-					r = bound.radius + kMargin;
-				} else {
-					c[0] = translate.x;
-					c[1] = translate.y;
-					c[2] = translate.z + 64.0;
-					r = kFallbackRadius;
-				}
-				if (!std::isfinite(c[0]) || !std::isfinite(c[1]) || !std::isfinite(c[2]))
-					continue;
-				if (actor->player) {
-					o_player[0] = static_cast<float>(c[0] - a_camera[0]);
-					o_player[1] = static_cast<float>(c[1] - a_camera[1]);
-					o_player[2] = static_cast<float>(c[2] - a_camera[2]);
-					o_player[3] = static_cast<float>(std::max(r, static_cast<double>(o_player[3])));
-					continue;
-				}
-				if (!haveOthers) {
-					std::copy_n(c, 3, oc);
-					orad = r;
-					haveOthers = true;
-					continue;
-				}
-				// Smallest sphere holding both.
-				const double d[3] = { c[0] - oc[0], c[1] - oc[1], c[2] - oc[2] };
-				const double dist = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-				if (dist + r <= orad)
-					continue;
-				if (dist + orad <= r) {
-					std::copy_n(c, 3, oc);
-					orad = r;
-					continue;
-				}
-				const double newRadius = 0.5 * (dist + orad + r);
-				const double k = (newRadius - orad) / std::max(dist, 1e-6);
-				for (int i = 0; i < 3; ++i)
-					oc[i] += d[i] * k;
-				orad = newRadius;
+		for (const auto& actor : actors_) {
+			if (!actor || !actor->root || actor->world)
+				continue;
+			const auto& bound = actor->root->worldBound;
+			const auto& translate = actor->root->world.translate;
+			double c[3];
+			double r;
+			if (std::isfinite(bound.radius) && bound.radius > 1.0f && bound.radius < 4096.0f) {
+				c[0] = bound.center.x;
+				c[1] = bound.center.y;
+				c[2] = bound.center.z;
+				r = bound.radius + kMargin;
+			} else {
+				c[0] = translate.x;
+				c[1] = translate.y;
+				c[2] = translate.z + 64.0;
+				r = kFallbackRadius;
 			}
+			if (!std::isfinite(c[0]) || !std::isfinite(c[1]) || !std::isfinite(c[2]))
+				continue;
+			if (actor->player) {
+				o_player[0] = static_cast<float>(c[0] - a_camera[0]);
+				o_player[1] = static_cast<float>(c[1] - a_camera[1]);
+				o_player[2] = static_cast<float>(c[2] - a_camera[2]);
+				o_player[3] = static_cast<float>(std::max(r, static_cast<double>(o_player[3])));
+				continue;
+			}
+			if (!haveOthers) {
+				std::copy_n(c, 3, oc);
+				orad = r;
+				haveOthers = true;
+				continue;
+			}
+			// Smallest sphere holding both.
+			const double d[3] = { c[0] - oc[0], c[1] - oc[1], c[2] - oc[2] };
+			const double dist = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+			if (dist + r <= orad)
+				continue;
+			if (dist + orad <= r) {
+				std::copy_n(c, 3, oc);
+				orad = r;
+				continue;
+			}
+			const double newRadius = 0.5 * (dist + orad + r);
+			const double k = (newRadius - orad) / std::max(dist, 1e-6);
+			for (int i = 0; i < 3; ++i)
+				oc[i] += d[i] * k;
+			orad = newRadius;
 		}
 		if (haveOthers) {
 			o_others[0] = static_cast<float>(oc[0] - a_camera[0]);
