@@ -2520,7 +2520,7 @@ namespace RayTracingCharacters
 	RayTracingSceneTable::Room Characters::NeedOf(const RayTracingRT::Backend& a_backend, const Actor& a_actor) const
 	{
 		RayTracingSceneTable::Room need;
-		need.bytes = a_backend.SkinGroupBytes(a_actor.serial);
+		need.bytes = a_actor.mergedBytes;
 		for (const auto& shape : a_actor.shapes) {
 			need.bytes += a_backend.SkinShapeBytes(shape->handle);
 			need.records += a_backend.SkinShapeRecords(shape->handle);
@@ -2549,13 +2549,16 @@ namespace RayTracingCharacters
 		std::uint32_t last = 0;
 		bool leaving = false;
 		for (const auto& actor : actors_) {
+			const std::uint64_t merged = a_backend.SkinGroupBytes(actor->serial);
+			if (actor->in && merged != 0)
+				actor->mergedBytes = merged;
 			const auto need = NeedOf(a_backend, *actor);
 			places_.push_back({ actor->distance, actor->player, actor->outsideFrames < kCullAfterFrames, actor->in, need });
 			for (const auto& shape : actor->shapes) {
 				vertices += shape->vertices;
 				bytes += a_backend.SkinShapeBytes(shape->handle);
 			}
-			bytes += a_backend.SkinGroupBytes(actor->serial);
+			bytes += merged;
 			in += actor->in ? 1 : 0;
 			last = actor->in ? std::max(last, actor->rank) : last;
 			leaving = leaving || !actor->retiringShapes.empty();

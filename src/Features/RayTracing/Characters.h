@@ -462,6 +462,7 @@ namespace RayTracingCharacters
 			std::uint32_t rank = 0;     // its place in this Update's order (RayTracingSceneTable::Admit)
 			bool in = false;            // there is room for it
 			std::uint64_t roomWait = 0;
+			std::uint64_t mergedBytes = 0;  // what its merged BLASes took last (they come back with it)
 			std::string missing;          // what of it the budget leaves out, as last logged
 			bool culled = false;
 			bool skinBoundValid = false;
