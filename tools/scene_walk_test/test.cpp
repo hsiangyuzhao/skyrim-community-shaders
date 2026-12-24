@@ -167,6 +167,47 @@ namespace
 		std::printf("changes after the capture: %zu steps\n", std::size(steps));
 	}
 
+	/// A solid hidden since its cell was captured, while the cell is captured anew: the old chunk still holds it (and casts its shadow), and an instance of its
+	/// own is being made. Every frame each holder says what it knows; the entry must say the chunk's, and not change back and forth.
+	void Recapture()
+	{
+#if !defined(WALK_16E)
+		T::Roll roll;
+		const int shape = 0;
+		bool chunk = false, fresh = false, own = false;
+		const auto is = [&](Why a_why, const char* a_when) {
+			if (const auto why = roll.Find(&shape).why; why != a_why)
+				Fail(std::string("captured anew, ") + a_when + ": '" + T::Text(why) + "', should be '" + T::Text(a_why) + "'");
+		};
+		roll.Hold(&shape, T::Class::Solid, Why::Building);
+		T::Keep(roll, &shape, 0, Why::None, Why::None, chunk);
+		is(Why::None, "before");
+		T::Keep(roll, &shape, 0, Why::HiddenInChunk, Why::None, chunk);
+		is(Why::HiddenInChunk, "hidden");
+		roll.Hold(&shape, T::Class::Solid, Why::Building);  // a second capture that baked it again
+		roll.Hold(&shape, T::Class::Solid, Why::Building);  // its own instance
+		for (int frame = 0; frame < 3; ++frame) {
+			T::Keep(roll, &shape, 0, Why::HiddenInChunk, Why::None, chunk);
+			is(Why::HiddenInChunk, "the old chunk");
+			T::Keep(roll, &shape, 0, Why::Hidden, Why::Building, fresh);
+			is(Why::HiddenInChunk, "the new capture");
+			T::Keep(roll, &shape, 0, Why::Hidden, Why::Building, own);
+			is(Why::HiddenInChunk, "its own instance");
+		}
+		T::Keep(roll, &shape, 0, Why::None, Why::None, chunk);
+		is(Why::None, "shown again");
+		T::Keep(roll, &shape, 0, Why::HiddenInChunk, Why::None, chunk);
+		roll.Drop(&shape, Why::NotSeen);  // the old capture goes
+		T::Keep(roll, &shape, 0, Why::Hidden, Why::Building, fresh);
+		T::Keep(roll, &shape, 0, Why::Hidden, Why::Building, own);
+		is(Why::Hidden, "the old chunk gone");
+		T::Keep(roll, &shape, 0, Why::None, Why::None, own);
+		is(Why::None, "shown by its own instance");
+		if (roll.Faults() != 0)
+			Fail("captured anew: the roll was called wrongly");
+#endif
+	}
+
 	/// The walk from above and the question from below give one answer, whatever the graph and whatever was asked before.
 	void Random(int a_graphs)
 	{
@@ -249,6 +290,7 @@ namespace
 int main()
 {
 	Changes();
+	Recapture();
 	Random(2000);
 	std::printf(g_failures ? "%d FAILED\n" : "all passed\n", g_failures);
 	return g_failures != 0;

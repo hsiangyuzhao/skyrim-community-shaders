@@ -59,7 +59,8 @@ namespace RayTracingSceneTable
 			++faults_;
 			return;
 		}
-		if (it->second.why == a_why)
+		// A chunk that still has the shape speaks for it (its shadow is there) until it lets go of it, whatever the shape's other holders wait for.
+		if (it->second.why == a_why || (it->second.why == Why::HiddenInChunk && it->second.holders > 1))
 			return;
 		it->second.why = a_why;
 		changed_ = true;

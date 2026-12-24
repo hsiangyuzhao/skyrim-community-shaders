@@ -598,7 +598,7 @@ namespace RayTracingScene
 			auto& roll = RayTracingSceneTable::TheRoll();
 			if (a_cell.geometryTraced[g])
 				roll.Untrace(geometry.get(), RayTracingSceneTable::Why::NotSeen);
-			roll.Drop(geometry.get());
+			roll.Drop(geometry.get(), RayTracingSceneTable::Why::NotSeen);  // (another holder says anew what it is)
 		}
 		a_cell.filterRegistered = false;
 		Forget(a_cell.left);
@@ -1884,12 +1884,13 @@ RE::BSGeometry* a_geometry)
 		RayTracingSceneWalk::AskDrawn(
 			a_cell.geometries.size(), [&](std::size_t g) { return std::pair<const RE::NiAVObject*, const RE::NiAVObject*>(a_cell.geometries[g].get(), rootOf(g)); },
 			[&](std::size_t g, Why a_why) {
+				if (a_cell.geometryOwner[g] >= a_cell.tracked.size())
+					a_why = Why::None;  // the landscape: no reference to ask under
 				if (a_why != Why::None) {
 					a_why = a_traced ? Why::HiddenInChunk : a_why;
-					if (const auto owner = a_cell.geometryOwner[g]; owner < a_cell.tracked.size()) {
-						ownStatics_[a_cell.tracked[owner].ref.get()] = a_cell.tracked[owner].root;
-						a_cell.dirty = true;
-					}
+					const auto& owner = a_cell.tracked[a_cell.geometryOwner[g]];
+					ownStatics_[owner.ref.get()] = owner.root;
+					a_cell.dirty = true;
 				}
 				bool traced = a_cell.geometryTraced[g] != 0;
 				RayTracingSceneTable::Keep(roll, a_cell.geometries[g].get(), also, a_why, a_traced ? Why::None : hold_ ? Why::HeldBack : Why::Building, traced);
