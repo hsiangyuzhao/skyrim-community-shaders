@@ -307,18 +307,18 @@ void State::Setup()
 	Util::FrameTrace::SetVramScope({});
 }
 
-static std::string GetConfigPath(State::ConfigMode a_configMode)
+static std::filesystem::path GetConfigPath(State::ConfigMode a_configMode)
 {
 	switch (a_configMode) {
 	case State::ConfigMode::USER:
-		return Util::PathHelpers::GetSettingsUserPath().string();
+		return Util::PathHelpers::GetSettingsUserPath();
 	case State::ConfigMode::TEST:
-		return Util::PathHelpers::GetSettingsTestPath().string();
+		return Util::PathHelpers::GetSettingsTestPath();
 	case State::ConfigMode::THEME:
-		return Util::PathHelpers::GetSettingsThemePath().string();
+		return Util::PathHelpers::GetSettingsThemePath();
 	case State::ConfigMode::DEFAULT:
 	default:
-		return Util::PathHelpers::GetSettingsDefaultPath().string();
+		return Util::PathHelpers::GetSettingsDefaultPath();
 	}
 }
 
@@ -328,20 +328,24 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 	json settings;
 	bool errorDetected = false;
 
-	auto configFolderPath = std::filesystem::path(GetConfigPath(a_configMode)).parent_path().string();
-	auto defaultConfigFilePath = GetConfigPath(ConfigMode::DEFAULT);
-	auto userConfigFilePath = GetConfigPath(ConfigMode::USER);
+	const auto configFolder = GetConfigPath(a_configMode).parent_path();
+	const auto configFolderPath = Util::FileName::TextOf(configFolder);
+	const auto defaultConfigFile = GetConfigPath(ConfigMode::DEFAULT);
+	const auto defaultConfigFilePath = Util::FileName::TextOf(defaultConfigFile);
+	const auto userConfigFile = GetConfigPath(ConfigMode::USER);
+	const auto userConfigFilePath = Util::FileName::TextOf(userConfigFile);
 
 	try {
-		std::filesystem::create_directories(configFolderPath);
+		std::filesystem::create_directories(configFolder);
 	} catch (const std::filesystem::filesystem_error& e) {
 		logger::warn("Error creating directory during Load ({}) : {}\n", configFolderPath, e.what());
 		errorDetected = true;
 	}
 
 	// Attempt to load the config file
-	auto tryLoadConfig = [&](const std::string& path) -> bool {
-		std::ifstream i(path);
+	auto tryLoadConfig = [&](const std::filesystem::path& file) -> bool {
+		auto i = Util::SafeWrite::Open(file);
+		const std::string path = Util::FileName::TextOf(file);
 		logger::info("Attempting to open config file: {}", path);
 		if (!i.is_open()) {
 			logger::warn("Unable to open config file: {}", path);
@@ -362,12 +366,12 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 
 	// Step 1: Always start with default settings
 	logger::info("Loading default settings from: {}", defaultConfigFilePath);
-	if (!tryLoadConfig(defaultConfigFilePath)) {
+	if (!tryLoadConfig(defaultConfigFile)) {
 		logger::info("No default config ({}), generating new one", defaultConfigFilePath);
 		std::fill(enabledClasses, enabledClasses + magic_enum::enum_integer(RE::BSShader::Type::Total) - 1, true);
 		Save(ConfigMode::DEFAULT);
 		// Attempt to load the newly created config
-		if (!tryLoadConfig(defaultConfigFilePath)) {
+		if (!tryLoadConfig(defaultConfigFile)) {
 			logger::error("Error opening newly created default config file ({})\n", defaultConfigFilePath);
 			return;
 		}
@@ -391,7 +395,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 	// Step 3: Apply user settings on top of default + overrides
 	if (a_configMode == ConfigMode::USER) {
 		json userSettings;
-		std::ifstream userFile(userConfigFilePath);
+		auto userFile = Util::SafeWrite::Open(userConfigFile);
 		if (userFile.is_open()) {
 			try {
 				userFile >> userSettings;
@@ -589,9 +593,10 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 bool State::Save(ConfigMode a_configMode)
 {
 	Util::FrameTrace::NoteJob(Util::FrameTrace::Job::SettingsSave);  // (47p)
-	const std::string configPath = GetConfigPath(a_configMode);
+	const auto configFile = GetConfigPath(a_configMode);
+	const std::string configPath = Util::FileName::TextOf(configFile);
 	json settings;
-	const std::string error = Util::SafeWrite::Make(configPath, [&] {
+	const std::string error = Util::SafeWrite::Make(configFile, [&] {
 		std::filesystem::create_directories(Util::PathHelpers::GetCommunityShaderPath());
 		settings = CurrentSettings();
 		return Util::SafeWrite::AsText(Util::SafeWrite::Dump(settings, 1));
@@ -1073,14 +1078,14 @@ void State::LoadTheme()
 	auto themeConfigPath = Util::PathHelpers::GetSettingsThemePath();
 
 	if (!std::filesystem::exists(themeConfigPath)) {
-		logger::info("No theme config file found at: {}", themeConfigPath.string());
+		logger::info("No theme config file found at: {}", Util::FileName::TextOf(themeConfigPath));
 		return;
 	}
 
 	try {
-		std::ifstream themeFile(themeConfigPath);
+		auto themeFile = Util::SafeWrite::Open(themeConfigPath);
 		if (!themeFile.is_open()) {
-			logger::warn("Unable to open theme config file: {}", themeConfigPath.string());
+			logger::warn("Unable to open theme config file: {}", Util::FileName::TextOf(themeConfigPath));
 			return;
 		}
 
@@ -1089,7 +1094,7 @@ void State::LoadTheme()
 		themeFile.close();
 
 		if (themeSettings["Menu"].is_object()) {
-			logger::info("Loading theme settings from: {}", themeConfigPath.string());
+			logger::info("Loading theme settings from: {}", Util::FileName::TextOf(themeConfigPath));
 			globals::menu->LoadTheme(themeSettings["Menu"]);
 		}
 	} catch (const std::exception& e) {
@@ -1114,9 +1119,9 @@ void State::SaveTheme()
 		return Util::SafeWrite::AsText(Util::SafeWrite::Dump(themeSettings, 4) + "\n");
 	});
 	if (!error.empty()) {
-		Util::OnScreenMessage::Show(std::format("Theme NOT saved: {}. The file on disk is as it was: {}", error, themeConfigPath.string()), Util::OnScreenMessage::Kind::Error);
+		Util::OnScreenMessage::Show(std::format("Theme NOT saved: {}. The file on disk is as it was: {}", error, Util::FileName::TextOf(themeConfigPath)), Util::OnScreenMessage::Kind::Error);
 		return;
 	}
 
-	logger::info("Theme settings saved to: {}", themeConfigPath.string());
+	logger::info("Theme settings saved to: {}", Util::FileName::TextOf(themeConfigPath));
 }

@@ -193,7 +193,7 @@ namespace ABCompare
 				return Util::SafeWrite::Dump(j);
 			});
 			if (!error.empty())
-				Util::OnScreenMessage::Show(std::format("A/B slots NOT saved: {}: {}", path.string(), error), Util::OnScreenMessage::Kind::Error);
+				Util::OnScreenMessage::Show(std::format("A/B slots NOT saved: {}: {}", Util::FileName::TextOf(path), error), Util::OnScreenMessage::Kind::Error);
 		}
 
 		void EnsureLoaded()
@@ -208,7 +208,7 @@ namespace ABCompare
 			if (!std::filesystem::exists(path, ec))
 				return;
 			try {
-				std::ifstream i(path);
+				auto i = Util::SafeWrite::Open(path);
 				json j;
 				i >> j;
 				if (j.contains("A"))
@@ -217,9 +217,9 @@ namespace ABCompare
 					SlotFromJson(slotB, j["B"]);
 				++slotsVersion;
 				writtenVersion = slotsVersion;
-				logger::info("[A/B Compare] Slots loaded from {} (A: {}, B: {})", path.string(), slotA.stored, slotB.stored);
+				logger::info("[A/B Compare] Slots loaded from {} (A: {}, B: {})", Util::FileName::TextOf(path), slotA.stored, slotB.stored);
 			} catch (const std::exception& e) {
-				logger::warn("[A/B Compare] Ignoring unreadable {}: {}", path.string(), e.what());
+				logger::warn("[A/B Compare] Ignoring unreadable {}: {}", Util::FileName::TextOf(path), e.what());
 				slotA = {};
 				slotB = {};
 			}

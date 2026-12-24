@@ -278,11 +278,8 @@ std::vector<std::string> PostProcessing::LoadPresets()
 		return o_presets;
 	}
 
-	for (const auto& entry : std::filesystem::directory_iterator(ppPresetPath)) {
-		if (entry.is_regular_file() && entry.path().extension() == ".json") {
-			o_presets.push_back(entry.path().stem().string());
-		}
-	}
+	for (const auto& file : Util::FileName::JsonIn(ppPresetPath))
+		o_presets.push_back(Util::FileName::NameOf(file));
 
 	return o_presets;
 }
@@ -291,13 +288,9 @@ void PostProcessing::LoadPresetFrom(std::string a_name)
 {
 	json a_presets = {};
 
-	// if the name has .json, remove it
-	if (a_name.ends_with(".json"))
-		a_name = a_name.substr(0, a_name.size() - 5);
-
 	try {
 		logger::info("Loading preset: {}", a_name);
-		std::ifstream i{ std::format("{}\\{}.json", ppPresetPath, a_name) };
+		auto i = Util::SafeWrite::Open(Util::FileName::JsonFor(ppPresetPath, a_name));
 		i >> a_presets;
 	} catch (const std::exception& e) {
 		logger::warn("Failed to load preset: {}. Error: {}", a_name, e.what());
@@ -326,8 +319,9 @@ void PostProcessing::SavePresetTo(std::string a_name)
 		return;
 	}
 
-	std::string presetPath = std::format("{}\\{}.json", ppPresetPath, a_name);
-	const std::string error = Util::SafeWrite::Make(presetPath, [&] { return Util::SafeWrite::AsText(Util::SafeWrite::Dump(a_presets, 4)); });
+	const auto file = Util::FileName::JsonFor(ppPresetPath, a_name);
+	const std::string presetPath = Util::FileName::TextOf(file);
+	const std::string error = Util::SafeWrite::Make(file, [&] { return Util::SafeWrite::AsText(Util::SafeWrite::Dump(a_presets, 4)); });
 	if (error.empty())
 		logger::info("Saved preset to {}", presetPath);
 	else

@@ -310,7 +310,7 @@ json SettingsOverrideManager::LoadAppliedOverridesTracking() const
 			return appliedOverrides;
 		}
 
-		std::ifstream file(trackingPath);
+		auto file = Util::SafeWrite::Open(trackingPath);
 		if (file.is_open()) {
 			try {
 				file >> appliedOverrides;
@@ -382,7 +382,7 @@ void SettingsOverrideManager::SaveAppliedOverridesTracking(const json& appliedOv
 		}
 
 		if (const std::string error = Util::SafeWrite::Make(trackingPath, [&] { return Util::SafeWrite::AsText(Util::SafeWrite::Dump(appliedOverrides, 1)); }); !error.empty())
-			logger::warn("Applied overrides tracking file not written, it is as it was: {}: {}", trackingPath.string(), error);
+			logger::warn("Applied overrides tracking file not written, it is as it was: {}: {}", Util::FileName::TextOf(trackingPath), error);
 	} catch (const std::filesystem::filesystem_error& e) {
 		logger::info("Filesystem error saving applied overrides tracking: {}", e.what());
 	} catch (const std::exception& e) {

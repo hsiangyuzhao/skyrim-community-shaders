@@ -54,7 +54,7 @@ namespace PNState
 	void ReadPBRRecordConfigs(const std::string& rootPath, std::function<void(const std::string&, const json&)> recordReader)
 	{
 		if (std::filesystem::exists(rootPath)) {
-			auto configs = clib_util::distribution::get_configs(rootPath, "", ".json");
+			const auto configs = Util::FileName::JsonIn(rootPath);
 
 			if (configs.empty()) {
 				logger::warn("[TruePBR] no .json files were found within the {} folder, aborting...", rootPath);
@@ -63,10 +63,11 @@ namespace PNState
 
 			logger::info("[TruePBR] {} matching jsons found", configs.size());
 
-			for (auto& path : configs) {
+			for (const auto& file : configs) {
+				const std::string path = Util::FileName::TextOf(file);
 				logger::info("[TruePBR] loading json : {}", path);
 
-				std::ifstream fileStream(path);
+				auto fileStream = Util::SafeWrite::Open(file);
 				if (!fileStream.is_open()) {
 					logger::error("[TruePBR] failed to read {}", path);
 					continue;
@@ -80,7 +81,7 @@ namespace PNState
 					continue;
 				}
 
-				const auto editorId = std::filesystem::path(path).stem().string();
+				const auto editorId = Util::FileName::NameOf(file);
 				recordReader(editorId, config);
 			}
 		}
@@ -88,10 +89,12 @@ namespace PNState
 
 	void SavePBRRecordConfig(const std::string& rootPath, const std::string& editorId, const json& config)
 	{
-		std::filesystem::create_directory(rootPath);
+		std::error_code ec;
+		std::filesystem::create_directory(rootPath, ec);
 
-		const std::string outputPath = std::format("{}\\{}.json", rootPath, editorId);
-		if (const std::string error = Util::SafeWrite::Make(outputPath, [&] { return Util::SafeWrite::AsText(Util::SafeWrite::Dump(config, 4)); }); !error.empty())
+		const auto file = Util::FileName::JsonFor(rootPath, editorId);
+		const std::string outputPath = Util::FileName::TextOf(file);
+		if (const std::string error = Util::SafeWrite::Make(file, [&] { return Util::SafeWrite::AsText(Util::SafeWrite::Dump(config, 4)); }); !error.empty())
 			Util::OnScreenMessage::Show(std::format("PBR settings NOT saved: {}: {}", outputPath, error), Util::OnScreenMessage::Kind::Error);
 	}
 }

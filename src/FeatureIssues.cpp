@@ -815,12 +815,12 @@ namespace FeatureIssues
 		// TestIniInfo method implementations
 		bool TestIniInfo::stillExists() const
 		{
-			return std::filesystem::exists(testIniPath);
+			return std::filesystem::exists(Util::FileName::PathFrom(testIniPath));
 		}
 
 		bool TestIniInfo::wasManuallyDeleted() const
 		{
-			return !std::filesystem::exists(testIniPath);
+			return !std::filesystem::exists(Util::FileName::PathFrom(testIniPath));
 		}
 
 		bool LoadPersistentTestState()
@@ -831,7 +831,7 @@ namespace FeatureIssues
 			}
 
 			try {
-				std::ifstream file(stateFilePath);
+				auto file = Util::SafeWrite::Open(stateFilePath);
 				if (!file) {
 					return false;
 				}
@@ -1085,7 +1085,7 @@ namespace FeatureIssues
 						throw std::runtime_error("Failed to write file contents");
 					}
 					TestIniInfo testInfo;
-					testInfo.testIniPath = iniPath.string();
+					testInfo.testIniPath = Util::FileName::TextOf(iniPath);
 					testInfo.isNewFile = true;
 					testInfo.testType = "obsolete";
 					testInfo.featureName = testCase.selectedFeature;
@@ -1123,7 +1123,7 @@ namespace FeatureIssues
 						throw std::runtime_error("Failed to write file contents");
 					}
 					TestIniInfo testInfo;
-					testInfo.testIniPath = unknownIniPath.string();
+					testInfo.testIniPath = Util::FileName::TextOf(unknownIniPath);
 					testInfo.isNewFile = true;
 					testInfo.testType = "unknown";
 					testInfo.featureName = unknownFeature;
@@ -1266,7 +1266,7 @@ namespace FeatureIssues
 						}
 
 						TestIniInfo testInfo;
-						testInfo.testIniPath = iniPath.string();
+						testInfo.testIniPath = Util::FileName::TextOf(iniPath);
 						testInfo.isNewFile = false;
 						testInfo.testType = "version mismatch";
 						testInfo.featureName = testFeatureName;
@@ -1297,7 +1297,7 @@ namespace FeatureIssues
 							throw std::runtime_error("Failed to write file contents");
 						}
 						TestIniInfo testInfo;
-						testInfo.testIniPath = iniPath.string();
+						testInfo.testIniPath = Util::FileName::TextOf(iniPath);
 						testInfo.isNewFile = true;
 						testInfo.testType = "version mismatch";
 						testInfo.featureName = testFeatureName;
@@ -1332,7 +1332,7 @@ namespace FeatureIssues
 
 				int obsoleteCount = 0, unknownCount = 0, versionMismatchCount = 0;
 				for (const auto& testInfo : createdInis) {
-					std::filesystem::path path(testInfo.testIniPath);
+					std::filesystem::path path = Util::FileName::PathFrom(testInfo.testIniPath);
 					std::string filename = path.filename().string();
 					if (filename.find("ComplexParallax") != std::string::npos ||
 						filename.find("WaterBlending") != std::string::npos ||
@@ -1362,7 +1362,7 @@ namespace FeatureIssues
 					if (testInfo.isNewFile) {
 						// Remove the test INI file we created.
 						std::error_code ec;  // Use the error_code overload to avoid exceptions for non-critical errors like the file not existing.
-						if (const bool removed = std::filesystem::remove(testInfo.testIniPath, ec); ec) {
+						if (const bool removed = std::filesystem::remove(Util::FileName::PathFrom(testInfo.testIniPath), ec); ec) {
 							logger::warn("Error while trying to delete {}: {}", testInfo.testIniPath, ec.message());
 							success = false;
 						} else if (removed) {
@@ -1373,7 +1373,7 @@ namespace FeatureIssues
 						// Restore original version using INI functions
 						CSimpleIniA ini;
 						ini.SetUnicode();
-						SI_Error result = ini.LoadFile(testInfo.testIniPath.c_str());
+						SI_Error result = ini.LoadFile(Util::FileName::PathFrom(testInfo.testIniPath).c_str());
 						if (result >= 0) {
 							// Restore the original version
 							if (testInfo.originalVersion == "none") {
@@ -1386,7 +1386,7 @@ namespace FeatureIssues
 
 							// Save the restored INI file
 							std::string content;
-							if (ini.Save(content, true) >= 0 && Util::SafeWrite::Replace(testInfo.testIniPath, content).empty()) {
+							if (ini.Save(content, true) >= 0 && Util::SafeWrite::Replace(Util::FileName::PathFrom(testInfo.testIniPath), content).empty()) {
 								logger::debug("Restored original version in INI: {}", testInfo.testIniPath);
 							} else {
 								throw std::runtime_error("Failed to save restored INI file");

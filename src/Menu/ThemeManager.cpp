@@ -528,12 +528,12 @@ size_t ThemeManager::DiscoverThemes()
 
 	auto themesDir = GetThemesDirectory();
 	if (!std::filesystem::exists(themesDir)) {
-		logger::info("Themes directory does not exist: {}", themesDir.string());
+		logger::info("Themes directory does not exist: {}", Util::FileName::TextOf(themesDir));
 		discovered = true;
 		return 0;
 	}
 
-	logger::info("Discovering themes in: {}", themesDir.string());
+	logger::info("Discovering themes in: {}", Util::FileName::TextOf(themesDir));
 
 	try {
 		for (const auto& entry : std::filesystem::directory_iterator(themesDir)) {
@@ -545,7 +545,7 @@ size_t ThemeManager::DiscoverThemes()
 			auto fileSize = entry.file_size();
 			if (fileSize > MAX_FILE_SIZE) {
 				logger::warn("Theme file too large, skipping: {} ({}MB)",
-					entry.path().filename().string(), fileSize / (1024 * 1024));
+					Util::FileName::TextOf(entry.path().filename()), fileSize / (1024 * 1024));
 				continue;
 			}
 
@@ -598,7 +598,7 @@ bool ThemeManager::LoadTheme(const std::string& themeName, json& themeSettings)
 	}
 
 	auto it = std::find_if(themes.begin(), themes.end(),
-		[&themeName](const ThemeInfo& theme) { return theme.name == themeName; });
+		[file = Util::FileName::TextOf(std::wstring_view(Util::FileName::StemFor(themeName))), &themeName](const ThemeInfo& theme) { return theme.name == themeName || theme.name == file; });
 
 	if (it == themes.end()) {
 		logger::warn("Theme not found: {}", themeName);
@@ -642,12 +642,8 @@ bool ThemeManager::SaveTheme(const std::string& themeName, const json& themeSett
 		{ "Theme", themeSettings }
 	};
 
-	// Generate safe filename (remove invalid characters)
-	std::string safeFileName = themeName;
-	std::replace_if(safeFileName.begin(), safeFileName.end(), [](char c) { return c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|'; }, '_');
-
 	auto themesDir = GetThemesDirectory();
-	auto filePath = themesDir / (safeFileName + ".json");
+	auto filePath = Util::FileName::JsonFor(themesDir, themeName);  // (without the characters a file name cannot have)
 
 	try {
 		// Ensure themes directory exists
@@ -656,11 +652,11 @@ bool ThemeManager::SaveTheme(const std::string& themeName, const json& themeSett
 		// Write the theme file
 		const std::string error = Util::SafeWrite::Make(filePath, [&] { return Util::SafeWrite::AsText(Util::SafeWrite::Dump(fullTheme, 4)); });  // Pretty print with 4-space indentation
 		if (!error.empty()) {
-			Util::OnScreenMessage::Show(std::format("Theme NOT saved: {}: {}", filePath.string(), error), Util::OnScreenMessage::Kind::Error);
+			Util::OnScreenMessage::Show(std::format("Theme NOT saved: {}: {}", Util::FileName::TextOf(filePath), error), Util::OnScreenMessage::Kind::Error);
 			return false;
 		}
 
-		logger::info("Saved theme: {} to {}", themeName, filePath.string());
+		logger::info("Saved theme: {} to {}", themeName, Util::FileName::TextOf(filePath));
 
 		// Refresh themes to include the new one
 		RefreshThemes();
@@ -697,7 +693,7 @@ void ThemeManager::CreateDefaultThemeFiles()
 
 	try {
 		std::filesystem::create_directories(themesDir);
-		logger::info("Ensured themes directory exists: {}", themesDir.string());
+		logger::info("Ensured themes directory exists: {}", Util::FileName::TextOf(themesDir));
 	} catch (const std::filesystem::filesystem_error& e) {
 		logger::warn("Failed to create themes directory: {}", e.what());
 		return;
@@ -726,7 +722,7 @@ void ThemeManager::CreateDefaultThemeFiles()
 	try {
 		std::ofstream file(defaultThemeFile);
 		if (!file.is_open()) {
-			logger::warn("Failed to create default theme file: {}", defaultThemeFile.string());
+			logger::warn("Failed to create default theme file: {}", Util::FileName::TextOf(defaultThemeFile));
 			return;
 		}
 
@@ -749,7 +745,7 @@ void ThemeManager::CreateDefaultThemeFiles()
 })";
 
 		file.close();
-		logger::info("Created default theme file: {}", defaultThemeFile.string());
+		logger::info("Created default theme file: {}", Util::FileName::TextOf(defaultThemeFile));
 	} catch (const std::exception& e) {
 		logger::warn("Failed to create default theme file: {}", e.what());
 	}
@@ -758,21 +754,21 @@ void ThemeManager::CreateDefaultThemeFiles()
 std::unique_ptr<ThemeManager::ThemeInfo> ThemeManager::LoadThemeFile(const std::filesystem::path& filePath)
 {
 	auto themeInfo = std::make_unique<ThemeInfo>();
-	themeInfo->name = filePath.stem().string();
-	themeInfo->filePath = filePath.string();
+	themeInfo->name = Util::FileName::NameOf(filePath);
+	themeInfo->filePath = Util::FileName::TextOf(filePath);
 	themeInfo->lastModified = GetFileModTime(filePath);
 
 	try {
 		// Security: Verify path is within themes directory
 		auto themesDir = GetThemesDirectory();
 		if (!Util::IsPathWithinDirectory(themesDir, filePath)) {
-			logger::error("Security: Theme file outside allowed directory: {}", filePath.string());
+			logger::error("Security: Theme file outside allowed directory: {}", Util::FileName::TextOf(filePath));
 			return themeInfo;
 		}
 
-		std::ifstream file(filePath);
+		auto file = Util::SafeWrite::Open(filePath);
 		if (!file.is_open()) {
-			logger::warn("Failed to open theme file: {}", filePath.string());
+			logger::warn("Failed to open theme file: {}", Util::FileName::TextOf(filePath));
 			return themeInfo;
 		}
 
@@ -780,7 +776,7 @@ std::unique_ptr<ThemeManager::ThemeInfo> ThemeManager::LoadThemeFile(const std::
 		file >> data;
 
 		if (!ValidateThemeData(data)) {
-			logger::warn("Invalid theme data in file: {}", filePath.string());
+			logger::warn("Invalid theme data in file: {}", Util::FileName::TextOf(filePath));
 			return themeInfo;
 		}
 
@@ -808,7 +804,7 @@ std::unique_ptr<ThemeManager::ThemeInfo> ThemeManager::LoadThemeFile(const std::
 		themeInfo->isValid = true;
 
 	} catch (const std::exception& e) {
-		logger::warn("Error parsing theme file {}: {}", filePath.string(), e.what());
+		logger::warn("Error parsing theme file {}: {}", Util::FileName::TextOf(filePath), e.what());
 	}
 
 	return themeInfo;
