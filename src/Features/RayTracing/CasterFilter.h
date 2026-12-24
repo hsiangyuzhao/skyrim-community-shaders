@@ -22,7 +22,7 @@ namespace RE
  *    hook brackets with SetInSunCascade(), and
  *  - when this frame's latch (Latch(), taken before the shadow maps are drawn) says the ray
  *    tracer will run this frame, and
- *  - for a geometry registered by the scene capture whose current world bound lies inside the filter rect
+ *  - for a geometry the scene table's roll says is traced whose current world bound lies inside the filter rect
  *    (the ray-traced area minus the hand-off band, so the band keeps its shadow-map shadow).
  *
  * Render thread only. With Ray Tracing off nothing is registered and Decide() is one branch.
@@ -30,7 +30,7 @@ namespace RE
  * (47z) "Keep Buildings in the Game's Sun Shadow Map" (Latch a_keep): forward (blended) surfaces that are not the depth-buffer surface
  * (glass, blend-only arches such as Solitude's strellis01, banners, particles, water) read the cascades at their own position
  * (Lighting.hlsl's 47h depth check, Effect / Water / Volumetric Shadows / fog), so the casters RT took over were missing for them. With
- * the switch, a registered keepable caster (Add a_keepable: captured statics / landscape / doors / movable statics and non-foliage
+ * the switch, a traced caster of Also::kForward (SceneTable.h: captured statics / landscape / doors / movable statics and non-foliage
  * cut-outs; never foliage, trees or characters) whose live bound radius is at least kKeepMinRadius is not skipped in the near cascades
  * (slices < kKeepSlices) but drawn into a second depth array of the same size (the DSV swapped around its draw: Decide() kRedirect,
  * BeginRedirect / EndRedirect). The engine's own cascades -- so its shadow mask, CombineCS's min(mask, rt) and every deferred
@@ -130,17 +130,9 @@ namespace RayTracingCasterFilter
 	[[nodiscard]] std::uint64_t KeptBytes();
 	void ReleaseKept();
 
-	/// Registration of covered geometry, counted (two captures may hold the same geometry while a
-	/// cell is re-captured). Callers guarantee that a registered geometry's triangles are in every
-	/// TLAS traced until its Remove(): registration follows the BLAS build, removal happens after
-	/// the frame's trace was submitted (45e).
-	/// (47z) a_keepable: may stay in the near cascades with Keep Buildings in the Game's Sun Shadow Map (any capture holding it as
-	/// keepable makes it keepable).
-	void Add(const RE::BSGeometry* a_geometry, bool a_keepable = false, bool a_character = false);
-	void Remove(const RE::BSGeometry* a_geometry);
+	/// Which shapes the ray tracer covers: RayTracingSceneTable::TheRoll() (a traced shape is in every trace until its holder takes it out, after the frame's
+	/// trace was submitted). Clear: nothing latched, nothing noted (Ray Tracing went off).
 	void Clear();
-	/// (45i) Changes on every Clear(): holders of registrations (characters) register again.
-	[[nodiscard]] std::uint32_t Epoch();
 
 	[[nodiscard]] std::uint32_t RegisteredCount();
 	/// Passes skipped during the last completed frame, and during the frame in progress.

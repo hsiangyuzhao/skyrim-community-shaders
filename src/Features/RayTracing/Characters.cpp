@@ -620,9 +620,14 @@ namespace RayTracingCharacters
 
 	void Characters::ReleaseShape(RayTracingRT::Backend& a_backend, Shape& a_shape)
 	{
-		if (a_shape.registered)
-			RayTracingCasterFilter::Remove(a_shape.geometry.get());
-		a_shape.registered = false;
+		if (a_shape.geometry) {
+			auto& roll = RayTracingSceneTable::TheRoll();
+			if (a_shape.registered)
+				roll.Untrace(a_shape.geometry.get(), RayTracingSceneTable::Why::NotSeen);
+			if (a_shape.held)
+				roll.Drop(a_shape.geometry.get());
+		}
+		a_shape.registered = a_shape.held = false;
 		if (a_shape.info != RayTracingRT::kInvalidAlphaInfo)
 			a_backend.ReleaseAlphaInfo(a_shape.info);
 		if (a_shape.texture != RayTracingRT::kInvalidAlphaTexture)
@@ -637,8 +642,44 @@ namespace RayTracingCharacters
 		a_shape.handle = RayTracingRT::kInvalidSkin;
 	}
 
+	void Characters::DropLeft(Actor& a_actor)
+	{
+		for (const auto& [geometry, why] : a_actor.left)
+			RayTracingSceneTable::TheRoll().Drop(geometry.get());
+		a_actor.left.clear();
+	}
+
+	void Characters::HoldLeft(Actor& a_actor)
+	{
+		using RayTracingSceneTable::Why;
+		auto& roll = RayTracingSceneTable::TheRoll();
+		std::size_t at = 0;
+		bool same = true;
+		static thread_local std::vector<std::pair<RE::BSGeometry*, Why>> now;
+		now.clear();
+		for (const auto& found : a_actor.found) {
+			if (std::any_of(a_actor.shapes.begin(), a_actor.shapes.end(), [&](const std::unique_ptr<Shape>& a_shape) { return a_shape->geometry.get() == found.geometry; }))
+				continue;
+			const auto it = a_actor.refused.find(found.signature);
+			now.emplace_back(found.geometry, it != a_actor.refused.end() ? it->second : Why::Building);
+			same = same && at < a_actor.left.size() && a_actor.left[at].first.get() == found.geometry && a_actor.left[at].second == now.back().second;
+			++at;
+		}
+		if (same && at == a_actor.left.size())
+			return;
+		std::vector<std::pair<RE::NiPointer<RE::BSGeometry>, Why>> next;
+		next.reserve(now.size());
+		for (const auto& [geometry, why] : now) {
+			roll.Hold(geometry, RayTracingSceneTable::ClassOf(why), why);
+			next.emplace_back(RE::NiPointer<RE::BSGeometry>(geometry), why);
+		}
+		DropLeft(a_actor);
+		a_actor.left = std::move(next);
+	}
+
 	void Characters::ReleaseActor(RayTracingRT::Backend& a_backend, Actor& a_actor)
 	{
+		DropLeft(a_actor);
 		for (auto* shapes : { &a_actor.shapes, &a_actor.retiringShapes }) {
 			for (auto& shape : *shapes)
 				ReleaseShape(a_backend, *shape);
@@ -1036,7 +1077,7 @@ namespace RayTracingCharacters
 			// is taken in first person too: the game casts the player's shadow with that model.
 			auto* node = object->AsNode();
 			if (RayTracingSceneTable::NodeWhy(object->GetFlags().any(RE::NiAVObject::Flag::kHidden) && !(a_actor.player && object == a_actor.root.get()),
-					node && netimmerse_cast<RE::NiBillboardNode*>(node), false, true) != RayTracingSceneTable::Why::None)
+					node && netimmerse_cast<RE::NiBillboardNode*>(node)) != RayTracingSceneTable::Why::None)
 				continue;
 			if (node) {
 				for (auto& child : node->GetChildren())
@@ -1695,15 +1736,6 @@ namespace RayTracingCharacters
 		}
 		if (flushRequested_.exchange(false))
 			ReleaseAll(a_backend);
-		// The scene dropped the caster filter (its own flush): registrations are made again.
-		if (const std::uint32_t epoch = RayTracingCasterFilter::Epoch(); epoch != filterEpoch_) {
-			filterEpoch_ = epoch;
-			for (auto* list : { &actors_, &retiring_ })
-				for (auto& actor : *list)
-					for (auto* shapes : { &actor->shapes, &actor->retiringShapes })
-						for (auto& shape : *shapes)
-							shape->registered = false;
-		}
 		if (!a_backend.SkinAvailable()) {
 			if (!Empty())
 				ReleaseAll(a_backend);
@@ -1996,8 +2028,8 @@ namespace RayTracingCharacters
 				// alpha budget of every own-body ray). Judged once per signature, like any refused shape.
 				if (std::string why; OverlayOf(found, fi, why)) {
 					++stats_.skipOverlay;
-					actor->refused.insert(entry.signature);
 					const auto overlay = RayTracingSceneTable::OverlayAnswer();
+					actor->refused[entry.signature] = overlay.why;
 					logger::info("[RayTracing] Characters: '{}' of {} not traced: {}{}", entry.geometry->name.c_str() ? entry.geometry->name.c_str() : "",
 						ActorName(actor->ref.get()), RayTracingSceneTable::Text(overlay.why), why);
 					NoteSkipped(*actor, entry.geometry, overlay.why, why);
@@ -2005,7 +2037,7 @@ namespace RayTracingCharacters
 				}
 				if (actor->shapes.size() >= RayTracingSceneTable::kMaxShapesPerActor) {
 					++stats_.skipShapeCap;
-					actor->refused.insert(entry.signature);
+					actor->refused[entry.signature] = RayTracingSceneTable::Why::ShapeCap;
 					NoteSkipped(*actor, entry.geometry, RayTracingSceneTable::Why::ShapeCap);  // (53p)
 					continue;
 				}
@@ -2031,13 +2063,18 @@ namespace RayTracingCharacters
 					if (replaced && inPlace_ && shape->grouped && replaced->grouped)
 						replaced->replacedBy = shape->handle;
 					actor->twinsDirty = true;  // (S1.1b)
+					RayTracingSceneTable::TheRoll().Hold(entry.geometry, shape->alpha ? RayTracingSceneTable::Class::BodyCutout : RayTracingSceneTable::Class::Body,
+						RayTracingSceneTable::Why::Building);
+					shape->held = true;
 					actor->shapes.push_back(std::move(shape));  // its matrices are this frame's (read at capture)
 				}
 				else {
-					actor->refused.insert(entry.signature);  // judged once (a changed shape has a new signature)
+					actor->refused[entry.signature] = why;  // judged once (a changed shape has a new signature)
 					NoteSkipped(*actor, entry.geometry, why);  // (53p)
 				}
 			}
+			if (actor->scanned)
+				HoldLeft(*actor);
 			// (S1.1b) Capture-time hair twins: only when the actor's shape set changed (never per frame).
 			if (actor->twinsDirty) {
 				actor->twinsDirty = false;
@@ -2185,6 +2222,7 @@ namespace RayTracingCharacters
 		stats_.vertices = 0;
 		stats_.hairShapes = 0;
 		stats_.remappedShapes = stats_.remappedTraced = 0;  // (54j)
+		using RayTracingSceneTable::Why;
 		// (45j) In first person (weapons drawn especially) camera mods hide or fold the third-person
 		// arms outside the shadow pass: the traced player then lost its arms. By default the player
 		// stays in the shadow map in first person (still traced on the frame it switches).
@@ -2206,19 +2244,23 @@ namespace RayTracingCharacters
 				// (47q) A body-only NPC's physics parts, hair and cut-out parts: back to the engine cascades and out of the TLAS (as a stale
 				// skeleton's: still traced this frame if they had left the cascades, so no frame without their shadow).
 				const bool excluded = actor->bodyOnly && !shape->BodyPart();
+				auto& roll = RayTracingSceneTable::TheRoll();
 				if (stale || excluded) {
+					const auto why = excluded ? Why::FarParts : staleSkeleton ? Why::StaleSkeleton : Why::FirstPersonOff;
 					if (shape->registered) {
-						RayTracingCasterFilter::Remove(shape->geometry.get());
+						roll.Untrace(shape->geometry.get(), why);
 						shape->registered = false;
 					} else {
+						roll.Set(shape->geometry.get(), why);
 						shape->drawable = false;
 					}
 				} else {
 					if (!shape->registered && a_backend.IsSkinShapeReady(shape->handle) &&
 						(!shape->alpha || a_backend.IsAlphaTextureReady(shape->texture))) {
-						RayTracingCasterFilter::Add(shape->geometry.get(), false, true);  // (53w) a character shape (Characters in the Sun Shadow Map)
+						roll.Trace(shape->geometry.get(), RayTracingSceneTable::Also::kCharacter);
 						shape->registered = true;
-					}
+					} else if (!shape->registered)
+						roll.Set(shape->geometry.get(), Why::Building);
 					shape->drawable = !shape->alpha || a_backend.IsAlphaTextureReady(shape->texture);
 				}
 				++stats_.shapes;

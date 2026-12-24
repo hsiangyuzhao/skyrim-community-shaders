@@ -3,10 +3,14 @@
 // geometry comes from and how its transparency is read. Engine-free: compiled into the plugin (Scene.cpp, Characters.cpp, SnapshotParts.cpp read
 // the facts from the game) and into tools\scene_table_test (the facts of a capture's geometry\shapes.jsonl and characters\*.jsonl).
 
+#include <ankerl/unordered_dense.h>
+
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <memory>
 
 namespace RayTracingSceneTable
 {
@@ -33,7 +37,8 @@ namespace RayTracingSceneTable
 	namespace GeometryType
 	{
 		inline constexpr std::uint8_t kParticles = 1, kStripParticles = 2, kTriShape = 3, kDynamicTriShape = 4, kMeshLODTriShape = 5, kLODMultiIndexTriShape = 6,
-									  kMultiIndexTriShape = 7, kSubIndexTriShape = 8;
+									  kMultiIndexTriShape = 7, kSubIndexTriShape = 8, kSubIndexLandTriShape = 9, kMultiStreamInstanceTriShape = 10,
+									  kParticleShaderDynamicTriShape = 11;
 	}
 
 	/// NiAlphaProperty::TestFunction.
@@ -45,16 +50,14 @@ namespace RayTracingSceneTable
 		None,
 		// its class (the rows of kSceneTable)
 		Morphing,
-		MeshLod,
-		MultiIndex,
-		SubIndex,
+		DistantGeometry,
+		Grass,
 		Particles,
 		OtherGeometry,
 		OtherShader,
 		Skinned,
 		Decal,
 		Invisible,
-		TreeAnimated,
 		LodShader,
 		NoCastFlag,
 		Refraction,
@@ -62,14 +65,9 @@ namespace RayTracingSceneTable
 		Blended,
 		FacePart,
 		Overlay,
-		// a cut-out that is not traced as one, nor as a solid
-		CutoutPlant,
-		CutoutEdgesOff,
-		CutoutOff,
-		CutoutTwoSided,
-		CutoutSmall,
-		CutoutTest,
 		// the user's switches
+		PlantsOff,
+		CutoutsOff,
 		HairOff,
 		PhysicsOff,
 		CharacterCutoutsOff,
@@ -77,6 +75,7 @@ namespace RayTracingSceneTable
 		Hidden,
 		InactiveBranch,
 		// its data
+		CutoutUnread,
 		NoCpuCopy,
 		GeometryUnread,
 		BadData,
@@ -85,18 +84,26 @@ namespace RayTracingSceneTable
 		// limits
 		Budget,
 		ShapeCap,
+		// now
+		NotSeen,
+		Building,
+		HeldBack,
+		KindOff,
+		FarParts,
+		StaleSkeleton,
+		FirstPersonOff,
 		Count
 	};
-	inline constexpr const char* kWhyText[] = { "", "not a plain BSTriShape (BSDynamicTriShape)", "not a plain BSTriShape (BSMeshLODTriShape)",
-		"not a plain BSTriShape (multi-index, snow)", "not a plain BSTriShape (sub-index)", "not a plain BSTriShape (particles)", "not a plain BSTriShape",
-		"not drawn with the Lighting shader", "skinned", "decal", "material alpha 0 (invisible helper)", "tree-animated", "LOD shader flag", "does not cast shadows",
+	inline constexpr const char* kWhyText[] = { "", "moved by the game every frame (dynamic shape without a skin)", "distant geometry (LOD shape)",
+		"grass", "particles", "not a triangle shape",
+		"not drawn with the Lighting shader", "skinned", "decal", "material alpha 0 (invisible helper)", "LOD shader flag", "does not cast shadows",
 		"refraction (heat haze)", "under a camera-facing billboard node", "alpha-blended", "tiny face part (eyes, brows, mouth)", "class: overlay (not traced)",
-		"alpha-tested (vegetation: leaves, bushes; follows the Foliage setting)",
-		"alpha-tested (edge-only cutout; Treat Mostly-Opaque Alpha-Tested Shapes as Opaque is off)", "alpha-tested", "alpha-tested (two-sided)", "alpha-tested (small)",
-		"alpha-tested (threshold / test function)", "hair with Hair on the shadow map", "physics part (HDT) with physics parts off",
-		"alpha-tested with alpha-tested casters off", "hidden node", "inactive child of a switch node", "no CPU copy of its vertices / indices",
+		"alpha-tested plant with Foliage on the shadow map", "alpha-tested with Cut-outs on the shadow map", "hair with Hair on the shadow map", "physics part (HDT) with physics parts off",
+		"alpha-tested with alpha-tested casters off", "hidden node", "inactive child of a switch node", "alpha-tested, its texture or texture coordinates cannot be read", "no CPU copy of its vertices / indices",
 		"geometry type not supported", "bad data (index / bone out of range, unknown vertex layout)", "placement (skinned vertices outside the game's bounds)",
-		"alpha texture / record failed", "refused by the backend (VRAM budget, size)", "past the shape cap per actor" };
+		"alpha texture / record failed", "refused by the backend (VRAM budget, size)", "past the shape cap per actor", "not met by the scene (its cell is not captured)",
+		"its acceleration structure or texture is being built", "ready, waiting for the area's hand-off", "left to the shadow map by Objects in Ray Tracing",
+		"a part of a far character that keeps its body only", "skeleton not where its character is", "the player in first person, set to the shadow map" };
 	static_assert(std::size(kWhyText) == static_cast<std::size_t>(Why::Count));
 	[[nodiscard]] constexpr const char* Text(Why a_why) { return kWhyText[static_cast<std::size_t>(a_why)]; }
 
@@ -128,16 +135,14 @@ namespace RayTracingSceneTable
 		BodyCutout,
 		Land,
 		Morphing,
-		MeshLod,
-		MultiIndex,
-		SubIndex,
+		DistantGeometry,
+		Grass,
 		Particles,
 		OtherGeometry,
 		OtherShader,
 		Skinned,
 		Decal,
 		Invisible,
-		TreeAnimated,   // sways, outside trees and plants
 		LodShader,
 		NoCastFlag,
 		Refraction,
@@ -170,16 +175,14 @@ namespace RayTracingSceneTable
 		{ Class::BodyCutout, true, true, true, true, Source::Skin, Surface::Cutout, Why::None },
 		{ Class::Land, false, false, false, true, Source::Land, Surface::Solid, Why::None },
 		{ Class::Morphing, false, false, false, false, Source::None, Surface::None, Why::Morphing },
-		{ Class::MeshLod, false, false, false, false, Source::None, Surface::None, Why::MeshLod },
-		{ Class::MultiIndex, false, false, false, false, Source::None, Surface::None, Why::MultiIndex },
-		{ Class::SubIndex, false, false, false, false, Source::None, Surface::None, Why::SubIndex },
+		{ Class::DistantGeometry, false, false, false, false, Source::None, Surface::None, Why::DistantGeometry },
+		{ Class::Grass, false, false, false, false, Source::None, Surface::None, Why::Grass },
 		{ Class::Particles, false, false, false, false, Source::None, Surface::None, Why::Particles },
 		{ Class::OtherGeometry, false, false, false, false, Source::None, Surface::None, Why::OtherGeometry },
 		{ Class::OtherShader, false, false, false, false, Source::None, Surface::None, Why::OtherShader },
 		{ Class::Skinned, false, false, false, false, Source::None, Surface::None, Why::Skinned },
 		{ Class::Decal, false, false, false, false, Source::None, Surface::None, Why::Decal },
 		{ Class::Invisible, false, false, false, false, Source::None, Surface::None, Why::Invisible },
-		{ Class::TreeAnimated, false, false, false, false, Source::None, Surface::None, Why::TreeAnimated },
 		{ Class::LodShader, false, false, false, false, Source::None, Surface::None, Why::LodShader },
 		{ Class::NoCastFlag, false, false, false, false, Source::None, Surface::None, Why::NoCastFlag },
 		{ Class::Refraction, false, false, false, false, Source::None, Surface::None, Why::Refraction },
@@ -187,7 +190,7 @@ namespace RayTracingSceneTable
 		{ Class::Blended, false, false, false, false, Source::None, Surface::None, Why::Blended },
 		{ Class::FacePart, false, false, false, false, Source::None, Surface::None, Why::FacePart },
 		{ Class::Overlay, false, false, false, false, Source::None, Surface::None, Why::Overlay },
-		{ Class::UntracedCutout, false, false, false, false, Source::None, Surface::None, Why::CutoutOff },
+		{ Class::UntracedCutout, false, false, false, false, Source::None, Surface::None, Why::CutoutsOff },
 	};
 	static_assert(std::size(kSceneTable) == static_cast<std::size_t>(Class::Count) && [] {
 		for (std::size_t i = 0; i < std::size(kSceneTable); ++i)
@@ -196,6 +199,15 @@ namespace RayTracingSceneTable
 		return true;
 	}());
 	[[nodiscard]] constexpr const Row& RowOf(Class a_class) { return kSceneTable[static_cast<std::size_t>(a_class)]; }
+
+	/// The class a reason stands for (a character's part whose reason is none of its class: Body).
+	[[nodiscard]] constexpr Class ClassOf(Why a_why)
+	{
+		for (const auto& row : kSceneTable)
+			if (row.why == a_why && a_why != Why::None && row.cls != Class::UntracedCutout)
+				return row.cls;
+		return Class::Body;
+	}
 
 	/// TLAS instance mask bits (the shaders' masks: RayLibConstants.hlsli and the trace shaders).
 	namespace Mask
@@ -223,9 +235,8 @@ namespace RayTracingSceneTable
 		std::uint64_t shaderFlags = 0;
 		bool skinned = false;         // it has a skin instance
 		bool alphaTest = false, alphaBlend = false;
-		std::uint8_t alphaFunc = 0, alphaThreshold = 0;
-		float radius = 0.0f;          // its world bound's
-		bool inPlant = false;         // of a tree's or plant's reference
+		std::uint8_t alphaThreshold = 0;
+		float radius = 0.0f;          // its world bound's (the edges rule alone reads it)
 	};
 	/// The user's switches (Ray Tracing > Advanced, Characters).
 	struct Switches
@@ -249,7 +260,6 @@ namespace RayTracingSceneTable
 		[[nodiscard]] constexpr bool Cutout() const { return Traced() && RowOf(cls).surface == Surface::Cutout; }
 	};
 
-	inline constexpr float kCutoutMinRadius = 24.0f;
 	inline constexpr float kEdgesMinRadius = 128.0f;
 	inline constexpr std::uint8_t kEdgesMaxThreshold = 128;
 
@@ -258,18 +268,20 @@ namespace RayTracingSceneTable
 	{
 		switch (a_type) {
 		case GeometryType::kTriShape:
+		case GeometryType::kMeshLODTriShape:     // these three hold their whole mesh in the triangle shape they derive from
+		case GeometryType::kMultiIndexTriShape:  // (the second index list is the snow layer's, which no shadow map draws)
+		case GeometryType::kSubIndexTriShape:
 			return Class::Solid;
 		case GeometryType::kDynamicTriShape:
 			return Class::Morphing;
-		case GeometryType::kMeshLODTriShape:
-			return Class::MeshLod;
-		case GeometryType::kMultiIndexTriShape:
 		case GeometryType::kLODMultiIndexTriShape:
-			return Class::MultiIndex;
-		case GeometryType::kSubIndexTriShape:
-			return Class::SubIndex;
+		case GeometryType::kSubIndexLandTriShape:
+			return Class::DistantGeometry;
+		case GeometryType::kMultiStreamInstanceTriShape:
+			return Class::Grass;
 		case GeometryType::kParticles:
 		case GeometryType::kStripParticles:
+		case GeometryType::kParticleShaderDynamicTriShape:
 			return Class::Particles;
 		default:
 			return Class::OtherGeometry;
@@ -283,7 +295,7 @@ namespace RayTracingSceneTable
 	 *   bool Invisible()   the material's alpha is 0 (a helper mesh)
 	 *   bool Plant()       vegetation (RayTracingShapeClass::LegacyVegetation)
 	 *   bool WindowMask()  a window mask (RayTracingShapeClass::LegacyWindowMaskPath)
-	 *   bool Readable()    its diffuse texture, texcoords and alpha test can be traced (SceneCore::AlphaSourceFrom)
+	 *   bool Readable()    its diffuse texture and texture coordinates can be traced (SceneCore::AlphaSourceFrom)
 	 *   bool Billboard()   under a camera-facing node
 	 *   bool Hair(), Physics(), FacePart()   of a character's part (RayTracingShapeClass)
 	 */
@@ -302,19 +314,16 @@ namespace RayTracingSceneTable
 		if (a_reads.Invisible())
 			return Left(Class::Invisible);
 		const bool blendOnly = !f.alphaTest && f.alphaBlend;
-		const bool large = std::isfinite(f.radius) && f.radius >= kCutoutMinRadius;
 		bool plant = false, mask = false, wanted = false, readable = false;
 		if (!f.character) {
 			if (blendOnly && a_on.cutouts && !a_reads.Plant())
-				readable = large && a_reads.Readable();
+				readable = a_reads.Readable();
 			if (f.alphaTest) {
 				plant = a_reads.Plant();
 				mask = !plant && a_on.windowMasks && a_reads.WindowMask();
 				wanted = plant ? a_on.foliage : a_on.cutouts;
-				readable = (wanted || mask) && large && a_reads.Readable();
+				readable = (wanted || mask) && a_reads.Readable();
 			}
-			if ((f.shaderFlags & F::kTreeAnim) && !f.inPlant && !readable)
-				return Left(Class::TreeAnimated);
 		}
 		if (f.shaderFlags & (F::kLODObjects | F::kLODLandscape))
 			return Left(Class::LodShader);
@@ -345,37 +354,28 @@ namespace RayTracingSceneTable
 		if (readable)
 			return Answer{ plant ? Class::PlantCutout : (mask ? Class::WindowMask : Class::Cutout), Why::None, plant };
 		// An alpha test that is not traced as a cut-out: solid when it only trims the edges of a large one-sided shape.
-		const bool edges = (f.alphaFunc == kTestGreater || f.alphaFunc == kTestGreaterEqual) && f.alphaThreshold <= kEdgesMaxThreshold && !f.alphaBlend &&
+		const bool edges = a_on.edgesAsSolid && f.alphaThreshold <= kEdgesMaxThreshold && !f.alphaBlend &&
 		                   !(f.shaderFlags & (F::kTwoSided | F::kTreeAnim)) && !plant && std::isfinite(f.radius) && f.radius >= kEdgesMinRadius;
-		if (edges && a_on.edgesAsSolid)
+		if (edges)
 			return Answer{ Class::SolidEdges, Why::None, plant, wanted };
-		return Answer{ Class::UntracedCutout,
-			plant                             ? Why::CutoutPlant :
-			!a_on.edgesAsSolid                ? (edges ? Why::CutoutEdgesOff : Why::CutoutOff) :
-			(f.shaderFlags & F::kTwoSided)    ? Why::CutoutTwoSided :
-			!(f.radius >= kEdgesMinRadius)    ? Why::CutoutSmall :
-			                                    Why::CutoutTest,
-			plant, wanted };
+		return Answer{ Class::UntracedCutout, wanted || mask ? Why::CutoutUnread : (plant ? Why::PlantsOff : Why::CutoutsOff), plant, wanted };
 	}
 
 	/// A character's alpha-tested layer that coincides with an opaque part of the same character (Characters::OverlayOf).
 	[[nodiscard]] constexpr Answer OverlayAnswer() { return Left(Class::Overlay); }
 
-	/// What a walk over a 3D does at a node. a_ownInstances: the walk of a reference with instances of its own.
-	[[nodiscard]] constexpr Why NodeWhy(bool a_hidden, bool a_billboard, bool a_inactive, bool a_ownInstances)
-	{
-		return a_hidden ? Why::Hidden : a_billboard ? Why::Billboard : a_inactive && !a_ownInstances ? Why::InactiveBranch : Why::None;
-	}
+	/// A walk over a 3D does not go below a node: the reason (None: it does). The children a switch node does not show are entered and held: the game can
+	/// show them at any time (Why::InactiveBranch while it does not).
+	[[nodiscard]] constexpr Why NodeWhy(bool a_hidden, bool a_billboard) { return a_hidden ? Why::Hidden : a_billboard ? Why::Billboard : Why::None; }
 
-	/// How a reference's shapes follow it, by its base object's form type (RE::FormType; Scene.cpp checks the numbers).
+	/// How a reference's shapes follow it (never whether they go in), by its base object's form type (RE::FormType; Scene.cpp checks the numbers).
 	enum class Follow : std::uint8_t
 	{
 		Baked,    // in the cell's chunks, where they were at the capture
-		Movable,  // own instances, moved per frame
+		Movable,  // own instances, moved per frame (doors, projectiles, hazards, whatever else has a 3D)
 		Item,
 		Plant,
-		Actor,    // the characters' path
-		None      // not taken
+		Actor     // the characters' path
 	};
 	[[nodiscard]] constexpr Follow FollowOf(std::uint8_t a_baseType)
 	{
@@ -386,12 +386,6 @@ namespace RayTracingSceneTable
 			return Follow::Baked;
 		case 0x2B:  // NPC
 			return Follow::Actor;
-		case 0x18:  // Activator
-		case 0x19:  // TalkingActivator
-		case 0x1D:  // Door
-		case 0x1F:  // Light
-		case 0x24:  // MovableStatic
-			return Follow::Movable;
 		case 0x26:  // Tree
 		case 0x27:  // Flora
 			return Follow::Plant;
@@ -409,11 +403,9 @@ namespace RayTracingSceneTable
 		case 0x34:  // SoulGem
 			return Follow::Item;
 		default:
-			return Follow::None;
+			return Follow::Movable;
 		}
 	}
-	/// A reference whose 3D carries the editor-marker flag is left out whole.
-	inline constexpr bool kSkipEditorMarkers = true;
 
 	/// The user's switches per kind of reference (Ray Tracing > Advanced > Objects in Ray Tracing).
 	struct KindSwitches
@@ -446,4 +438,101 @@ namespace RayTracingSceneTable
 	{
 		return a_now ? !(a_distance < a_limit - kBodyOnlyHysteresis) : a_distance > a_limit + kBodyOnlyHysteresis;
 	}
+	// ---- Is it in the ray-traced scene now ----
+
+	/// Who draws a traced shape besides the rays (CasterFilter.h).
+	namespace Also
+	{
+		inline constexpr std::uint8_t kCascades = 1;   // the sun cascades keep it (Foliage: both)
+		inline constexpr std::uint8_t kForward = 2;    // the forward cascades may hold it (buildings, for glass, water, fog)
+		inline constexpr std::uint8_t kCharacter = 4;  // a character's shape
+	}
+	/// The table's answer for one shape in one frame. Why::None: its triangles are in every ray trace of that frame.
+	struct Standing
+	{
+		Class cls = Class::OtherGeometry;
+		Why why = Why::NotSeen;
+		std::uint8_t also = 0;
+		[[nodiscard]] constexpr bool Traced() const { return why == Why::None; }
+		bool operator==(const Standing&) const = default;
+	};
+
+	/**
+	 * @brief Every shape the scene and the characters met, each with one standing: traced, or the reason it is not.
+	 *
+	 * A shape may be held more than once (a cell and its re-capture): it is traced while any holder traces it. Holders keep a reference to the shape, so
+	 * an address here is never another shape's. Render thread, except Current() and what it returns.
+	 */
+	class Roll
+	{
+	public:
+		using Id = const void*;
+		/// One holder more, not tracing it.
+		void Hold(Id a_shape, Class a_class, Why a_why);
+		/// One holder less (one that does not trace it).
+		void Drop(Id a_shape);
+		/// A holder that did not trace it does now: it is built, and stays in every traced frame until Untrace.
+		void Trace(Id a_shape, std::uint8_t a_also);
+		/// A holder that traced it does not any more.
+		void Untrace(Id a_shape, Why a_why);
+		/// The reason of a holder that does not trace it changed.
+		void Set(Id a_shape, Why a_why);
+		[[nodiscard]] Standing Find(Id a_shape) const;
+		[[nodiscard]] std::size_t Size() const { return entries_.size(); }
+		[[nodiscard]] std::uint32_t TracedCount() const { return traced_; }
+		/// Calls a_visit(Id, Standing) for every shape.
+		template <class Visit>
+		void ForEach(Visit&& a_visit) const
+		{
+			for (const auto& [shape, entry] : entries_)
+				a_visit(shape, entry.Now());
+		}
+
+		/// One frame's standings, unchanging: any thread may keep and read it.
+		class View
+		{
+		public:
+			/// A shape no walk met: Why::NotSeen.
+			[[nodiscard]] Standing Find(Id a_shape) const
+			{
+				const auto it = standings_->find(a_shape);
+				return it != standings_->end() ? it->second : Standing{};
+			}
+			[[nodiscard]] std::uint32_t Frame() const { return frame_; }
+			template <class Visit>
+			void ForEach(Visit&& a_visit) const
+			{
+				for (const auto& [shape, standing] : *standings_)
+					a_visit(shape, standing);
+			}
+
+		private:
+			friend class Roll;
+			using Map = ankerl::unordered_dense::map<Id, Standing>;
+			std::shared_ptr<const Map> standings_ = std::make_shared<const Map>();
+			std::uint32_t frame_ = 0;
+		};
+		/// Before the game draws the frame's shadow maps.
+		void Publish(std::uint32_t a_frame);
+		/// Any thread: the frame published last (never null).
+		[[nodiscard]] std::shared_ptr<const View> Current() const { return current_.load(std::memory_order_acquire); }
+		/// Calls that did not fit the entry (0 expected).
+		[[nodiscard]] std::uint32_t Faults() const { return faults_; }
+
+	private:
+		struct Entry
+		{
+			std::uint16_t holders = 0, tracing = 0;
+			Class cls = Class::OtherGeometry;
+			Why why = Why::NotSeen;
+			std::uint8_t also = 0;
+			[[nodiscard]] Standing Now() const { return tracing > 0 ? Standing{ cls, Why::None, also } : Standing{ cls, why, 0 }; }
+		};
+		ankerl::unordered_dense::map<Id, Entry> entries_;
+		std::uint32_t traced_ = 0, faults_ = 0;
+		bool changed_ = true;
+		std::atomic<std::shared_ptr<const View>> current_{ std::make_shared<const View>() };
+	};
+	/// The plugin's one roll.
+	[[nodiscard]] Roll& TheRoll();
 }

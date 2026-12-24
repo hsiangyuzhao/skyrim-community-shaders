@@ -348,6 +348,7 @@ namespace RayTracingCharacters
 			std::uint32_t info = RayTracingRT::kInvalidAlphaInfo;
 			std::uint16_t material = RayTracingRT::kNoMaterial;  // (48g) Capture Materials: its diffuse texture (per NPC for faces)
 			bool registered = false;
+			bool held = false;              // its entry in the roll (RayTracingSceneTable::Roll)
 			bool drawable = false;          // in the TLAS (an alpha part only once its texture is ready)
 			bool reuse = false;             // this frame: last frame's skinned BLAS (still pose)
 			std::uint32_t vertices = 0;
@@ -425,7 +426,8 @@ namespace RayTracingCharacters
 			bool player = false;
 			std::vector<std::unique_ptr<Shape>> shapes;
 			std::vector<std::unique_ptr<Shape>> retiringShapes;  // traced this frame, released in EndFrame
-			ankerl::unordered_dense::set<std::uint64_t> refused;  // signatures of shapes judged not capturable (counted once)
+			ankerl::unordered_dense::map<std::uint64_t, RayTracingSceneTable::Why> refused;  // signatures of shapes judged not capturable (counted once), and why
+			std::vector<std::pair<RE::NiPointer<RE::BSGeometry>, RayTracingSceneTable::Why>> left;  // shapes met and not traced: their entries in the roll
 			// (46m) Its merged BLAS's key (unique per Actor entry: a new 3D is a new entry), the origin of this frame's bone
 			// matrices, full scans until this frame (equip, new), this frame's shapes found (scan or check) and bones read.
 			std::uint32_t serial = 0;
@@ -471,6 +473,9 @@ namespace RayTracingCharacters
 
 		void ReleaseShape(RayTracingRT::Backend& a_backend, Shape& a_shape);
 		void ReleaseActor(RayTracingRT::Backend& a_backend, Actor& a_actor);
+		/// The roll's entries of the shapes the last full scan met and that have no Shape: the reason each was refused for, or that it waits for its capture.
+		static void HoldLeft(Actor& a_actor);
+		static void DropLeft(Actor& a_actor);
 		static void Enumerate(Actor& a_actor, std::vector<Found>& o_found, bool a_content);
 		/// (53ac) Is found entry a_index a skin overlay layer: alpha-tested, and coincident with an opaque (not alpha-tested) shape of the same actor --
 		/// the same skin partition or renderer data with the same vertex count, or the same vertex count with every sampled position equal
@@ -528,7 +533,6 @@ namespace RayTracingCharacters
 		std::uint64_t frame_ = 0;
 		std::uint32_t actorSerial_ = 0;
 		std::vector<std::pair<float, RE::Actor*>> candidates_;  // scratch
-		std::uint32_t filterEpoch_ = 0;
 		std::uint32_t loggedPlacement_ = 0;
 		std::uint32_t loggedOther_ = 0;
 		std::uint32_t recordSerial_ = 0;      // (S1.1b) record ids (capture order)

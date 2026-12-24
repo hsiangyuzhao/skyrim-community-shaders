@@ -117,7 +117,6 @@ namespace RayTracingScene
 				a_context.folder->WriteLine("geometry/refs_without_3d.jsonl", json{ { "refFormID", Hex(entry.ref->GetFormID()) }, { "kind", entry.kind } });
 				continue;
 			}
-			const bool inPlant = entry.kind == static_cast<int>(ObjectKind::Tree);
 			// Depth-first walk with the reasons a whole subtree is left out (as CaptureObject / CollectObjectShapes do).
 			struct Item
 			{
@@ -138,7 +137,7 @@ namespace RayTracingScene
 				auto* node = item.object->AsNode();
 				using RayTracingSceneTable::Why;
 				const Why inherited = item.inherited != Why::None ? item.inherited :
-				                                                    RayTracingSceneTable::NodeWhy(hidden, node && netimmerse_cast<RE::NiBillboardNode*>(node), item.inactive, false);
+				                                                    item.inactive ? Why::InactiveBranch : RayTracingSceneTable::NodeWhy(hidden, node && netimmerse_cast<RE::NiBillboardNode*>(node));
 				if (node) {
 					const std::int32_t active = ActiveSwitchChild(node);
 					auto& children = node->GetChildren();
@@ -172,7 +171,7 @@ namespace RayTracingScene
 				if (inherited != Why::None)
 					answer.why = inherited;
 				else
-					answer = Judge(geometry, inPlant, TableSwitches(inPlant));
+					answer = Judge(geometry, TableSwitches());
 				const char* reason = answer.Traced() ? nullptr : RayTracingSceneTable::Text(answer.why);
 				const bool inRt = capturedGeometries_.contains(geometry);
 				captured += inRt ? 1u : 0u;
@@ -261,7 +260,7 @@ namespace RayTracingScene
 					crossCheck(shape, "object");
 		for (const auto& cell : cells_)
 			if (cell)
-				for (const auto& shape : cell->alphaShapes)
+				for (const auto& shape : cell->ownShapes)
 					crossCheck(shape, "cell cut-out");
 		a_context.folder->Close("geometry/unreachable_from_3d.jsonl");
 		json reasons = json::object();
@@ -590,7 +589,7 @@ namespace RayTracingScene
 				chunks.push_back(json{ { "blas", c->blas[i] }, { "twoSided", i < c->chunkTwoSided.size() ? c->chunkTwoSided[i] : 0 }, { "geometryIndices", shapes } });
 			}
 			json alpha = json::array();
-			for (const auto& s : c->alphaShapes)
+			for (const auto& s : c->ownShapes)
 				alpha.push_back(shapeJson(s));
 			json geometries = json::array();
 			for (const auto& g : c->geometries)

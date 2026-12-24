@@ -333,6 +333,17 @@ namespace
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
+	/// A reference gets its 3D (or loses it: null). Any thread; records only.
+	struct ReferenceSets3D
+	{
+		static void thunk(RE::TESObjectREFR* a_ref, RE::NiAVObject* a_object)
+		{
+			func(a_ref, a_object);
+			if (a_object)
+				RayTracingScene::Scene::NoteLoaded(a_ref);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
 	/// The shadow mask channel of a shadow light (UINT32_MAX when unreadable).
 	std::uint32_t ReadShadowChannel(RE::BSShadowLight* a_light)
 	{
@@ -747,7 +758,6 @@ void RayTracing::ArrivalPrepare(RayTracingArrival::From a_from, bool a_loadSucce
 	const std::int64_t start = Qpc();
 	unsigned long code = 0;
 	const bool ok = SehInvoke(&RayTracing::ArrivalLoopThunk, this, code);
-	scene.SetScanUncapped(false);
 	cellEventActive = false;
 	// The gate closes (waiting for the loading-screen thread's work in flight) before the main thread returns to the game, which renders next.
 	CloseLoadingThreadGate();
@@ -807,7 +817,6 @@ void RayTracing::ArrivalLoop()
 	const std::uint32_t shapesBefore = scene.GetStats().shapes;
 	const std::uint64_t buildsBefore = backend.GetStats().buildsTotal;
 	const std::uint64_t uploadsBefore = backend.SkinUploadsTotal();
-	scene.SetScanUncapped(true);
 	std::string waiting;
 	std::uint64_t lastSignature = 0;
 	std::int64_t lastProgressQpc = start;
@@ -874,7 +883,7 @@ void RayTracing::ArrivalLoop()
 		const auto& sc = scene.GetStats();
 		const std::uint64_t signature = (static_cast<std::uint64_t>(sc.shapes) * 0x9E3779B97F4A7C15ull) ^ (backend.GetStats().buildsTotal << 20) ^
 		                                (static_cast<std::uint64_t>(backend.PendingAlphaCopies()) << 40) ^ (backend.SkinUploadsTotal() << 8) ^
-		                                (static_cast<std::uint64_t>(sc.cellsTracked) << 50) ^ scene.ScansSinceChange() ^ (static_cast<std::uint64_t>(backend.CompactionsDue()) << 30);
+		                                (static_cast<std::uint64_t>(sc.cellsTracked) << 50) ^ static_cast<std::uint64_t>(scene.RefsWaiting()) ^ (static_cast<std::uint64_t>(backend.CompactionsDue()) << 30);
 		const std::int64_t now = Qpc();
 		if (signature != lastSignature) {
 			lastSignature = signature;
@@ -893,7 +902,6 @@ void RayTracing::ArrivalLoop()
 			Sleep(2);
 		}
 	}
-	scene.SetScanUncapped(false);
 	const auto& sc = scene.GetStats();
 	arrivalLog.cells = sc.cellsTracked > cellsBefore ? sc.cellsTracked - cellsBefore : sc.cellsTracked;
 	arrivalLog.shapes = sc.shapes > shapesBefore ? sc.shapes - shapesBefore : 0u;
@@ -924,7 +932,7 @@ bool RayTracing::ArrivalDone(double a_elapsedMs, std::string& o_waiting)
 		add(std::format("{} cells not in place yet", sc.cellsUntracked));
 	if (sc.cellsNotAttached > 0 && a_elapsedMs < 1500.0)
 		add(std::format("{} grid cells not attached", sc.cellsNotAttached));
-	if (!scene.ScanPassComplete())
+	if (!scene.RefsTaken())
 		add("object scan not through every cell");
 	if (backend.QueuedBuilds() > 0)
 		add(std::format("{} BLAS queued", backend.QueuedBuilds()));
@@ -1223,14 +1231,14 @@ bool RayTracing::DestinationReady(double a_sinceCloseMs) const
 	// frames. A no-progress rule keeps an item that never becomes ready from holding the hand-off: nothing changed for kReadyNoProgressMs.
 	const std::uint32_t alphaPending = backend.PendingAlphaCopies();
 	const auto held = scene.HeldCounts(backend);
-	const bool scanned = scene.ScanPassComplete();
+	const bool scanned = scene.RefsTaken();
 	if (scanned && alphaPending == 0 && held.pending == 0) {
 		readyStalled = false;
 		return true;
 	}
 	readyWaiting = std::format("{}{} cut-out copies, {} items not ready", scanned ? "" : "object scan not through every cell, ", alphaPending, held.pending);
 	const std::uint64_t signature = (static_cast<std::uint64_t>(sc.shapes) * 0x9E3779B97F4A7C15ull) ^ (backend.GetStats().buildsTotal << 20) ^
-	                                (static_cast<std::uint64_t>(alphaPending) << 40) ^ (static_cast<std::uint64_t>(held.pending) << 8) ^ scene.ScansSinceChange();
+	                                (static_cast<std::uint64_t>(alphaPending) << 40) ^ (static_cast<std::uint64_t>(held.pending) << 8) ^ static_cast<std::uint64_t>(scene.RefsWaiting());
 	const std::int64_t now = Qpc();
 	if (signature != readySignature || readySignatureQpc == 0) {
 		readySignature = signature;
@@ -1825,7 +1833,12 @@ void RayTracing::PostPostLoad()
 	stl::write_vfunc<0x4, LoadingMenuProcessMessage>(RE::VTABLE_LoadingMenu[0]);
 	stl::write_vfunc<0xA, FrustumLightRenderShadowmaps>(RE::VTABLE_BSShadowFrustumLight[0]);
 	stl::write_vfunc<0xA, ParabolicLightRenderShadowmaps>(RE::VTABLE_BSShadowParabolicLight[0]);
+	// Every reference's 3D is set by this one function (TESObjectREFR::Set3D and the loaders call it): a reference that gets one is taken by the next
+	// scene update. The game's own object-loaded event is sent for scripted references only (140291694: a flag of the reference or its base).
+	if (REL::Module::IsSE())
+		stl::detour_thunk<ReferenceSets3D>(REL::RelocationID(19303, 0));
 	hooksInstalled = true;
+
 	logger::info("[RayTracing] Hooked the spot / omni shadow map rendering (used only with Stop Engine Shadow Maps)");
 }
 
@@ -2768,6 +2781,8 @@ void RayTracing::LatchFrame()
 	RayTracingCasterFilter::Latch(active, filterRect, watch, true, settings.KeepCharactersInSunMap);  // (47z) keep: Keep Buildings in the Game's Sun Shadow Map; (53w) and the characters
 	filterLatched = RayTracingCasterFilter::IsLatched();
 	RunEarlyPrep();
+	// This frame's roll, before the game draws its shadow maps.
+	RayTracingSceneTable::TheRoll().Publish(globals::state->frameCount);
 }
 
 void RayTracing::RunEarlyPrep()

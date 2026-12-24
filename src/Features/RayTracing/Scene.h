@@ -204,6 +204,7 @@ namespace RayTracingScene
 		std::uint32_t meshes = 0;           // distinct meshes (one BLAS each, shared by every copy)
 		std::uint64_t meshTriangles = 0;
 		std::uint32_t overBudget = 0;       // new meshes not captured (VRAM budget)
+		std::uint32_t foundByCheck = 0;     // references the check found missing (no load event took them; 0 expected)
 	};
 
 	struct Stats
@@ -286,7 +287,9 @@ namespace RayTracingScene
 			new std::vector<std::unique_ptr<Cell>>(std::move(retiring_));
 			new std::vector<std::unique_ptr<ObjectRef>>(std::move(objects_));
 			new std::vector<std::unique_ptr<ObjectRef>>(std::move(retiringObjects_));
-			new std::vector<RE::NiPointer<RE::TESObjectREFR>>(std::move(scanList_));
+			new std::vector<RE::NiPointer<RE::TESObjectREFR>>(std::move(checkList_));
+			new std::deque<RE::NiPointer<RE::TESObjectREFR>>(std::move(loaded_));
+			new std::deque<RE::NiPointer<RE::TESObjectREFR>>(std::move(cellRefs_));
 			new std::vector<RE::NiPointer<RE::BSGeometry>>(std::move(geometryGrave_));
 			new std::vector<RE::NiPointer<RE::TESObjectREFR>>(std::move(refGrave_));
 			new PersistentIndex(std::move(persistent_));
@@ -329,11 +332,11 @@ namespace RayTracingScene
 		/// global switch per transition instead of objects popping from the shadow map to RT one by one). Off: an item
 		/// is handed off as soon as it is ready (a whole cell at once), as while walking outdoors.
 		void SetHold(bool a_hold) { hold_ = a_hold; }
-		/// (49c) "Prepare When Arriving": the object scan takes as many references per call as its time budget allows (normally 128).
-		void SetScanUncapped(bool a_on) { scanUncapped_ = a_on; }
-		/// (49c) Every complete cell has been scanned for objects since the last cell completed or left (the hand-off waits for it).
-		[[nodiscard]] bool ScanPassComplete() const { return stats_.cellsComplete > 0 && scansSinceChange_ >= stats_.cellsComplete + 1; }
-		[[nodiscard]] std::uint32_t ScansSinceChange() const { return scansSinceChange_; }
+		/// Any thread: the game set this reference's 3D (Hooks: TESObjectREFR's one setter).
+		static void NoteLoaded(RE::TESObjectREFR* a_ref);
+		/// (49c) Every reference of the complete cells has been taken (the hand-off waits for it), and how many wait.
+		[[nodiscard]] bool RefsTaken() const { return stats_.cellsComplete > 0 && cellRefs_.empty() && loaded_.empty(); }
+		[[nodiscard]] std::size_t RefsWaiting() const { return cellRefs_.size() + loaded_.size(); }
 		[[nodiscard]] bool Held() const { return hold_; }
 		struct HandOffCounts
 		{
@@ -520,6 +523,8 @@ namespace RayTracingScene
 		struct ObjectShape : RayTracingSceneCore::ShapeState
 		{
 			RE::NiPointer<RE::BSGeometry> geometry;  // holds the mesh (the key) alive too
+			bool switched = false;                   // under a switch node: the game shows it or not
+			RayTracingSceneTable::Why away = RayTracingSceneTable::Why::None;  // why the game does not draw it now (Settle); None: it does
 		};
 
 		struct TrackedRef
@@ -527,6 +532,7 @@ namespace RayTracingScene
 			RE::NiPointer<RE::TESObjectREFR> ref;
 			const RE::NiAVObject* root = nullptr;
 			bool disabled = false;
+			bool baked = false;  // in the cell's chunks
 		};
 
 		// (S1.1a) The chunk-building part (current chunks, BLASes per chunk) is SceneCore's ChunkCell.
@@ -552,8 +558,10 @@ namespace RayTracingScene
 			// (45j) Resumable capture: shapes of pending[cursor] already taken, and its 3D then.
 			std::uint32_t shapeSkip = 0;
 			const RE::NiAVObject* resumeRoot = nullptr;
-			// (45h) Alpha-tested shapes of the cell: own BLAS per mesh and instance per shape (like objects).
-			std::vector<ObjectShape> alphaShapes;
+			// (45h) Shapes of the cell with a BLAS per mesh and an instance each: cut-outs, and solids that sway.
+			std::vector<ObjectShape> ownShapes;
+			std::vector<RE::NiPointer<RE::BSGeometry>> left;     // shapes met and not traced (held: their entries in the roll name them)
+			std::vector<RE::NiPointer<RE::NiAVObject>> hidden;  // nodes not entered because the game hides them
 			bool shown = false;  // (46g) handed off: its chunks are traced (all built), its shapes leave the cascades
 			bool filterRegistered = false;
 			bool replaces = false;   // (45e) a re-capture of a cell whose old capture is still live
@@ -608,7 +616,23 @@ namespace RayTracingScene
 		static bool InteriorLoaded(const RE::TESObjectCELL* a_cell);
 		/// Captures until the deadline; true when the cell is finished.
 		bool Gather(RayTracingRT::Backend& a_backend, Cell& a_cell, std::int64_t a_deadline);
-		void CaptureObject(Cell& a_cell, RE::NiAVObject* a_object, int a_depth);
+		/// The one walk over a reference's 3D: a_leaf(geometry, under a switch node) for every shape the game may draw; false from it stops the walk.
+		template <class Leaf>
+		bool Walk(RE::NiAVObject* a_object, std::vector<RE::NiPointer<RE::NiAVObject>>* o_hidden, Leaf&& a_leaf, bool a_switched = false, int a_depth = 0);
+		/// One shape of a static into the cell: its chunks, an own instance, or its reason. False: out of time (CaptureResumable).
+		bool CaptureLeaf(Cell& a_cell, RE::BSGeometry* a_geometry);
+		/// A met shape that is not traced: into the roll with its reason, held in io_left. Forget: out of both.
+		void Leave(std::vector<RE::NiPointer<RE::BSGeometry>>& io_left, RE::BSGeometry* a_geometry, RayTracingSceneTable::Class a_class, RayTracingSceneTable::Why a_why);
+		void Forget(std::vector<RE::NiPointer<RE::BSGeometry>>& io_left);
+		static bool Sways(RE::BSGeometry* a_geometry);
+		static bool Unhidden(const std::vector<RE::NiPointer<RE::NiAVObject>>& a_hidden);
+		/// A shape with an instance of its own: its mesh's shared BLAS (made when new), material, record and entry in the roll. False: o_why.
+		bool CaptureOwn(RayTracingRT::Backend& a_backend, RE::BSTriShape* a_shape, const RayTracingSceneTable::Answer& a_answer, bool a_solidWanted,
+			RayTracingRT::InstanceCategory a_category, const RE::TESObjectREFR* a_ref, const RE::NiAVObject* a_root, bool a_allowNewMeshes, ObjectShape& o_shape,
+			RayTracingSceneTable::Why& o_why);
+		RayTracingSceneTable::Why captureWhy_ = RayTracingSceneTable::Why::BadData;  // why the last read, placement or record failed
+		/// This frame's state of a shape with an instance of its own: built, handed off, drawn by the game; the roll follows. a_forward: Also::kForward.
+		void Settle(const RayTracingRT::Backend& a_backend, ObjectShape& a_shape, bool a_forward);
 		/// (45j) Captures a reference, or the part of it that fits before a_deadline (at least one
 		/// shape); false = not finished, resumed from the next shape on the next frame.
 		bool CaptureResumable(Cell& a_cell, const RE::TESObjectREFR* a_ref, RE::NiAVObject* a_root, std::int64_t a_deadline);
@@ -675,8 +699,7 @@ namespace RayTracingScene
 		static constexpr float kWindReleaseScale = 1.15f;  // a wind BLAS is given back beyond radius x this + kWindRadiusMargin (hysteresis)
 		bool ReadMesh(RE::BSTriShape* a_shape, bool a_landscape, RawMesh& o_mesh);
 		/// RayTracingSceneTable's answer for a shape (SceneTable.h Classify): the facts read here, the cut-out ones only when a rule asks.
-		/// a_inPlant: of a tree's or plant's reference.
-		static RayTracingSceneTable::Answer Judge(RE::BSGeometry* a_geometry, bool a_inPlant, const RayTracingSceneTable::Switches& a_switches);
+		static RayTracingSceneTable::Answer Judge(RE::BSGeometry* a_geometry, const RayTracingSceneTable::Switches& a_switches);
 		void Count(const RayTracingSceneTable::Answer& a_answer);
 		/// (46c) A Window Shadows Ultimate window mask: its diffuse texture is under textures\masks\.
 		static bool IsWindowMask(RE::BSGeometry* a_geometry);
@@ -701,14 +724,14 @@ namespace RayTracingScene
 		void DropRecord(const RE::BSGeometry* a_geometry);
 		/// (46g) The engine draws it two-sided (BSLightingShaderProperty kTwoSided).
 		static bool IsTwoSided(const RE::BSGeometry* a_geometry);
-		/// The user's switches as the table reads them. a_plantRef: a tree's or plant's reference; a_cutouts false: no shape traced as a cut-out.
-		[[nodiscard]] RayTracingSceneTable::Switches TableSwitches(bool a_plantRef, bool a_cutouts = true) const
+		/// The user's switches as the table reads them. a_cutouts false: no shape traced as a cut-out.
+		[[nodiscard]] RayTracingSceneTable::Switches TableSwitches(bool a_cutouts = true) const
 		{
 			RayTracingSceneTable::Switches on;
 			on.foliage = a_cutouts && config_.foliage != FoliageMode::ShadowMap;
 			on.cutouts = a_cutouts && config_.cutouts;
 			on.windowMasks = a_cutouts && config_.windowMasks && gatherInterior_;
-			on.edgesAsSolid = !a_plantRef && config_.cutoutAsOpaque;
+			on.edgesAsSolid = config_.cutoutAsOpaque;
 			return on;
 		}
 		[[nodiscard]] RayTracingSceneTable::KindSwitches KindSwitchesOf() const { return { config_.buildings, config_.objects, config_.trees }; }
@@ -743,9 +766,6 @@ namespace RayTracingScene
 		/// Appends the TLAS instance of an object / alpha shape (when it is drawn and, for alpha shapes, registered).
 		static void AppendShapeInstance(const ObjectShape& a_shape, RayTracingRT::InstanceCategory a_category, std::uint32_t a_refID, bool a_expected,
 			std::vector<RayTracingRT::Instance>& o_instances);
-		/// (45g) Statics with a Havok-driven part (a node below the root with its own collision
-		/// object: hinged signs and the like) move: they get per-frame object instances.
-		static bool HasPhysicsPart(RE::NiAVObject* a_object, int a_depth);
 		/// (45f) The grid cell's references plus the persistent-cell references standing in its square.
 		void CollectCellRefs(RE::TESObjectCELL* a_cell, std::int32_t a_x, std::int32_t a_y, std::vector<RE::NiPointer<RE::TESObjectREFR>>& o_refs,
 			std::uint32_t* o_persistent) const;
@@ -759,18 +779,17 @@ namespace RayTracingScene
 			const RE::NiAVObject* root = nullptr;
 			ObjectKind kind = ObjectKind::Movable;
 			std::vector<ObjectShape> shapes;
+			std::vector<RE::NiPointer<RE::BSGeometry>> left;     // as Cell::left
+			std::vector<RE::NiPointer<RE::NiAVObject>> hidden;  // as Cell::hidden
+			bool starved = false;  // a shape was left out for the memory budget: captured anew when there is room
 		};
 
 		void UpdateObjects(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes);
-		struct ObjectCandidate
-		{
-			RE::BSTriShape* shape;
-			bool alpha;    // taken as an alpha shape (45h)
-			bool foliage;  // a vegetation cut-out (45j)
-		};
-		void CollectObjectShapes(RE::NiAVObject* a_object, bool a_inPlant, const RayTracingSceneTable::Switches& a_switches, int a_depth, std::vector<ObjectCandidate>& o_shapes);
-		void CaptureObjectRef(RayTracingRT::Backend& a_backend, const RE::NiPointer<RE::TESObjectREFR>& a_ref, RE::NiAVObject* a_root,
-			ObjectKind a_kind, bool a_allowNewMeshes);
+		/// Takes a reference that is in a captured cell and not in the scene yet. False: nothing to take.
+		bool CaptureRef(RayTracingRT::Backend& a_backend, const RE::NiPointer<RE::TESObjectREFR>& a_ref, bool a_allowNewMeshes);
+		void CaptureObjectRef(RayTracingRT::Backend& a_backend, const RE::NiPointer<RE::TESObjectREFR>& a_ref, RE::NiAVObject* a_root, ObjectKind a_kind,
+			bool a_movedStatic, bool a_allowNewMeshes);
+		void TakeLoaded(std::deque<RE::NiPointer<RE::TESObjectREFR>>& io_refs);
 		void ReleaseObject(RayTracingRT::Backend& a_backend, ObjectRef& a_object);
 		void AppendObjectInstances(const std::vector<std::unique_ptr<ObjectRef>>& a_objects, std::vector<RayTracingRT::Instance>& o_instances,
 			bool a_expected) const;
@@ -781,15 +800,10 @@ namespace RayTracingScene
 		std::vector<std::unique_ptr<ObjectRef>> retiringObjects_;  // traced this frame, released in EndFrame
 		ankerl::unordered_dense::map<const RE::TESObjectREFR*, ObjectRef*> objectIndex_;  // references in objects_
 		std::unordered_map<MeshKey, SharedMesh, MeshKeyHash> meshes_;
-		std::vector<RE::NiPointer<RE::TESObjectREFR>> scanList_;  // the cell being scanned for objects
-		std::size_t scanCursor_ = 0;
-		std::size_t scanCell_ = 0;
-		// (49c) Scan pass bookkeeping: cell scans finished since the set of complete cells last changed.
-		bool scanUncapped_ = false;
-		bool scanListActive_ = false;
-		std::uint32_t scansSinceChange_ = 0;
-		std::uint32_t scanLastComplete_ = 0;
-		std::size_t scanLastCells_ = 0;
+		std::deque<RE::NiPointer<RE::TESObjectREFR>> loaded_;    // references whose 3D the game set (NoteLoaded)
+		std::deque<RE::NiPointer<RE::TESObjectREFR>> cellRefs_;  // the references of cells that completed
+		std::vector<RE::NiPointer<RE::TESObjectREFR>> checkList_;  // the cell the check walks
+		std::size_t checkCursor_ = 0, checkCell_ = 0;
 		std::atomic<bool> flushRequested_{ false };
 		// (46g) Hand-off hold and the cells of the place being left.
 		bool hold_ = false;
@@ -817,7 +831,7 @@ namespace RayTracingScene
 		static constexpr double kMissedLogWindowMs = 10000.0;
 		ankerl::unordered_dense::set<const RE::BSGeometry*> missedJudged_;  // judged in this area (counted once)
 		ankerl::unordered_dense::set<std::uint64_t> missedLogged_;          // reference + shape name, whole session
-		ankerl::unordered_dense::set<const RE::TESObjectREFR*> recaptureAsked_;  // never-captured refs given one recapture
+		ankerl::unordered_dense::set<const RE::BSGeometry*> missAsked_;  // missed shapes whose reference was taken once more
 		std::deque<std::string> missedBacklog_;  // judged misses waiting for the log's rate limit
 		std::int64_t missedWindowStart_ = 0;
 		std::uint32_t missedWindowCount_ = 0;
@@ -832,6 +846,7 @@ namespace RayTracingScene
 		{
 			std::uint32_t count = 0;
 			const RE::NiAVObject* root = nullptr;  // of the latest capture
+			bool baked = false;                    // ... in the cell's chunks
 		};
 		ankerl::unordered_dense::map<const RE::TESObjectREFR*, TrackedEntry> trackedRefs_;
 		void IndexGeometry(const RE::BSGeometry* a_geometry, bool a_add);
@@ -852,7 +867,7 @@ namespace RayTracingScene
 		std::vector<RE::NiPointer<RE::TESObjectREFR>> refGrave_;
 		void Bury(Cell& a_cell);
 		void DrainGraves(double a_budgetMs);
-		// (45g) Statics with a Havok-driven part (reference -> its 3D when judged): object path.
-		ankerl::unordered_dense::map<const RE::TESObjectREFR*, const RE::NiAVObject*> physicsRefs_;
+		// Statics with instances of their own (reference -> its 3D): their parts move or switch, or their 3D came after their cell's capture.
+		ankerl::unordered_dense::map<const RE::TESObjectREFR*, const RE::NiAVObject*> ownStatics_;
 	};
 }

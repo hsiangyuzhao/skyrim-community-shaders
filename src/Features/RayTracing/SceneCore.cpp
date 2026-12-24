@@ -318,12 +318,7 @@ namespace RayTracingSceneCore
 		const bool blendOnly = a_allowBlend && !testing && AlphaBlending(a_facts.alphaFlags);
 		if (!testing && !blendOnly)
 			return false;
-		if (!blendOnly) {
-			// The Lighting shader keeps a pixel when alpha >= its threshold: only the "greater" tests map to that.
-			const auto test = AlphaTestFunction(a_facts.alphaFlags);
-			if (test != kTestGreater && test != kTestGreaterEqual)
-				return false;
-		}
+		// Whatever its test function: the game hands the shaders the threshold alone (SkyrimSE 1.5.97 14131F2A0) and they keep alpha >= it.
 		if (!a_facts.hasRendererData)
 			return false;
 		const auto vertexFlags = Vertex::Flags(a_facts.vertexDesc);

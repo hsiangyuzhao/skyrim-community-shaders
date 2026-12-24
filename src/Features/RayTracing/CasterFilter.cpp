@@ -1,4 +1,5 @@
 #include "CasterFilter.h"
+#include "SceneTable.h"
 
 #include "Globals.h"
 #include "Utils/D3D.h"
@@ -8,14 +9,6 @@ namespace RayTracingCasterFilter
 {
 	namespace
 	{
-		// Geometry -> number of captures holding it (a cell and its replacement can overlap); (47z) keepable by any of them.
-		struct Entry
-		{
-			std::uint32_t count = 0;
-			bool keepable = false;
-			bool character = false;  // (53w) a traced character's shape (Keep Characters in the forward cascades)
-		};
-		ankerl::unordered_dense::map<const RE::BSGeometry*, Entry> g_geometries;
 		bool g_latched = false;
 		bool g_watch = false;
 		bool g_keep = false;  // (47z) Keep Buildings in the Game's Sun Shadow Map, this frame
@@ -24,7 +17,6 @@ namespace RayTracingCasterFilter
 		float g_rect[4]{};
 		std::uint32_t g_skipped = 0;
 		std::uint32_t g_skippedLast = 0;
-		std::uint32_t g_epoch = 1;  // (45i)
 
 		// (45f) Missed casters: seen once each (the set), handed over a few at a time (the queue).
 		constexpr std::size_t kMissedSetLimit = 16384;
@@ -312,7 +304,7 @@ namespace RayTracingCasterFilter
 		g_lostFixNow = g_optLostFix;
 		if (++g_frame == 0)
 			g_frame = 1;
-		g_latched = a_active && !g_geometries.empty();
+		g_latched = a_active && RayTracingSceneTable::TheRoll().TracedCount() > 0;
 		g_watch = a_watch;
 		g_keep = g_latched && a_keep;
 		g_keepCharacters = g_latched && a_keepCharacters;
@@ -386,13 +378,14 @@ namespace RayTracingCasterFilter
 	{
 		if (!g_inSunCascade || !a_pass || !a_pass->geometry || (!g_latched && !g_watch))
 			return Decision::kDraw;
-		const auto it = g_geometries.find(a_pass->geometry);
-		if (it == g_geometries.end()) {
+		namespace Also = RayTracingSceneTable::Also;
+		const auto standing = RayTracingSceneTable::TheRoll().Find(a_pass->geometry);
+		if (!standing.Traced()) {
 			if (g_watch)
 				NoteMissed(a_pass->geometry);
 			return Decision::kDraw;
 		}
-		if (!g_latched)
+		if (!g_latched || (standing.also & Also::kCascades))
 			return Decision::kDraw;
 		// (45e) The live bound: objects that move (doors, items) are tested where they are now.
 		// Whole bound inside the rect: its shadow on anything nearby is traced, not blended.
@@ -401,12 +394,12 @@ namespace RayTracingCasterFilter
 			return Decision::kDraw;
 		// (53w) A traced character: kept for the forward readers too (any size: a head, an arm), so hair, eyes, glass, water, particles and fog
 		// get its sun shadow from the forward cascades; the engine's own cascades (its mask, every opaque surface) stay without it.
-		if (g_keepCharacters && it->second.character) {
+		if (g_keepCharacters && (standing.also & Also::kCharacter)) {
 			g_redirectCharacter = true;  // (perf-keptgroup) diagnostics
 			return Decision::kRedirect;
 		}
 		// (47z) Kept for the forward readers (drawn into the forward cascades, not the engine's).
-		if (g_keep && it->second.keepable && bound.radius >= kKeepMinRadius) {
+		if (g_keep && (standing.also & Also::kForward) && bound.radius >= kKeepMinRadius) {
 			g_redirectCharacter = false;
 			return Decision::kRedirect;
 		}
@@ -604,27 +597,8 @@ namespace RayTracingCasterFilter
 		g_keptFailed = false;
 	}
 
-	void Add(const RE::BSGeometry* a_geometry, bool a_keepable, bool a_character)
-	{
-		if (a_geometry) {
-			auto& entry = g_geometries[a_geometry];
-			++entry.count;
-			entry.keepable = entry.keepable || a_keepable;
-			entry.character = entry.character || a_character;
-		}
-	}
-
-	void Remove(const RE::BSGeometry* a_geometry)
-	{
-		const auto it = g_geometries.find(a_geometry);
-		if (it != g_geometries.end() && --it->second.count == 0)
-			g_geometries.erase(it);
-	}
-
 	void Clear()
 	{
-		g_geometries.clear();
-		++g_epoch;
 		g_latched = false;
 		g_watch = false;
 		g_keepCharacters = false;
@@ -632,9 +606,7 @@ namespace RayTracingCasterFilter
 		g_missedQueue.clear();
 	}
 
-	std::uint32_t Epoch() { return g_epoch; }
-
-	std::uint32_t RegisteredCount() { return static_cast<std::uint32_t>(g_geometries.size()); }
+	std::uint32_t RegisteredCount() { return RayTracingSceneTable::TheRoll().TracedCount(); }
 
 	std::uint32_t SkippedLastFrame() { return g_skippedLast; }
 
