@@ -28,6 +28,10 @@ namespace RE
  * A flickering light's map is drawn from its rest point and with a held radius (SteadyLight.h), so
  * the flicker does not change its view.
  *
+ * Self-check: without being asked, still objects are drawn once more, a few per frame, into a map of their own, which is then compared with the
+ * kept one. A difference is an error: it is logged with the objects and the fields that changed, and the light is drawn the game's way until
+ * the scene changes.
+ *
  * Render thread only, but for OnResourceWritten.
  */
 namespace LightShadowCache

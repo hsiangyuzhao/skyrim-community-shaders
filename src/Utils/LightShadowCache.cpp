@@ -430,6 +430,7 @@ namespace LightShadowCache
 			kObjectList,   ///< the engine gave it a list of objects of its own
 			kOtherScene,   ///< a menu's 3D
 			kUnreadable,   ///< no camera, no scene, an unexpected layout
+			kFailedCheck,  ///< the self-check found a difference: until the scene changes
 			kNoMemory,
 			kViewChanges,  ///< its position, direction or radius changed within the last moments (always for a carried torch)
 			kRoomsChange,  ///< the same, but only what it sees through the doors
@@ -437,6 +438,9 @@ namespace LightShadowCache
 			kContradicted, ///< the walk did not agree with the record
 			kCount
 		};
+
+		/// A shape's raw memory at the self-check, for the report of a difference.
+		using Raw = std::array<std::uint32_t, 144>;
 
 		struct Entry
 		{
@@ -447,6 +451,7 @@ namespace LightShadowCache
 			double seenAt = 0.0;
 			bool unpainted = false;        ///< this frame's plan changes the kept map and its draws have not come yet
 			bool spot = false;
+			double checkedAt = 0.0;
 			ViewKey key{};                 ///< of its last walk
 			bool roomsOnly = false;        ///< the last change of it was in the rooms alone
 			Plain why = Plain::kCount;     ///< the game's way in its last walk, and why
@@ -457,25 +462,34 @@ namespace LightShadowCache
 			bool pinned = false;
 			RE::NiPoint3 position;
 			float radius = 0.0f;
+			// the self-check's last good reading and the one being made
+			std::vector<Raw> rawGood, rawNow;
 		};
 
 		std::unordered_map<const RE::BSShadowLight*, std::unique_ptr<Entry>> g_lights;
+		std::unordered_map<const RE::BSShadowLight*, const void*> g_failedLights;  // -> the place it failed in
 		std::vector<std::unique_ptr<KeptMap>> g_freeMaps;
 		std::uint32_t g_frame = 0;  // one per PlayerView
 		double g_now = 0.0;
 		std::uint32_t g_paintedFrame = 0;  // a whole kept map was drawn in it
 		std::uint32_t g_madeMaps = 0;
+		const void* g_place = nullptr;
 		bool g_installed = false;
 
 		constexpr std::uint32_t kMostMaps = 6;       ///< the four lights the game draws at a time, and two it drew a moment ago
 		constexpr double kForgetSeconds = 10.0;      ///< a light that is not drawn any more
+		constexpr std::uint32_t kProbesPerFrame = 64;
+		constexpr double kCheckSeconds = 30.0;
+		constexpr std::uint32_t kTile = 1024;
 
 		struct Stats
 		{
-			std::uint32_t wholeMaps = 0, parts = 0, copies = 0, joins = 0, stillDraws = 0, stillFrames = 0;
+			std::uint32_t wholeMaps = 0, parts = 0, copies = 0, joins = 0, stillDraws = 0, probeDraws = 0, stillFrames = 0;
+			std::uint32_t rounds = 0, disturbed = 0, differences = 0;
 			std::array<std::uint32_t, static_cast<std::size_t>(Plain::kCount)> plain{};
 		};
 		Stats g_window, g_total;
+		std::string g_lastDifference;
 		template <class Change>
 		void Count(const Change& a_change)
 		{
@@ -495,8 +509,31 @@ namespace LightShadowCache
 		};
 		Draw g_draw;
 
+		/// The self-check: one light at a time.
+		struct SelfCheck
+		{
+			enum class Phase : std::uint8_t
+			{
+				kIdle,
+				kDrawing,    ///< its still objects, some per frame
+				kComparing,  ///< one tile per frame
+				kReading
+			};
+			Phase phase = Phase::kIdle;
+			const RE::BSShadowLight* light = nullptr;
+			std::uint32_t cursor = 0, tile = 0;
+			bool begins = false, ends = false;
+			bool awaited = false;  ///< the last walk was asked for objects whose draws have not come
+			double nextAt = 0.0;
+			std::unique_ptr<KeptMap> map;
+			winrt::com_ptr<ID3D11Buffer> counts, readBack, tileCB;
+			winrt::com_ptr<ID3D11UnorderedAccessView> countsView;
+		};
+		SelfCheck g_check;
+
 		winrt::com_ptr<ID3D11VertexShader> g_coverVS;
 		winrt::com_ptr<ID3D11PixelShader> g_joinPS;
+		winrt::com_ptr<ID3D11ComputeShader> g_compareCS;
 		winrt::com_ptr<ID3D11DepthStencilState> g_always, g_nearer;
 		winrt::com_ptr<ID3D11RasterizerState> g_scissor, g_noScissor;
 		bool g_ready = false;
@@ -663,6 +700,237 @@ namespace LightShadowCache
 			context->OMSetDepthStencilState(g_nearer.get(), 0);
 			context->RSSetState(g_noScissor.get());
 			context->Draw(3, 0);
+		}
+
+		// ---- the self-check ------------------------------------------------------------------------------------------------------------------
+
+		Raw ReadRaw(const RE::BSGeometry* a_geometry)
+		{
+			Raw raw{};
+			auto* to = reinterpret_cast<std::uint8_t*>(raw.data());
+			const auto copy = [&to](const void* a_from, std::size_t a_offset, std::size_t a_size) {
+				if (a_from)
+					std::memcpy(to, static_cast<const std::uint8_t*>(a_from) + a_offset, a_size);
+				to += a_size;
+			};
+			const auto& data = a_geometry->GetGeometryRuntimeData();
+			const auto* property = static_cast<const RE::BSShaderProperty*>(data.properties[RE::BSGeometry::States::kEffect].get());
+			copy(&a_geometry, 0x00, 0x08);
+			copy(a_geometry, 0x30, 0x128);
+			copy(property, 0x30, 0x58);
+			copy(property ? property->material : nullptr, 0x08, 0x90);
+			copy(data.properties[RE::BSGeometry::States::kProperty].get(), 0x30, 0x08);
+			copy(data.rendererData, 0x00, 0x20);
+			return raw;
+		}
+		std::string DescribeRaw(const Raw& a_before, const Raw& a_now)
+		{
+			struct Part
+			{
+				const char* name;
+				std::size_t from, size;
+			};
+			static constexpr Part parts[] = { { "object", 0x00, 0x08 }, { "shape", 0x30, 0x128 }, { "property", 0x30, 0x58 }, { "material", 0x08, 0x90 }, { "alpha", 0x30, 0x08 },
+				{ "mesh", 0x00, 0x20 } };
+			static_assert(0x08 + 0x128 + 0x58 + 0x90 + 0x08 + 0x20 == sizeof(Raw));
+			if (a_before[0] != a_now[0] || a_before[1] != a_now[1])
+				return " (not there at the last good check)";
+			std::string text;
+			std::size_t word = 0;
+			int changed = 0;
+			for (const auto& part : parts)
+				for (std::size_t offset = 0; offset < part.size; offset += 4, ++word)
+					if (a_before[word] != a_now[word] && ++changed <= 12)
+						text += std::format(" {}+{:03X}: {:08X} -> {:08X}", part.name, part.from + offset, a_before[word], a_now[word]);
+			if (!changed)
+				return " no field changed since the last good check: the mesh or texture itself did, or something outside these objects";
+			if (changed > 12)
+				text += std::format(" and {} more", changed - 12);
+			return text;
+		}
+		std::string DescribeShape(RE::NiAVObject* a_shape)
+		{
+			std::string text = std::format("'{}'", a_shape->name.c_str() ? a_shape->name.c_str() : "");
+			std::uint32_t reference = 0;
+			int level = 0;
+			for (const auto* node = a_shape->parent; node && level < 64; node = node->parent, ++level) {
+				if (level < 3)
+					text += std::format(" < '{}'", node->name.c_str() ? node->name.c_str() : "");
+				if (const auto* owner = At<const RE::TESObjectREFR*>(node, 0xF8); owner && !reference)
+					reference = owner->GetFormID();
+			}
+			return text + std::format(", reference {:08X}", reference);
+		}
+
+		void Differs(const RE::BSShadowLight* a_light, Entry& a_entry, const std::string& a_what, const std::vector<std::uint32_t>& a_shapes)
+		{
+			const auto& shapes = a_entry.cache.record.Shapes();
+			g_lastDifference = a_what;
+			logger::error("[LightShadows] SELF-CHECK FAILED for light {}: {}. It is drawn the game's way until the scene changes. {} objects there:", fmt::ptr(a_light), a_what,
+				a_shapes.size());
+			std::size_t listed = 0;
+			for (const std::uint32_t index : a_shapes) {
+				if (index >= shapes.size() || shapes[index].kind != Rec::Kind::kStill)
+					continue;
+				if (++listed > 8)
+					break;
+				const auto name = DescribeShape(shapes[index].object);
+				const bool known = index < a_entry.rawGood.size() && index < a_entry.rawNow.size();
+				logger::error("[LightShadows]   {}:{}", name, known ? DescribeRaw(a_entry.rawGood[index], a_entry.rawNow[index]) : " (first check of this light: nothing to compare with)");
+				if (listed == 1)
+					g_lastDifference += ": " + name;
+			}
+			Count([](Stats& s) { ++s.differences; });
+			g_failedLights[a_light] = g_place;
+			a_entry.cache.Restart(g_now, g_frame);
+			FreeMap(a_entry);
+			g_check.phase = SelfCheck::Phase::kIdle;
+			g_check.nextAt = g_now + kCheckSeconds;
+		}
+
+		bool MakeCheck()
+		{
+			auto* device = globals::d3d::device;
+			if (!g_check.map)
+				g_check.map = MakeMap();
+			if (g_check.map && !g_check.counts) {
+				const CD3D11_BUFFER_DESC counts(32, D3D11_BIND_UNORDERED_ACCESS, D3D11_USAGE_DEFAULT, 0, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS);
+				const CD3D11_BUFFER_DESC readBack(32, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ);
+				const CD3D11_BUFFER_DESC tile(16, D3D11_BIND_CONSTANT_BUFFER);
+				const CD3D11_UNORDERED_ACCESS_VIEW_DESC view(D3D11_UAV_DIMENSION_BUFFER, DXGI_FORMAT_R32_TYPELESS, 0, 8, 0, D3D11_BUFFER_UAV_FLAG_RAW);
+				if (FAILED(device->CreateBuffer(&counts, nullptr, g_check.counts.put())) || FAILED(device->CreateBuffer(&readBack, nullptr, g_check.readBack.put())) ||
+					FAILED(device->CreateBuffer(&tile, nullptr, g_check.tileCB.put())) || FAILED(device->CreateUnorderedAccessView(g_check.counts.get(), &view, g_check.countsView.put())))
+					g_check.counts = nullptr;
+			}
+			return g_check.map && g_check.counts;
+		}
+
+		void DisturbCheck(const RE::BSShadowLight* a_light)
+		{
+			using Phase = SelfCheck::Phase;
+			if (g_check.light != a_light || (g_check.phase != Phase::kDrawing && g_check.phase != Phase::kComparing))
+				return;
+			g_check.phase = Phase::kIdle;
+			g_check.nextAt = g_now + 2.0;
+			Count([](Stats& s) { ++s.disturbed; });
+		}
+
+		/// Between a light's check and its walk, in a frame in which nothing in its kept map changed.
+		void SelectProbes(const RE::BSShadowLight* a_light, Entry& a_entry)
+		{
+			using Phase = SelfCheck::Phase;
+			if (g_check.phase == Phase::kIdle && g_now >= g_check.nextAt) {
+				for (const auto& [light, other] : g_lights)  // the light checked longest ago
+					if (other->walk + 1 >= g_frame && other->cache.Now() == Cache::State::kKept && other->checkedAt < a_entry.checkedAt)
+						return;
+				if (!MakeCheck()) {
+					g_check.nextAt = g_now + kCheckSeconds;
+					return;
+				}
+				g_check.phase = Phase::kDrawing;
+				g_check.light = a_light;
+				g_check.cursor = 0;
+				g_check.begins = true;
+				g_check.awaited = false;
+			}
+			if (g_check.phase != Phase::kDrawing || g_check.light != a_light)
+				return;
+			if (g_check.awaited)  // the light was walked but not drawn
+				return DisturbCheck(a_light);
+			g_check.awaited = true;
+			auto& record = a_entry.cache.record;
+			const std::uint32_t from = g_check.cursor;
+			g_check.ends = !record.SelectProbes(g_check.cursor, kProbesPerFrame);
+			a_entry.rawNow.resize(record.Shapes().size());
+			for (std::uint32_t i = from; i < g_check.cursor; ++i)
+				if (record.Shapes()[i].probeFrame == g_frame)
+					a_entry.rawNow[i] = ReadRaw(static_cast<const RE::BSGeometry*>(record.Shapes()[i].object));
+		}
+		/// After the light's draws of a frame that did not change its kept map.
+		void AdvanceCheck(const Entry& a_entry)
+		{
+			using Phase = SelfCheck::Phase;
+			auto* context = globals::d3d::context;
+			if (g_check.phase == Phase::kDrawing) {
+				g_check.awaited = false;
+				if (!g_check.ends)
+					return;
+				g_check.phase = Phase::kComparing;
+				g_check.tile = 0;
+				const UINT zero[4]{};
+				context->ClearUnorderedAccessViewUint(g_check.countsView.get(), zero);
+				return;  // from the next frame on: every probe's draw is done
+			}
+			if (g_check.phase != Phase::kComparing)
+				return;
+			const std::uint32_t width = static_cast<std::uint32_t>(a_entry.cache.Views().width), height = static_cast<std::uint32_t>(a_entry.cache.Views().height);
+			const std::uint32_t across = (width + kTile - 1) / kTile, down = (height + kTile - 1) / kTile;
+			const std::uint32_t tile[4] = { g_check.tile % across * kTile, g_check.tile / across * kTile, width, height };
+			context->UpdateSubresource(g_check.tileCB.get(), 0, nullptr, tile, 0, 0);
+
+			winrt::com_ptr<ID3D11ComputeShader> cs;
+			winrt::com_ptr<ID3D11Buffer> cb;
+			winrt::com_ptr<ID3D11UnorderedAccessView> uav;
+			ID3D11ShaderResourceView* views[2]{};
+			context->CSGetShader(cs.put(), nullptr, nullptr);
+			context->CSGetConstantBuffers(0, 1, cb.put());
+			context->CSGetUnorderedAccessViews(0, 1, uav.put());
+			context->CSGetShaderResources(0, 2, views);
+			ID3D11ShaderResourceView* const compared[2] = { a_entry.kept->view.get(), g_check.map->view.get() };
+			ID3D11UnorderedAccessView* const counts = g_check.countsView.get();
+			ID3D11Buffer* const tileCB = g_check.tileCB.get();
+			context->CSSetShader(g_compareCS.get(), nullptr, 0);
+			context->CSSetShaderResources(0, 2, compared);
+			context->CSSetUnorderedAccessViews(0, 1, &counts, nullptr);
+			context->CSSetConstantBuffers(0, 1, &tileCB);
+			context->Dispatch(kTile / 8, kTile / 8, 1);
+			ID3D11Buffer* const oldCB = cb.get();
+			ID3D11UnorderedAccessView* const oldUav = uav.get();
+			context->CSSetShader(cs.get(), nullptr, 0);
+			context->CSSetShaderResources(0, 2, views);
+			context->CSSetUnorderedAccessViews(0, 1, &oldUav, nullptr);
+			context->CSSetConstantBuffers(0, 1, &oldCB);
+			for (auto* view : views)
+				if (view)
+					view->Release();
+
+			if (++g_check.tile >= across * down) {
+				context->CopyResource(g_check.readBack.get(), g_check.counts.get());
+				g_check.phase = Phase::kReading;
+			}
+		}
+		/// With the light's record just checked (its objects may be looked at).
+		void ReadCheck(const RE::BSShadowLight* a_light, Entry& a_entry)
+		{
+			if (g_check.phase != SelfCheck::Phase::kReading || g_check.light != a_light)
+				return;
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			const HRESULT result = globals::d3d::context->Map(g_check.readBack.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+			if (result == DXGI_ERROR_WAS_STILL_DRAWING)
+				return;
+			std::uint32_t counts[5]{};
+			if (SUCCEEDED(result)) {
+				std::memcpy(counts, mapped.pData, sizeof(counts));
+				globals::d3d::context->Unmap(g_check.readBack.get(), 0);
+			}
+			g_check.phase = SelfCheck::Phase::kIdle;
+			g_check.nextAt = g_now + kCheckSeconds;
+			a_entry.checkedAt = g_now;
+			if (FAILED(result))
+				return;
+			Count([](Stats& s) { ++s.rounds; });
+			if (!counts[0]) {
+				a_entry.rawGood.swap(a_entry.rawNow);
+				return;
+			}
+			const Rect rect{ static_cast<int>(65535 - counts[3]), static_cast<int>(65535 - counts[4]), static_cast<int>(counts[1]), static_cast<int>(counts[2]) };
+			std::vector<std::uint32_t> there;
+			a_entry.cache.record.ForEachIn(rect, a_entry.cache.Views(), a_entry.cache.ViewsSerial(), [&there](std::uint32_t a_index) { there.push_back(a_index); });
+			// Those whose memory changed since the last good check first.
+			std::stable_partition(there.begin(), there.end(), [&a_entry](std::uint32_t a_index) {
+				return a_index < a_entry.rawGood.size() && a_index < a_entry.rawNow.size() && a_entry.rawGood[a_index] != a_entry.rawNow[a_index];
+			});
+			Differs(a_light, a_entry, std::format("{} texels of its kept map differ from the same objects drawn now, in {},{} - {},{}", counts[0], rect.x0, rect.y0, rect.x1, rect.y1), there);
 		}
 
 		// ---- the scene walk --------------------------------------------------------------------------------------------------------------------
@@ -842,11 +1110,22 @@ namespace LightShadowCache
 			a_entry.steady = true;
 		}
 
+		const void* Place()
+		{
+			const auto* player = RE::PlayerCharacter::GetSingleton();
+			const auto* cell = player ? player->GetParentCell() : nullptr;
+			return !cell ? nullptr : cell->IsInteriorCell() ? static_cast<const void*>(cell) : static_cast<const void*>(player->GetWorldspace());
+		}
+
 		/// The start of a frame's work on the lights (Main's PlayerView, before the engine updates them).
 		void BeginFrame()
 		{
 			++g_frame;
 			g_now = Seconds();
+			if (const void* place = Place(); place && place != g_place) {
+				g_place = place;
+				g_failedLights.clear();
+			}
 			auto* state = globals::game::smState;
 			if (auto* scene = state ? state->shadowSceneNode[0] : nullptr)
 				for (const auto& pointer : scene->GetRuntimeData().activeShadowLights) {
@@ -884,6 +1163,14 @@ namespace LightShadowCache
 					FreeMap(entry);
 				return entry.seen != g_frame && g_now - entry.seenAt >= kForgetSeconds;
 			});
+			if (g_check.phase != SelfCheck::Phase::kIdle) {
+				const auto it = g_lights.find(g_check.light);
+				if (it == g_lights.end() || it->second->walk + 2 < g_frame || it->second->cache.Now() != Cache::State::kKept) {
+					g_check.phase = SelfCheck::Phase::kIdle;
+					g_check.nextAt = g_now + 2.0;
+					Count([](Stats& s) { ++s.disturbed; });
+				}
+			}
 			const bool any = std::any_of(g_lights.begin(), g_lights.end(), [](const auto& a_pair) { return a_pair.second->cache.Now() != Cache::State::kPlain; });
 			if (!any && detail::watching) {
 				detail::watching = false;
@@ -983,6 +1270,10 @@ namespace LightShadowCache
 					context->CopySubresourceRegion(reinterpret_cast<ID3D11Resource*>(EngineMaps()->texture), D3D11CalcSubresource(0, slice, 1), 0, 0, 0, entry.kept->texture.get(), 0, nullptr);
 					Count([](Stats& s) { ++s.copies; });
 				}
+				if (g_check.phase == SelfCheck::Phase::kDrawing && g_check.light == g_draw.light && g_check.begins) {
+					context->ClearDepthStencilView(g_check.map->target.get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+					g_check.begins = false;
+				}
 			}
 			g_draw.target = Rec::Target::kFrame;
 		}
@@ -1016,7 +1307,14 @@ namespace LightShadowCache
 				g_draw.map.count = 0;  // no footprints: a change means the whole map
 			cache.SetMap(g_draw.map);
 			entry.unpainted = false;
-			cache.record.FinishDraws();
+			std::vector<std::uint32_t> wrong;
+			cache.record.FinishDraws(&wrong);
+			if (g_draw.paints)
+				DisturbCheck(g_draw.light);
+			else if (!wrong.empty())
+				Differs(g_draw.light, entry, "the game no longer draws objects of its kept map, or draws others", wrong);
+			else if (g_check.light == g_draw.light)
+				AdvanceCheck(entry);
 		}
 
 		/// BSShadowFrustumLight / BSShadowParabolicLight::RenderShadowmaps -> BSShadowLight::RenderShadowmap (ID 100820), for the light's own map
@@ -1066,6 +1364,8 @@ namespace LightShadowCache
 		g_draw.target = a_pass && g_draw.entry ? g_draw.entry->cache.record.OnDraw(a_pass->geometry) : Rec::Target::kFrame;
 		if (g_draw.target == Rec::Target::kKept)
 			Count([](Stats& s) { ++s.stillDraws; });
+		else if (g_draw.target == Rec::Target::kProbe)
+			Count([](Stats& s) { ++s.probeDraws; });
 	}
 
 	void detail::BindTarget(ID3D11DeviceContext* a_context)
@@ -1076,7 +1376,8 @@ namespace LightShadowCache
 		winrt::com_ptr<ID3D11DepthStencilView> bound;
 		a_context->OMGetRenderTargets(0, nullptr, bound.put());
 		auto* const kept = g_draw.entry->kept->target.get();
-		const bool ours = bound.get() == kept;
+		auto* const probe = g_check.map ? g_check.map->target.get() : nullptr;
+		const bool ours = bound.get() == kept || (probe && bound.get() == probe);
 		if (g_draw.target == Rec::Target::kFrame) {
 			if (ours)
 				a_context->OMSetRenderTargets(0, nullptr, g_draw.engineTarget.get());
@@ -1084,8 +1385,8 @@ namespace LightShadowCache
 		}
 		if (!ours)
 			g_draw.engineTarget = bound;
-		if (!ours)
-			a_context->OMSetRenderTargets(0, nullptr, kept);
+		if (auto* const wanted = g_draw.target == Rec::Target::kKept ? kept : probe; bound.get() != wanted)
+			a_context->OMSetRenderTargets(0, nullptr, wanted);
 	}
 
 	void detail::NoteWrite(const ID3D11Resource* a_resource)
@@ -1156,6 +1457,8 @@ namespace LightShadowCache
 			return plain(Plain::kObjectList, true);
 		if (data.shadowSceneNodeIndex != 0)
 			return plain(Plain::kOtherScene, true);
+		if (g_failedLights.contains(a_light))
+			return plain(Plain::kFailedCheck, true);
 		ViewKey key;
 		auto* const root = SceneRoot();
 		if (!root || !ReadKey(a_light, *entry, key))
@@ -1183,10 +1486,18 @@ namespace LightShadowCache
 			const bool mayPaint = cache.Now() == Cache::State::kWatching && g_paintedFrame != g_frame && NeedsMap(a_light);
 			noMemory = mayPaint && !GetMap(*entry);
 			const auto& plan = cache.Begin(key, root, g_frame, g_now, mark, mayPaint && !noMemory);
+			if (cache.Now() != Cache::State::kPlain)
+				ReadCheck(a_light, *entry);
 			if (plan.kept && plan.paintAll)
 				g_paintedFrame = g_frame;
+			if (plan.kept && !plan.paintAll && plan.clear.empty())
+				SelectProbes(a_light, *entry);
+			else
+				DisturbCheck(a_light);
 			timeline->NoteLightCheck(static_cast<float>((Seconds() - start) * 1000.0), plan.kept);
 		}
+		if (g_failedLights.contains(a_light))
+			return plain(Plain::kFailedCheck, true);
 		entry->walk = g_frame;
 		const auto& plan = cache.ThisFrame();
 		const std::uint32_t before = *a_lightNumber;
@@ -1203,6 +1514,7 @@ namespace LightShadowCache
 		if (!cache.EndWalk()) {
 			// Walked once more, the whole way, for what the first walk passed by. What that one handed over stays registered (nothing at the start
 			// of a walk takes it back: 1412CC6A0 is empty, 1412D7200 and 140D51100 touch the culling process only).
+			DisturbCheck(a_light);
 			timeline->NoteLightCheck(0.0f, false);
 			DrawPlain(Plain::kContradicted, entry);
 			*a_lightNumber = before;
@@ -1217,9 +1529,10 @@ namespace LightShadowCache
 		Count([](Stats& s) { ++s.stillFrames; });
 		entry->why = Plain::kCount;
 		entry->unpainted = plan.paintAll || !plan.clear.empty() || cache.record.Paints();
-		static bool said = false;
-		if (missed && !std::exchange(said, true))
-			logger::warn("[LightShadows] Light {}: {} objects appeared between the check and the walk (drawn all the same; said once)", fmt::ptr(a_light), missed);
+		if (missed && g_lastDifference.empty()) {
+			g_lastDifference = std::format("{} objects appeared between the check and the walk", missed);
+			logger::warn("[LightShadows] Light {}: {} (drawn all the same; said once)", fmt::ptr(a_light), g_lastDifference);
+		}
 	}
 
 	void SetupResources()
@@ -1229,6 +1542,7 @@ namespace LightShadowCache
 		auto* device = globals::d3d::device;
 		g_coverVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\LightShadowCache.hlsl", {}, "vs_5_0")));
 		g_joinPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\LightShadowCache.hlsl", {}, "ps_5_0")));
+		g_compareCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\LightShadowCacheCS.hlsl", {}, "cs_5_0")));
 		CD3D11_DEPTH_STENCIL_DESC depth(D3D11_DEFAULT);
 		depth.DepthFunc = D3D11_COMPARISON_ALWAYS;
 		HRESULT result = device->CreateDepthStencilState(&depth, g_always.put());
@@ -1242,7 +1556,7 @@ namespace LightShadowCache
 		raster.ScissorEnable = TRUE;
 		if (SUCCEEDED(result))
 			result = device->CreateRasterizerState(&raster, g_scissor.put());
-		g_ready = SUCCEEDED(result) && g_coverVS && g_joinPS;
+		g_ready = SUCCEEDED(result) && g_coverVS && g_joinPS && g_compareCS;
 		if (!g_ready)
 			logger::error("[LightShadows] A shader or state could not be made: lights' shadow maps are drawn the game's way");
 	}
