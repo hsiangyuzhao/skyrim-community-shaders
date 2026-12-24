@@ -206,6 +206,7 @@ namespace RayTracingCharacterCore
 		std::uint8_t partClass = 0;
 		const char* name = nullptr;
 		RayTracingRT::SkinHandle replacedBy = RayTracingRT::kInvalidSkin;
+		std::uint32_t rank = 0;   // SkinDraw::rank
 		bool reuse = false;
 		bool world = false;    // of a world object
 		bool carried = false;  // (R2) drawn in its character's carried group (hands, held items)

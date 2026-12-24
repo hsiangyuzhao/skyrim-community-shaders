@@ -85,19 +85,20 @@ namespace RayTracingScene
 		{
 			RE::TESObjectREFR* ref;
 			int kind;  // -1 cell static, else ObjectKind
+			RayTracingSceneTable::Kind tableKind;
 		};
 		std::vector<RefEntry> refs;
 		std::unordered_set<const RE::TESObjectREFR*> seen;
 		for (const auto& object : objects_) {
 			if (object && object->ref && seen.insert(object->ref.get()).second)
-				refs.push_back({ object->ref.get(), static_cast<int>(object->kind) });
+				refs.push_back({ object->ref.get(), static_cast<int>(object->kind), object->tableKind });
 		}
 		for (const auto& cell : cells_) {
 			if (!cell)
 				continue;
 			for (const auto& tracked : cell->tracked)
 				if (tracked.ref && seen.insert(tracked.ref.get()).second)
-					refs.push_back({ tracked.ref.get(), -1 });
+					refs.push_back({ tracked.ref.get(), -1, { RayTracingSceneTable::Follow::Baked } });
 		}
 		std::uint32_t shapes = 0, accepted = 0, captured = 0, meshErrors = 0, no3D = 0;
 		std::unordered_set<const RE::BSGeometry*> walked;  // (S1.1 v4) the unreachable_from_3d cross-check
@@ -110,17 +111,16 @@ namespace RayTracingScene
 				a_context.folder->WriteLine("geometry/refs_without_3d.jsonl", json{ { "refFormID", Hex(entry.ref->GetFormID()) }, { "kind", entry.kind } });
 				continue;
 			}
-			// Depth-first walk with the reasons a whole subtree is left out (as CaptureObject / CollectObjectShapes do).
+			// Depth-first over nodes and shapes (the node lines need the nodes; the shapes are those of RayTracingSceneWalk::Walk).
 			struct Item
 			{
 				RE::NiAVObject* object;
 				int depth;
-				RayTracingSceneTable::Why inherited;
-				bool inactive;    // the undrawn child of a switch node
+				bool hidden, inactive;  // as RayTracingSceneWalk::Met
 				bool offSwitch;   // (S1.1 v4) under a switch node branch that is not the active one (the "drawn" predicate inputs)
 				bool appCulled;   // (S1.1 v4) an ancestor (or itself, for a node) is AppCulled
 			};
-			std::vector<Item> stack{ { root, 0, RayTracingSceneTable::Why::None, false, false, false } };
+			std::vector<Item> stack{ { root, 0, false, false, false, false } };
 			while (!stack.empty()) {
 				const Item item = stack.back();
 				stack.pop_back();
@@ -128,9 +128,7 @@ namespace RayTracingScene
 					continue;
 				const bool hidden = item.object->GetFlags().any(RE::NiAVObject::Flag::kHidden);
 				auto* node = item.object->AsNode();
-				using RayTracingSceneTable::Why;
-				const Why inherited = item.inherited != Why::None ? item.inherited :
-				                                                    item.inactive ? Why::InactiveBranch : RayTracingSceneTable::NodeWhy(hidden, node && netimmerse_cast<RE::NiBillboardNode*>(node));
+				const bool hiddenHere = item.hidden || hidden;
 				if (node) {
 					const std::int32_t active = RayTracingSceneWalk::ActiveSwitchChild(node);
 					auto& children = node->GetChildren();
@@ -149,7 +147,7 @@ namespace RayTracingScene
 							continue;
 						}
 						const bool offSwitch = active >= 0 && i != active;
-						stack.push_back({ child, item.depth + 1, inherited, offSwitch, item.offSwitch || offSwitch, appCulled });
+						stack.push_back({ child, item.depth + 1, hiddenHere, item.inactive || offSwitch, item.offSwitch || offSwitch, appCulled });
 					}
 					a_context.folder->WriteLine("geometry/nodes.jsonl", json{ { "refFormID", Hex(entry.ref->GetFormID()) }, { "node", Address(node) }, { "name", node->name.c_str() },
 						{ "depth", item.depth }, { "capacity", capacity }, { "freeIdx", freeIdx }, { "size", children.size() }, { "nullSlots", nulls }, { "activeSwitchChild", active } });
@@ -161,10 +159,10 @@ namespace RayTracingScene
 				++shapes;
 				walked.insert(geometry);
 				RayTracingSceneTable::Answer answer;
-				if (inherited != Why::None)
-					answer.why = inherited;
+				if (const auto away = RayTracingSceneTable::NotDrawn(hiddenHere, item.inactive); away != RayTracingSceneTable::Why::None)
+					answer.why = away;
 				else
-					answer = Judge(geometry, TableSwitches());
+					answer = RayTracingSceneTable::WithKind(Judge(geometry, TableSwitches()), entry.tableKind, KindSwitchesOf());
 				const char* reason = answer.Traced() ? nullptr : RayTracingSceneTable::Text(answer.why);
 				const bool inRt = capturedGeometries_.contains(geometry);
 				captured += inRt ? 1u : 0u;

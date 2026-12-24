@@ -14,7 +14,7 @@ namespace RayTracingSceneTable
 		changed_ = true;
 	}
 
-	void Roll::Drop(Id a_shape)
+	void Roll::Drop(Id a_shape, Why a_left)
 	{
 		const auto it = entries_.find(a_shape);
 		if (it == entries_.end() || it->second.holders <= it->second.tracing) {
@@ -23,6 +23,8 @@ namespace RayTracingSceneTable
 		}
 		if (--it->second.holders == 0)
 			entries_.erase(it);
+		else if (a_left != Why::None)
+			it->second.why = a_left;
 		changed_ = true;
 	}
 

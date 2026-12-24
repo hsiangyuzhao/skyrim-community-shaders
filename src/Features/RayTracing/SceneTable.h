@@ -5,12 +5,15 @@
 
 #include <ankerl/unordered_dense.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <numeric>
+#include <vector>
 
 namespace RayTracingSceneTable
 {
@@ -92,6 +95,8 @@ namespace RayTracingSceneTable
 		StaleSkeleton,
 		PoseUnread,
 		FirstPersonOff,
+		SkinningOff,
+		ReflectionsOnly,
 		Count
 	};
 	inline constexpr const char* kWhyText[] = { "", "a dynamic shape without a skin", "distant geometry (LOD shape)",
@@ -103,7 +108,7 @@ namespace RayTracingSceneTable
 		"geometry type not supported", "bad data (index / bone out of range, unknown vertex layout)", "a drawn vertex hangs on a bone that is not there", "placement (skinned vertices outside the game's bounds)",
 		"alpha texture / record failed", "no room in the ray-traced scene's memory budget", "not met by the scene (its cell is not captured)",
 		"its acceleration structure or texture is being built", "ready, waiting for the area's hand-off", "left to the shadow map by Objects in Ray Tracing",
-		"a part of a far character that keeps its body only", "skeleton not where its character is", "its bones could not be read this frame", "the player in first person, set to the shadow map" };
+		"a part of a far character that keeps its body only", "skeleton not where its character is", "its bones could not be read this frame", "the player in first person, set to the shadow map", "moved by bones, and the skinning is not running", "terrain: reflections alone meet it" };
 	static_assert(std::size(kWhyText) == static_cast<std::size_t>(Why::Count));
 	[[nodiscard]] constexpr const char* Text(Why a_why) { return kWhyText[static_cast<std::size_t>(a_why)]; }
 
@@ -305,11 +310,13 @@ namespace RayTracingSceneTable
 	[[nodiscard]] Answer Classify(const Facts& f, const Switches& a_on, Reads&& a_reads)
 	{
 		namespace F = ShaderFlag;
-		const bool skin = !f.character && ((f.shaderFlags & F::kSkinned) || f.skinned);
-		if (!f.character && TypeClass(f.type) != Class::Solid && !(skin && f.type == GeometryType::kDynamicTriShape))
+		const bool skin = !f.character && f.skinned;
+		if (TypeClass(f.type) != Class::Solid && !((skin || f.character) && f.type == GeometryType::kDynamicTriShape))
 			return Left(TypeClass(f.type));
 		if (!f.lighting)
 			return Left(Class::OtherShader);
+		if (!f.character && !f.skinned && (f.shaderFlags & F::kSkinned))
+			return Answer{ Class::Skin, Why::MissingBone };  // drawn as moved by bones, and it has none
 		if (f.shaderFlags & (F::kDecal | F::kDynamicDecal))
 			return Left(Class::Decal);
 		if (a_reads.Invisible())
@@ -333,6 +340,8 @@ namespace RayTracingSceneTable
 		if (f.shaderFlags & F::kRefraction)
 			return Left(Class::Refraction);
 		if (f.character) {
+			if (a_reads.Billboard())
+				return Left(Class::Billboard);
 			if (blendOnly)
 				return Left(Class::Blended);
 			const bool hair = a_reads.Hair();
@@ -367,9 +376,9 @@ namespace RayTracingSceneTable
 	/// A character's alpha-tested layer that coincides with an opaque part of the same character (Characters::OverlayOf).
 	[[nodiscard]] constexpr Answer OverlayAnswer() { return Left(Class::Overlay); }
 
-	/// A walk over a 3D does not go below a node: the reason (None: it does). The children a switch node does not show are entered and held: the game can
-	/// show them at any time (Why::InactiveBranch while it does not).
-	[[nodiscard]] constexpr Why NodeWhy(bool a_hidden, bool a_billboard) { return a_hidden ? Why::Hidden : a_billboard ? Why::Billboard : Why::None; }
+	/// Not drawn now, whatever its class: hidden (itself or a node above it), or under the child a switch node does not draw. The scene holds a shape of an
+	/// undrawn child all the same (the game can show it at any time); None: drawn.
+	[[nodiscard]] constexpr Why NotDrawn(bool a_hidden, bool a_inactive) { return a_hidden ? Why::Hidden : a_inactive ? Why::InactiveBranch : Why::None; }
 
 	/// How a reference's shapes follow it (never whether they go in), by its base object's form type (RE::FormType; Scene.cpp checks the numbers).
 	enum class Follow : std::uint8_t
@@ -415,47 +424,100 @@ namespace RayTracingSceneTable
 	{
 		bool buildings = true, objects = true, trees = false;
 	};
-	/// Its solid shapes are ray traced. a_movedStatic: a static with a Havok-driven part (own instances).
-	[[nodiscard]] constexpr bool KindOn(Follow a_follow, bool a_movedStatic, const KindSwitches& a_on)
+	/// A reference as its kind's switch sees it. movedStatic: a static with instances of its own.
+	struct Kind
 	{
-		return a_follow == Follow::Baked || a_movedStatic ? a_on.buildings : a_follow == Follow::Plant ? a_on.trees : a_on.objects;
+		Follow follow = Follow::Movable;
+		bool movedStatic = false;
+	};
+	/// The user's switch of the reference's kind, applied to a shape's answer: off, the shape is left to the shadow map. The cut-outs of plants and of statics
+	/// where they stand have switches of their own (Foliage, Cut-outs).
+	[[nodiscard]] constexpr Answer WithKind(Answer a_answer, const Kind& a_kind, const KindSwitches& a_on)
+	{
+		const bool on = a_kind.follow == Follow::Baked || a_kind.movedStatic ? a_on.buildings : a_kind.follow == Follow::Plant ? a_on.trees : a_on.objects;
+		const bool own = a_answer.Cutout() && (a_kind.follow == Follow::Plant || a_kind.follow == Follow::Baked);
+		if (a_answer.Traced() && !on && !own)
+			a_answer.why = Why::KindOff;
+		return a_answer;
 	}
+	/// Its triangles come through the skinning path (Characters).
+	[[nodiscard]] constexpr bool OnSkinPath(const Answer& a_answer) { return a_answer.Traced() && RowOf(a_answer.cls).source == Source::Skin; }
 
-	// ---- Which characters: every loaded one in the traced area, as far as the skinning memory goes ----
+	// ---- Which characters: every loaded one in the traced area, as far as the room for them goes ----
 
+	/// The traced area ({ min x, min y, max x, max y }) holds this place. A loaded character is a candidate by this alone, at any distance.
+	[[nodiscard]] constexpr bool InArea(const float (&a_rect)[4], float a_x, float a_y) { return a_x >= a_rect[0] && a_y >= a_rect[1] && a_x <= a_rect[2] && a_y <= a_rect[3]; }
+
+	/// What a character takes of what is shared out by rank: skinning memory (its surface records included) and surface records (Backend.h).
+	struct Room
+	{
+		std::uint64_t bytes = 0, records = 0;
+	};
 	/// A character (or a world object with bones) as this frame ranks it.
 	struct Place
 	{
 		float distance = 0.0f;   // from the camera
 		bool player = false;
 		bool reachable = true;   // a ray of the frame may meet it (Relevance.h, a superset)
-		bool holds = false;      // it holds skinning memory
+		bool in = false;         // it was in until now
+		Room need;               // what all its parts take
 	};
+	/// One that is in counts as this much nearer than it is: two side by side do not take turns, and nobody much nearer waits for one farther away.
+	inline constexpr float kStays = 0.85f;
 	/// a is taken before b: the player, then what rays may meet, then the nearer one.
 	[[nodiscard]] constexpr bool Before(const Place& a, const Place& b)
 	{
-		return a.player != b.player ? a.player : a.reachable != b.reachable ? a.reachable : a.distance < b.distance;
+		const float at = a.in ? a.distance * kStays : a.distance, bt = b.in ? b.distance * kStays : b.distance;
+		return a.player != b.player ? a.player : a.reachable != b.reachable ? a.reachable : at < bt;
 	}
-	/// The memory is full and places[a_for] needs some: which one gives its own back (SIZE_MAX: none; what a_for lacks stays out, by name). The last in
-	/// order, when it is clearly behind: not reachable while a_for is, or more than 1 / kClearlyBehind times as far.
-	inline constexpr float kClearlyBehind = 0.85f;
+	/**
+	 * @brief Who is in this frame: the first in order whose needs fit a_limit together, at most a_most of them; the player always. One that does not fit
+	 * keeps everyone behind it out, so whoever is in is before whoever is not. a_order: the places in order (their rank); a_in: per place.
+	 */
 	template <class Places>
-	[[nodiscard]] std::size_t GivesWay(const Places& a_places, std::size_t a_for)
+	void Admit(const Places& a_places, const Room& a_limit, std::size_t a_most, std::vector<std::uint32_t>& o_order, std::vector<std::uint8_t>& o_in)
 	{
-		std::size_t last = SIZE_MAX;
-		for (std::size_t i = 0; i < a_places.size(); ++i)
-			if (i != a_for && a_places[i].holds && (last == SIZE_MAX || Before(a_places[last], a_places[i])))
-				last = i;
-		if (last == SIZE_MAX)
-			return SIZE_MAX;
-		const Place &us = a_places[a_for], &other = a_places[last];
-		if (other.player)
-			return SIZE_MAX;
-		const bool behind = us.player || (us.reachable != other.reachable ? us.reachable : us.distance < other.distance * kClearlyBehind);
-		return behind ? last : SIZE_MAX;
+		o_order.resize(a_places.size());
+		std::iota(o_order.begin(), o_order.end(), 0u);
+		std::stable_sort(o_order.begin(), o_order.end(), [&](std::uint32_t a, std::uint32_t b) { return Before(a_places[a], a_places[b]); });
+		o_in.assign(a_places.size(), 0);
+		Room used;
+		std::size_t count = 0;
+		bool full = false;
+		for (const std::uint32_t at : o_order) {
+			const Place& place = a_places[at];
+			// One that comes in needs a little more than it takes: it does not leave again at the next small change.
+			const std::uint64_t spare = place.in ? 0 : place.need.bytes / 16;
+			full = full || used.bytes + place.need.bytes + spare > a_limit.bytes || used.records + place.need.records > a_limit.records || count >= a_most;
+			if (full && !place.player)
+				continue;
+			o_in[at] = 1;
+			used.bytes += place.need.bytes;
+			used.records += place.need.records;
+			++count;
+		}
 	}
-	/// Left out earlier for want of a_need bytes: taken when that much is free, and a little more.
-	[[nodiscard]] constexpr bool FitsAgain(std::uint64_t a_free, std::uint64_t a_need) { return a_free >= a_need + a_need / 16; }
+	/**
+	 * @brief How many may be in at most: every one, until a part of one that is in was refused for want of room the needs do not tell of (another pool is
+	 * full, an estimate was low). Then one fewer than are in (the last in order goes) as long as the refused one is not that last one itself; one more
+	 * again every kTryAgain frames without a refusal.
+	 */
+	struct Most
+	{
+		static constexpr std::uint32_t kTryAgain = 600;
+		std::size_t most = SIZE_MAX;
+		std::uint32_t quiet = 0;
+		void Frame(bool a_refused, bool a_lastItself, std::size_t a_in)
+		{
+			if (a_refused && !a_lastItself && a_in > 1) {
+				most = std::min(most, a_in) - 1;
+				quiet = 0;
+			} else if (most != SIZE_MAX && ++quiet >= kTryAgain) {
+				quiet = 0;
+				most = a_in < most ? SIZE_MAX : most + 1;
+			}
+		}
+	};
 
 	/// Other Characters: All Parts Within: a farther one keeps its body alone, its hair, physics parts and cut-outs are Why::FarParts.
 	inline constexpr float kFarPartsHysteresis = 105.0f;
@@ -495,8 +557,8 @@ namespace RayTracingSceneTable
 		using Id = const void*;
 		/// One holder more, not tracing it.
 		void Hold(Id a_shape, Class a_class, Why a_why);
-		/// One holder less (one that does not trace it).
-		void Drop(Id a_shape);
+		/// One holder less (one that does not trace it). a_left: the reason that stands for the holders left (None: it stays).
+		void Drop(Id a_shape, Why a_left = Why::None);
 		/// A holder that did not trace it does now: it is built, and stays in every traced frame until Untrace.
 		void Trace(Id a_shape, std::uint8_t a_also);
 		/// A holder that traced it does not any more.

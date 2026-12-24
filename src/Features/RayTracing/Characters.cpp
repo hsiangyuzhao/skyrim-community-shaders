@@ -1,4 +1,5 @@
 #include "Characters.h"
+#include "SceneWalk.h"
 #include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "CharacterCore.h"   // (S1.1a)
@@ -6,7 +7,6 @@
 
 #include "CasterFilter.h"
 #include "Scene.h"
-#include "SceneWalk.h"
 #include "RayProbe.h"
 #include "RtJobs.h"  // (S1.4a C1) the read lanes are RtJobs fork-join
 #include "RtLaps.h"  // (S1.4a C3) capture sub-laps
@@ -25,7 +25,6 @@ namespace RayTracingCharacters
 
 	namespace
 	{
-		constexpr std::uint32_t kMaxNodesPerActor = 4096;
 		constexpr std::uint32_t kMaxPartitions = 64;
 		constexpr std::uint32_t kLogLimit = 16;
 		constexpr float kStaleDistance = 512.0f;          // skeleton root this far from its actor: not animated, not traced
@@ -139,11 +138,9 @@ namespace RayTracingCharacters
 					parts.partition = reinterpret_cast<std::uintptr_t>(refs.partition);
 					parts.vertexCount = refs.vertexCount;
 				}
-			} else if (a_geometry->GetType().get() == RE::BSGeometry::Type::kTriShape) {
-				if (auto* triShape = a_geometry->AsTriShape()) {
-					hash = Mix(hash, triShape->GetTrishapeRuntimeData().vertexCount);
-					parts.vertexCount = triShape->GetTrishapeRuntimeData().vertexCount;
-				}
+			} else if (auto* triShape = a_geometry->AsTriShape()) {
+				hash = Mix(hash, triShape->GetTrishapeRuntimeData().vertexCount);
+				parts.vertexCount = triShape->GetTrishapeRuntimeData().vertexCount;
 			}
 			if (o_parts)
 				*o_parts = parts;
@@ -610,11 +607,12 @@ namespace RayTracingCharacters
 		firstPersonPlayer_ = a_firstPersonPlayer;
 	}
 
-	void Characters::SetWorld(std::vector<RayTracingScene::SkinnedRef> a_refs, std::vector<RE::NiPointer<RE::TESObjectREFR>> a_loadedActors, const RayTracingSceneTable::Switches& a_switches, bool a_actors)
+	void Characters::SetWorld(std::vector<RayTracingScene::SkinnedRef> a_refs, std::vector<RE::NiPointer<RE::TESObjectREFR>> a_loadedActors, const RayTracingSceneTable::Switches& a_switches, const RayTracingSceneTable::KindSwitches& a_kinds, bool a_actors)
 	{
 		loadedActors_ = std::move(a_loadedActors);
 		world_ = std::move(a_refs);
 		worldSwitches_ = a_switches;
+		worldKinds_ = a_kinds;
 		actorsWanted_ = a_actors;
 	}
 
@@ -628,14 +626,14 @@ namespace RayTracingCharacters
 		g_equipQueue.push_back(a_reference);
 	}
 
-	void Characters::ReleaseShape(RayTracingRT::Backend& a_backend, Shape& a_shape)
+	void Characters::ReleaseShape(RayTracingRT::Backend& a_backend, Shape& a_shape, RayTracingSceneTable::Why a_left)
 	{
 		if (a_shape.geometry) {
 			auto& roll = RayTracingSceneTable::TheRoll();
 			if (a_shape.registered)
 				roll.Untrace(a_shape.geometry.get(), RayTracingSceneTable::Why::NotSeen);
 			if (a_shape.held)
-				roll.Drop(a_shape.geometry.get());
+				roll.Drop(a_shape.geometry.get(), a_left);
 		}
 		a_shape.registered = a_shape.held = false;
 		if (a_shape.info != RayTracingRT::kInvalidAlphaInfo)
@@ -652,10 +650,10 @@ namespace RayTracingCharacters
 		a_shape.handle = RayTracingRT::kInvalidSkin;
 	}
 
-	void Characters::DropLeft(Actor& a_actor)
+	void Characters::DropLeft(Actor& a_actor, RayTracingSceneTable::Why a_left)
 	{
 		for (const auto& [geometry, why] : a_actor.left)
-			RayTracingSceneTable::TheRoll().Drop(geometry.get());
+			RayTracingSceneTable::TheRoll().Drop(geometry.get(), a_left);
 		a_actor.left.clear();
 	}
 
@@ -671,7 +669,7 @@ namespace RayTracingCharacters
 			if (std::any_of(a_actor.shapes.begin(), a_actor.shapes.end(), [&](const std::unique_ptr<Shape>& a_shape) { return a_shape->geometry.get() == found.geometry; }))
 				continue;
 			const auto it = a_actor.refused.find(found.signature);
-			now.emplace_back(found.geometry, it != a_actor.refused.end() ? it->second.why : Why::Building);
+			now.emplace_back(found.geometry, found.why != Why::None ? found.why : it != a_actor.refused.end() ? it->second : a_actor.in ? Why::Building : Why::Budget);
 			same = same && at < a_actor.left.size() && a_actor.left[at].first.get() == found.geometry && a_actor.left[at].second == now.back().second;
 			++at;
 		}
@@ -689,18 +687,20 @@ namespace RayTracingCharacters
 
 	void Characters::ReleaseActor(RayTracingRT::Backend& a_backend, Actor& a_actor)
 	{
-		DropLeft(a_actor);
+		// (a world object's shapes keep the scene's entry)
+		const auto left = a_actor.world ? RayTracingSceneTable::Why::SkinningOff : RayTracingSceneTable::Why::None;
+		DropLeft(a_actor, left);
 		for (auto* shapes : { &a_actor.shapes, &a_actor.retiringShapes }) {
 			for (auto& shape : *shapes)
-				ReleaseShape(a_backend, *shape);
+				ReleaseShape(a_backend, *shape, left);
 			shapes->clear();
 		}
 	}
 
-	void Characters::Untrace(Shape& a_shape)
+	void Characters::Untrace(Shape& a_shape, RayTracingSceneTable::Why a_why)
 	{
 		if (a_shape.registered)
-			RayTracingSceneTable::TheRoll().Untrace(a_shape.geometry.get(), RayTracingSceneTable::Why::NotSeen);
+			RayTracingSceneTable::TheRoll().Untrace(a_shape.geometry.get(), a_why);
 		a_shape.registered = a_shape.drawable = a_shape.reuse = false;
 	}
 
@@ -1090,45 +1090,21 @@ namespace RayTracingCharacters
 	void Characters::Enumerate(Actor& a_actor, std::vector<Found>& o_found, bool a_content)
 	{
 		o_found.clear();
-		static thread_local std::vector<std::pair<RE::NiAVObject*, int>> stack;  // (46m) per read lane, no allocation per call
-		stack.clear();
-		stack.emplace_back(a_actor.root.get(), 0);
-		std::uint32_t visited = 0;
-		while (!stack.empty() && visited < kMaxNodesPerActor) {
-			auto [object, depth] = stack.back();
-			stack.pop_back();
-			++visited;
-			if (!object || depth > 64)
-				continue;
-			// Hidden subtrees are not drawn (nor cast) by the game. The player's third-person root
-			// is taken in first person too: the game casts the player's shadow with that model.
-			auto* node = object->AsNode();
-			if (RayTracingSceneTable::NodeWhy(object->GetFlags().any(RE::NiAVObject::Flag::kHidden) && !(a_actor.player && object == a_actor.root.get()),
-					node && netimmerse_cast<RE::NiBillboardNode*>(node)) != RayTracingSceneTable::Why::None)
-				continue;
-			if (node) {
-				const std::int32_t active = RayTracingSceneWalk::ActiveSwitchChild(node);
-				std::int32_t index = 0;
-				for (auto& child : node->GetChildren())
-					if (const bool shown = active < 0 || index++ == active; child && shown)
-						stack.emplace_back(child.get(), depth + 1);
-				continue;
-			}
-			auto* geometry = object->AsGeometry();
-			if (!geometry)
-				continue;
+		// The player's third-person root is taken in first person too: the game casts the player's shadow with that model.
+		RayTracingSceneWalk::Walk(a_actor.root.get(), a_actor.player, [&](const RayTracingSceneWalk::Met& a_met) {
+			auto* geometry = a_met.geometry;
 			if (a_actor.world && !geometry->GetGeometryRuntimeData().skinInstance)
-				continue;  // the scene has it
-			const auto type = geometry->GetType().get();
-			if (type != RE::BSGeometry::Type::kTriShape && type != RE::BSGeometry::Type::kDynamicTriShape)
-				continue;
+				return true;  // the scene has it, and its entry in the roll
 			// (49m) Refresh Changed Character Shapes: the vertex sample of the shapes already captured (a new one is sampled at its capture).
 			Found entry{ geometry, 0, 0 };
-			if (a_content && std::any_of(a_actor.shapes.begin(), a_actor.shapes.end(), [&](const std::unique_ptr<Shape>& a_shape) { return a_shape->geometry.get() == geometry; }))
+			entry.why = RayTracingSceneTable::NotDrawn(a_met.hiddenBy != nullptr, a_met.inactive);
+			entry.billboard = a_met.billboard;
+			if (a_content && entry.why == RayTracingSceneTable::Why::None && std::any_of(a_actor.shapes.begin(), a_actor.shapes.end(), [&](const std::unique_ptr<Shape>& a_shape) { return a_shape->geometry.get() == geometry; }))
 				entry.content = ContentHash(geometry, entry.samples, &entry.face);  // (53k) + the decoded sample
 			entry.signature = Signature(geometry, &entry.parts);
 			o_found.push_back(entry);
-		}
+			return true;
+		});
 	}
 
 	namespace
@@ -1236,6 +1212,10 @@ namespace RayTracingCharacters
 		}
 		if (a_scan) {
 			Enumerate(a_actor, a_actor.found, a_content);
+			a_actor.drawn.clear();
+			for (const auto& found : a_actor.found)
+				if (found.why == RayTracingSceneTable::Why::None)
+					a_actor.drawn.push_back({ found.signature, found.parts.vertexCount });
 		} else {
 			// The known shapes only: still attached under the root and not hidden, their signature (a changed one is
 			// captured again by Update, a gone one retires). New shapes are found by the next full scan.
@@ -1444,9 +1424,11 @@ namespace RayTracingCharacters
 		}
 	}
 
-	std::unique_ptr<Characters::Shape> Characters::Capture(RayTracingRT::Backend& a_backend, Actor& a_actor, RE::BSGeometry* a_geometry,
-		std::uint64_t a_signature, const Shape* a_inherit, RayTracingSceneTable::Why& o_why)
+	std::unique_ptr<Characters::Shape> Characters::Capture(RayTracingRT::Backend& a_backend, Actor& a_actor, const Found& a_found,
+		const Shape* a_inherit, RayTracingSceneTable::Why& o_why)
 	{
+		auto* const a_geometry = a_found.geometry;
+		const std::uint64_t a_signature = a_found.signature;
 		auto logOther = [&](const char* a_what) {
 			if (loggedOther_ < kLogLimit) {
 				++loggedOther_;
@@ -1488,8 +1470,10 @@ namespace RayTracingCharacters
 			bool Plant() const { return false; }
 			bool WindowMask() const { return false; }
 			bool Readable() const { return false; }
-			bool Billboard() const { return false; }
+			bool billboard = false;
+			bool Billboard() const { return billboard; }
 		} reads;
+		reads.billboard = a_found.billboard;
 		reads.invisible = [&] { return classFacts.invisibleHelper = InvisibleHelper(lighting); };
 		reads.hair = [&] {
 			if (!RayTracingShapeClass::IsHairMaterial(classFacts.materialFeature) && !RayTracingShapeClass::ContainsHair(classFacts.name.c_str())) {
@@ -1524,10 +1508,10 @@ namespace RayTracingCharacters
 		switches.physics = physics_;
 		switches.characterCutouts = alpha_ && a_backend.SkinAlphaAvailable();
 		switches.dropFaceParts = dropTiny_;
-		const auto answer = a_actor.world ? RayTracingScene::Scene::Judge(a_geometry, worldSwitches_) : RayTracingSceneTable::Classify(tableFacts, switches, reads);
-		if (!answer.Traced()) {
+		const auto answer = a_actor.world ? RayTracingSceneTable::WithKind(RayTracingScene::Scene::Judge(a_geometry, worldSwitches_), a_actor.kind, worldKinds_) : RayTracingSceneTable::Classify(tableFacts, switches, reads);
+		if (!OnSkinPath(answer)) {
 			using RayTracingSceneTable::Why;
-			o_why = answer.why;
+			o_why = answer.Traced() ? Why::GeometryUnread : answer.why;
 			++(o_why == Why::HairOff ? stats_.skipHairOff : o_why == Why::PhysicsOff ? stats_.skipPhysicsOff : o_why == Why::CharacterCutoutsOff ? stats_.skipAlphaOff :
 				o_why == Why::FacePart ? stats_.skipTinyFace : stats_.skipShader);
 			if (o_why == Why::Invisible)
@@ -1796,7 +1780,7 @@ namespace RayTracingCharacters
 			if (!a_actor || !a_actor->Is3DLoaded() || a_actor->IsDisabled() || a_actor->IsDeleted() || !a_actor->Get3D(false))
 				return;
 			const auto position = a_actor->GetPosition();
-			if (position.x < a_rect[0] || position.y < a_rect[1] || position.x > a_rect[2] || position.y > a_rect[3])
+			if (!RayTracingSceneTable::InArea({ a_rect[0], a_rect[1], a_rect[2], a_rect[3] }, position.x, position.y))
 				return;
 			if (seen.insert(a_actor).second)
 				candidates.push_back(a_actor);
@@ -1856,12 +1840,13 @@ namespace RayTracingCharacters
 			}
 			actors_.resize(keep);
 		}
-		auto enter = [&](RE::NiPointer<RE::TESObjectREFR> a_ref, RE::NiPointer<RE::NiAVObject> a_root, bool a_player, bool a_world) {
+		auto enter = [&](RE::NiPointer<RE::TESObjectREFR> a_ref, RE::NiPointer<RE::NiAVObject> a_root, bool a_player, bool a_world, const RayTracingSceneTable::Kind& a_kind = {}) {
 			auto entry = std::make_unique<Actor>();
 			entry->ref = std::move(a_ref);
 			entry->root = std::move(a_root);
 			entry->player = a_player;
 			entry->world = a_world;
+			entry->kind = a_kind;
 			if (++actorSerial_ == 0)
 				++actorSerial_;  // (46m) never 0 (0 = no merged BLAS)
 			entry->serial = actorSerial_;
@@ -1873,7 +1858,7 @@ namespace RayTracingCharacters
 				enter(RE::NiPointer<RE::TESObjectREFR>(actorPtr), RE::NiPointer<RE::NiAVObject>(actorPtr->Get3D(false)), actorPtr == player, false);
 		for (const auto& entry : world_)
 			if (worldNow.contains(entry.ref.get()))  // not tracked yet
-				enter(entry.ref, entry.root, false, true);
+				enter(entry.ref, entry.root, false, true, entry.kind);
 		// (46m) Equip / unequip since the last frame: those actors' 3D is scanned in full for the next frames.
 		{
 			std::vector<const void*> equipped;
@@ -1888,6 +1873,8 @@ namespace RayTracingCharacters
 		}
 		// (47q) Other Characters: All Parts Within: the farther ones keep their body alone (hysteresis both ways); the player and world objects every part.
 		stats_.bodyOnlyActors = 0;
+		constexpr std::uint32_t kFarSwitches = 2;
+		std::uint32_t switched = 0;
 		for (auto& actor : actors_) {
 			if (actor->player || actor->world || !(bodyOnlyDistance_ > 0.0f)) {
 				actor->bodyOnly = false;
@@ -1896,7 +1883,9 @@ namespace RayTracingCharacters
 			const float d = std::sqrt(eye.GetSquaredDistance(actor->ref->GetPosition()));
 			if (!std::isfinite(d))
 				continue;
-			actor->bodyOnly = RayTracingSceneTable::BodyOnly(actor->bodyOnly, d, bodyOnlyDistance_);
+			// Its part list changes, so its merged BLAS is built again: at most kFarSwitches characters a frame.
+			if (const bool only = RayTracingSceneTable::BodyOnly(actor->bodyOnly, d, bodyOnlyDistance_); only != actor->bodyOnly && (actor->shapes.empty() || switched++ < kFarSwitches))
+				actor->bodyOnly = only;
 			stats_.bodyOnlyActors += actor->bodyOnly ? 1 : 0;
 		}
 		// (54m) Sync Faces Every Frame: which faces the read lanes read whole this frame: those of the characters a ray may meet. A face = a shape whose
@@ -1928,10 +1917,6 @@ namespace RayTracingCharacters
 				}
 			}
 		}
-		order_.resize(actors_.size());
-		std::iota(order_.begin(), order_.end(), 0u);
-		auto place = [&](std::uint32_t a_at) { return RayTracingSceneTable::Place{ actors_[a_at]->distance, actors_[a_at]->player, actors_[a_at]->reachable, true }; };
-		std::stable_sort(order_.begin(), order_.end(), [&](std::uint32_t a, std::uint32_t b) { return RayTracingSceneTable::Before(place(a), place(b)); });
 		stats_.candidatesMs = msSince(start);
 
 		// 3a. (46m) The per-actor reads (shapes, bone matrices) on the read lanes, joined here: the engine's nodes are only
@@ -1973,13 +1958,15 @@ namespace RayTracingCharacters
 			SyncFaces(a_backend);
 		}
 
+		AdmitActors(a_backend);
+
 		// 3b. Shapes: new ones captured (within the budget), changed / gone ones retire.
 		const std::int64_t captureStart = Qpc();
 		RayTracingRT::Laps::State captureLaps;  // (S1.4a C3) capture sub-laps (RtLaps.h)
 		RayTracingRT::Laps::Session captureSession(captureLaps);
 		const std::int64_t deadline = start + static_cast<std::int64_t>(a_budgetMs / std::max(QpcMs(), 1e-9));
 		std::uint32_t captures = 0;
-		std::uint64_t roomWanted = 0, roomComing = 0;  // memory refused this Update, and what others gave back for it
+		roomRefused_ = false;
 		std::uint32_t refreshes = 0;  // (49m) Refresh Changed Character Shapes: at most one per frame
 		for (const std::uint32_t at : order_) {  // the first in order gets the capture budget and the memory first
 			auto& actor = actors_[at];
@@ -1987,7 +1974,7 @@ namespace RayTracingCharacters
 				continue;  // its reads failed this frame: its shapes stay as they were
 			// The parts a far character goes without give their memory back; near again, they are captured again.
 			if (!actor->bodyOnly)
-				std::erase_if(actor->refused, [](const auto& a_entry) { return a_entry.second.why == RayTracingSceneTable::Why::FarParts; });
+				std::erase_if(actor->refused, [](const auto& a_entry) { return a_entry.second == RayTracingSceneTable::Why::FarParts; });
 			else
 				for (std::size_t s = 0; s < actor->shapes.size();) {
 					auto& shape = actor->shapes[s];
@@ -1995,7 +1982,7 @@ namespace RayTracingCharacters
 						++s;
 						continue;
 					}
-					actor->refused[shape->signature] = { RayTracingSceneTable::Why::FarParts };
+					actor->refused[shape->signature] = RayTracingSceneTable::Why::FarParts;
 					actor->scanUntil = std::max(actor->scanUntil, frame_ + 1);
 					actor->twinsDirty = true;
 					actor->retiringShapes.push_back(std::move(shape));
@@ -2003,12 +1990,13 @@ namespace RayTracingCharacters
 				}
 			const auto& found = actor->found;
 
+			bool gone = false;
 			// Gone or changed shapes (in place: no allocation per frame).
 			{
 				std::size_t keep = 0;
 				for (std::size_t s = 0; s < actor->shapes.size(); ++s) {
 					auto& shape = actor->shapes[s];
-					const auto it = std::find_if(found.begin(), found.end(), [&](const Found& a_found) { return a_found.geometry == shape->geometry.get(); });
+					const auto it = std::find_if(found.begin(), found.end(), [&](const Found& a_found) { return a_found.geometry == shape->geometry.get() && a_found.why == RayTracingSceneTable::Why::None; });
 					bool same = it != found.end() && it->signature == shape->signature;
 					// (53k) A known shape whose signature changed (equip / dismember / new skin on the same geometry): re-captured below.
 					if (it != found.end() && !same) {
@@ -2084,24 +2072,34 @@ namespace RayTracingCharacters
 						++keep;
 					} else {
 						++stats_.retiredShapes;
-						if (it == found.end())
-							Untrace(*shape);  // the game does not draw it any more
+						if (it == found.end()) {
+							Untrace(*shape, RayTracingSceneTable::Why::Hidden);  // the game does not draw it any more
+							gone = true;
+						}
 						actor->twinsDirty = true;  // (S1.1b)
 						actor->retiringShapes.push_back(std::move(shape));
 					}
 				}
 				actor->shapes.resize(keep);
 			}
+			if (gone && !actor->scanned) {  // what became of it goes into the roll now
+				Enumerate(*actor, actor->found, false);
+				actor->scanned = true;
+			}
 			// New shapes.
-			for (std::size_t fi = 0; fi < found.size(); ++fi) {
+			for (std::size_t fi = 0; actor->in && fi < found.size(); ++fi) {
 				const auto& entry = found[fi];
 				if (std::any_of(actor->shapes.begin(), actor->shapes.end(), [&](const std::unique_ptr<Shape>& a_shape) { return a_shape->geometry.get() == entry.geometry; }))
 					continue;
+				if (entry.why != RayTracingSceneTable::Why::None)
+					continue;
 				if (const auto refused = actor->refused.find(entry.signature); refused != actor->refused.end()) {
-					if (refused->second.why != RayTracingSceneTable::Why::Budget || !RayTracingSceneTable::FitsAgain(a_backend.SkinBytesFree(), std::max(refused->second.need, actor->needBytes)))
+					if (refused->second != RayTracingSceneTable::Why::Budget)
 						continue;
+					const auto& need = actor->sizes[entry.signature];
+					if (frame_ < actor->roomWait || need.bytes > a_backend.SkinBytesFree() || need.records > a_backend.SkinRecordsFree())
+						continue;  // whoever gives way for it is still leaving
 					actor->refused.erase(refused);
-					actor->needBytes = 0;
 				}
 				// (53ac) Skin overlay layers (OverlayOf) are not traced: decals are not ray-tracing geometry (UE5: deferred decals stay out of the RT scene); a layer
 				// coincident with the body adds no occluder of its own, only candidates (7 RaceMenu layers x 4 crossings filled the 24-candidate
@@ -2109,7 +2107,7 @@ namespace RayTracingCharacters
 				if (std::string why; !actor->world && OverlayOf(found, fi, why)) {
 					++stats_.skipOverlay;
 					const auto overlay = RayTracingSceneTable::OverlayAnswer();
-					actor->refused[entry.signature] = { overlay.why };
+					actor->refused[entry.signature] = overlay.why;
 					logger::info("[RayTracing] Characters: '{}' of {} not traced: {}{}", entry.geometry->name.c_str() ? entry.geometry->name.c_str() : "",
 						ActorName(actor->ref.get()), RayTracingSceneTable::Text(overlay.why), why);
 					NoteSkipped(*actor, entry.geometry, overlay.why, why);
@@ -2127,13 +2125,14 @@ namespace RayTracingCharacters
 					if (old->geometry.get() == entry.geometry)
 						replaced = old.get();
 				auto why = RayTracingSceneTable::Why::None;
-				auto shape = Capture(a_backend, *actor, entry.geometry, entry.signature, replaced && keepMaterials_ ? replaced : nullptr, why);
+				auto shape = Capture(a_backend, *actor, entry, replaced && keepMaterials_ ? replaced : nullptr, why);
 				if (shape) {
 					// (49m) Refresh Changed Character Shapes: the vertex sample it was captured with ((53k) and its decoded positions).
 					shape->content = refreshShapes_ ? ContentHash(entry.geometry, shape->samples, &shape->face) : 0;
 					RayTracingRT::Laps::Scope joinLap(RayTracingRT::Laps::Commit);  // (S1.4a C3, fix SF2) joining the actor: commit (spec-s14 §8.2)
 					shape->parts = entry.parts;
 					shape->capturedFrame = frame_;
+					actor->sizes[entry.signature] = { a_backend.SkinShapeBytes(shape->handle), a_backend.SkinShapeRecords(shape->handle) };
 					if (replaced && inPlace_ && shape->grouped && replaced->grouped)
 						replaced->replacedBy = shape->handle;
 					actor->twinsDirty = true;  // (S1.1b)
@@ -2148,16 +2147,13 @@ namespace RayTracingCharacters
 					// Judged once (a changed shape has a new signature); one the memory budget left out again when there is room.
 					if (why == RayTracingSceneTable::Why::Budget && a_backend.SkinBytesRefused() == 0)
 						why = RayTracingSceneTable::Why::BadData;  // refused for its size or layout, not for want of memory
-					const bool full = why == RayTracingSceneTable::Why::Budget;
-					actor->refused[entry.signature] = { why, full ? a_backend.SkinBytesRefused() : 0 };
-					if (full) {
-						roomWanted += a_backend.SkinBytesRefused();
-						while (roomComing < roomWanted) {
-							const std::uint64_t bytes = MakeRoom(a_backend, at);
-							if (bytes == 0)
-								break;
-							roomComing += bytes;
-						}
+					actor->refused[entry.signature] = why;
+					if (why == RayTracingSceneTable::Why::Budget) {
+						actor->sizes[entry.signature] = { a_backend.SkinBytesRefused(), a_backend.SkinRecordsRefused() };
+						if (!roomRefused_)
+							roomRefusedRank_ = actor->rank;
+						roomRefused_ = true;
+						actor->roomWait = frame_ + kRoomWaitFrames;
 					}
 					NoteSkipped(*actor, entry.geometry, why);  // (53p)
 				}
@@ -2171,8 +2167,10 @@ namespace RayTracingCharacters
 				AssignTwins(*actor);
 			}
 			// A refused shape is judged again only when its geometry changes identity.
-			if (actor->refused.size() > 1024)
+			if (actor->refused.size() > 1024 || actor->sizes.size() > 1024) {
 				actor->refused.clear();
+				actor->sizes.clear();
+			}
 		}
 		captureSession.End();
 		stats_.captureMs = msSince(captureStart);
@@ -2473,6 +2471,7 @@ namespace RayTracingCharacters
 								   a_shape.restBoxOk ? a_shape.restBox : nullptr);
 			// (R2) The carried group: the hand parts and the items held.
 			shape.world = a_actor.world;
+			shape.rank = a_actor.rank;
 			shape.carried = splitCarried_ && a_owner != 0 && (a_shape.hand || (!a_shape.skin && UnderHand(a_shape.geometry.get(), a_actor.root.get())));
 			if (shape.carried && shape.drawable && a_shape.hand && std::find(carriedHands_.begin(), carriedHands_.end(), a_owner) == carriedHands_.end())
 				carriedHands_.push_back(a_owner);
@@ -2514,29 +2513,72 @@ namespace RayTracingCharacters
 		double lo[2][3], hi[2][3];
 		if (!relevance_ || !relevance_->Valid() || a_actor.player || !ActorBoxes(a_actor, lo, hi))
 			return true;
-		return relevance_->Meets(lo[0], hi[0]) || relevance_->Meets(lo[1], hi[1]);
+		const std::uint32_t mask = InstanceMask(a_actor);
+		return relevance_->Meets(lo[0], hi[0], mask) || relevance_->Meets(lo[1], hi[1], mask);
 	}
 
-	std::uint64_t Characters::MakeRoom(const RayTracingRT::Backend& a_backend, std::size_t a_for)
+	RayTracingSceneTable::Room Characters::NeedOf(const RayTracingRT::Backend& a_backend, const Actor& a_actor) const
 	{
-		static thread_local std::vector<RayTracingSceneTable::Place> places;
-		places.clear();
-		for (const auto& actor : actors_)
-			places.push_back({ actor->distance, actor->player, actor->reachable, !actor->shapes.empty() });
-		const std::size_t other = RayTracingSceneTable::GivesWay(places, a_for);
-		if (other == SIZE_MAX)
-			return 0;
-		auto& actor = *actors_[other];
-		actor.needBytes = 0;
-		for (auto& shape : actor.shapes) {
-			const std::uint64_t bytes = a_backend.SkinShapeBytes(shape->handle);
-			actor.needBytes += bytes;
-			actor.refused[shape->signature] = { RayTracingSceneTable::Why::Budget, bytes };
-			actor.retiringShapes.push_back(std::move(shape));  // traced this frame at this frame's pose, released in EndFrame
+		RayTracingSceneTable::Room need;
+		need.bytes = a_backend.SkinGroupBytes(a_actor.serial);
+		for (const auto& shape : a_actor.shapes) {
+			need.bytes += a_backend.SkinShapeBytes(shape->handle);
+			need.records += a_backend.SkinShapeRecords(shape->handle);
 		}
-		actor.shapes.clear();
-		actor.scanUntil = std::max(actor.scanUntil, frame_ + 1);  // its entries in the roll follow the next full scan
-		return actor.needBytes;
+		for (const auto& found : a_actor.drawn) {
+			if (std::any_of(a_actor.shapes.begin(), a_actor.shapes.end(), [&](const std::unique_ptr<Shape>& a_shape) { return a_shape->signature == found.signature; }))
+				continue;
+			if (const auto refused = a_actor.refused.find(found.signature); refused != a_actor.refused.end() && refused->second != RayTracingSceneTable::Why::Budget)
+				continue;
+			if (const auto size = a_actor.sizes.find(found.signature); size != a_actor.sizes.end()) {
+				need.bytes += size->second.bytes;
+				need.records += size->second.records;
+			} else {
+				need.bytes += static_cast<std::uint64_t>(found.vertices * bytesPerVertex_);
+				need.records += found.vertices * 3u / 2u;
+			}
+		}
+		return need;
+	}
+
+	void Characters::AdmitActors(const RayTracingRT::Backend& a_backend)
+	{
+		std::uint64_t vertices = 0, bytes = 0;
+		places_.clear();
+		std::size_t in = 0;
+		std::uint32_t last = 0;
+		bool leaving = false;
+		for (const auto& actor : actors_) {
+			const auto need = NeedOf(a_backend, *actor);
+			places_.push_back({ actor->distance, actor->player, actor->outsideFrames < kCullAfterFrames, actor->in, need });
+			for (const auto& shape : actor->shapes) {
+				vertices += shape->vertices;
+				bytes += a_backend.SkinShapeBytes(shape->handle);
+			}
+			bytes += a_backend.SkinGroupBytes(actor->serial);
+			in += actor->in ? 1 : 0;
+			last = actor->in ? std::max(last, actor->rank) : last;
+			leaving = leaving || !actor->retiringShapes.empty();
+		}
+		if (vertices > 200000)
+			bytesPerVertex_ = static_cast<double>(bytes) / static_cast<double>(vertices);
+		most_.Frame(roomRefused_ && !leaving && retiring_.empty(), roomRefusedRank_ >= last, in);
+		RayTracingSceneTable::Admit(places_, { RayTracingRT::Backend::kSkinBudgetBytes, RayTracingRT::Backend::kCharSurfMaxRecords }, most_.most, order_, admitted_);
+		for (std::uint32_t rank = 0; rank < order_.size(); ++rank)
+			actors_[order_[rank]]->rank = rank;
+		for (std::size_t a = 0; a < actors_.size(); ++a) {
+			auto& actor = *actors_[a];
+			const bool was = std::exchange(actor.in, admitted_[a] != 0);
+			if (actor.in != was)
+				actor.scanUntil = std::max(actor.scanUntil, frame_ + 1);  // scanned in full: its parts are captured, or their entries in the roll say why not
+			if (actor.in || !was)
+				continue;
+			for (auto& shape : actor.shapes) {
+				actor.sizes[shape->signature] = { a_backend.SkinShapeBytes(shape->handle), a_backend.SkinShapeRecords(shape->handle) };
+				actor.retiringShapes.push_back(std::move(shape));  // traced this frame at this frame's pose, released in EndFrame
+			}
+			actor.shapes.clear();
+		}
 	}
 
 	std::string Characters::MissingOf(const Actor& a_actor)
@@ -2587,7 +2629,7 @@ const Actor& a_actor, double o_lo[2][3], double o_hi[2][3])
 			if (!actor->culled)
 				continue;
 			double lo[2][3], hi[2][3];
-			if (!ActorBoxes(*actor, lo, hi) || a_exact.Meets(lo[0], hi[0]) || a_exact.Meets(lo[1], hi[1]))
+			if (!ActorBoxes(*actor, lo, hi) || a_exact.Meets(lo[0], hi[0], InstanceMask(*actor)) || a_exact.Meets(lo[1], hi[1], InstanceMask(*actor)))
 				return true;
 		}
 		return false;

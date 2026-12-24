@@ -6,22 +6,24 @@
 #include <cstdint>
 #include <vector>
 
+#include "SceneTable.h"  // the instance masks
+
 /**
- * @brief (47u) "RT: Skip Updates That Cannot Affect the Image": the space every ray of a frame can reach, as convex supersets
- * (intersections of half-spaces), and whether a world box meets it.
+ * @brief Which rays of a frame can meet an object: the one definition. An object is met by a kind of ray when the kind's instance mask (the shaders' masks,
+ * RayTracingSceneTable::Mask) has a bit of the object's own mask and the object's box meets the space the kind's rays can reach. What no ray of the frame
+ * meets may keep an older pose ((47u) "RT: Skip Updates That Cannot Affect the Image").
  *
- * Every ray the frame traces starts at a visible pixel (inside the view frustum: the side planes through the camera and the camera's
- * own plane; the reconstructed point plus its start offset, covered by a widened frustum and a margin) or at the water surface along a
- * pixel's view ray (also inside the frustum), and is one of:
- *  - a sun ray: from a pixel inside the sun trace's rect toward the sun, at most kMaxRayLength long. The set of such segments is the
- *    frustum cut by the rect's four sides, extruded toward the sun; its superset here moves every plane out by the extrusion's support
- *    along its normal (max(0, length x n . toSun));
- *  - a short ray (RTAO <= 210 units, surface probes <= 96, the coverage probe <= 128 past the surface): inside the frustum moved out by
- *    the near reach;
- *  - a point-light ray: from a pixel (or the water above it) to a point on its source's emitter (a ball around the light, or around
- *    its aim): inside the convex hull of the frustum and that ball, whose superset moves each frustum plane out to the ball's support.
- * A box that meets none of these supersets is met by no ray of the frame: whatever pose its BLAS holds cannot change any result.
- * Beam / aimed sources (interiors only) make the region "everything".
+ * The spaces are convex supersets (intersections of half-spaces). Every ray starts at a visible pixel (inside the view frustum: the side planes through
+ * the camera and the camera's own plane; the reconstructed point plus its start offset, covered by a widened frustum and a margin), at a fog cell or at the
+ * water surface along a pixel's view ray (inside the frustum too), and reaches:
+ *  - kNear: the frustum moved out by the near reach (RTAO <= 210 units, surface probes <= 96, the coverage probe <= 128 past the surface);
+ *  - kToSun: from inside the sun trace's rect toward the sun, at most kMaxRayLength. The set of such segments is the frustum cut by the rect's four sides,
+ *    extruded toward the sun; its superset here moves every plane out by the extrusion's support along its normal (max(0, length x n . toSun));
+ *  - kToLamps: to a point on a source's emitter (a ball around the light, or around its aim): inside the convex hull of the frustum and that ball, whose
+ *    superset moves each frustum plane out to the ball's support. Beam / aimed sources (interiors only) make it everything;
+ *  - kAnywhere: a reflection ray goes any way from its pixel, and from what it hits rays go to the sun and to lamps.
+ *
+ * A new kind of ray is a new row of kRayKinds: the rows are checked against Rays below, and tools\scene_exits.pl checks that every trace shader is named.
  */
 namespace RayTracingRelevance
 {
@@ -31,9 +33,71 @@ namespace RayTracingRelevance
 		double d;     // inside: n . p <= d (world coordinates)
 	};
 
+	enum class Rays : std::uint8_t
+	{
+		Sun,
+		Lamps,
+		Ambient,
+		Reflection,
+		Hair,
+		Fog,
+		Count
+	};
+	enum Reach : std::uint8_t
+	{
+		kNear = 1,
+		kToSun = 2,
+		kToLamps = 4,
+		kAnywhere = 8
+	};
+	struct RayKind
+	{
+		Rays rays;
+		std::uint8_t reach;
+		const char* shader;  // Shaders\<shader>.hlsl
+	};
+	inline constexpr RayKind kRayKinds[] = {
+		{ Rays::Sun, kNear | kToSun, "TraceShadowsCS" },
+		{ Rays::Lamps, kNear | kToLamps, "TracePointLightsCS" },  // the water's rays to the lamps too
+		{ Rays::Ambient, kNear, "TraceAOCS" },
+		{ Rays::Reflection, kAnywhere, "TraceReflectCS" },
+		{ Rays::Hair, kNear | kToSun | kToLamps, "TraceHairCS" },
+		{ Rays::Fog, kToSun | kToLamps, "TraceFogCS" },  // the fog's cells and the water's own lights
+	};
+	static_assert(std::size(kRayKinds) == static_cast<std::size_t>(Rays::Count) && [] {
+		for (std::size_t i = 0; i < std::size(kRayKinds); ++i)
+			if (kRayKinds[i].rays != static_cast<Rays>(i) || kRayKinds[i].reach == 0)
+				return false;
+		return true;
+	}());
+
+	/// What a frame traces, as far as it decides who is met.
+	struct FrameRays
+	{
+		bool sun = false, lamps = false, ambient = false;
+		bool reflections = false, reflectCharacters = false, reflectPlayer = false;
+	};
+	/// The instance masks of a frame's rays, by kind (0: not traced this frame). The hair's and the fog's follow the sun and the lamps.
+	using Masks = std::array<std::uint32_t, static_cast<std::size_t>(Rays::Count)>;
+	[[nodiscard]] constexpr Masks MasksOf(const FrameRays& a_frame)
+	{
+		namespace M = RayTracingSceneTable::Mask;
+		constexpr std::uint32_t kAll = M::kWorld | M::kPlayer | M::kNpc;
+		Masks masks{};
+		auto set = [&](Rays a_rays, bool a_on, std::uint32_t a_mask) { masks[static_cast<std::size_t>(a_rays)] = a_on ? a_mask : 0u; };
+		set(Rays::Sun, a_frame.sun, kAll);
+		set(Rays::Lamps, a_frame.lamps, kAll);
+		set(Rays::Ambient, a_frame.ambient, kAll);
+		set(Rays::Reflection, a_frame.reflections, M::kWorld | M::kReflectionOnly | (a_frame.reflectCharacters ? M::kNpc | (a_frame.reflectPlayer ? M::kPlayer : 0u) : 0u));
+		set(Rays::Hair, a_frame.sun || a_frame.lamps, kAll);
+		set(Rays::Fog, a_frame.sun || a_frame.lamps, kAll);
+		return masks;
+	}
+
 	/// One frame's ray sources (world coordinates).
 	struct Inputs
 	{
+		Masks masks{};            // what is traced (MasksOf)
 		bool valid = false;
 		std::uint32_t frame = 0;
 		double camera[3]{};
@@ -63,9 +127,15 @@ namespace RayTracingRelevance
 			sun_.clear();
 			near_.clear();
 			points_.clear();
+			for (auto& mask : reach_)
+				mask = 0;
 			if (!a_in.valid)
 				return;
 			valid_ = true;
+			for (const auto& kind : kRayKinds)
+				for (std::uint32_t bit = 0; bit < 4; ++bit)
+					if (kind.reach & (1u << bit))
+						reach_[bit] |= a_in.masks[static_cast<std::size_t>(kind.rays)];
 			if (a_in.all) {
 				all_ = true;
 				return;
@@ -161,18 +231,23 @@ namespace RayTracingRelevance
 			}
 		}
 
-		/// Whether a world box meets the region (conservative: true when unsure).
-		[[nodiscard]] bool Meets(const double a_lo[3], const double a_hi[3]) const
+		/// Whether a ray of the frame can meet an object of instance mask a_mask (RayTracingSceneTable::MaskOf) in this world box (conservative: true when
+		/// unsure). a_except: a kind of ray the asker leaves out, on purpose.
+		[[nodiscard]] bool Meets(const double a_lo[3], const double a_hi[3], std::uint32_t a_mask, Rays a_except = Rays::Count) const
 		{
+			if (valid_ && (reach_[3] & a_mask) != 0 && !(a_except != Rays::Count && (kRayKinds[static_cast<std::size_t>(a_except)].reach & kAnywhere)))
+				return true;
 			if (!valid_ || all_)
 				return true;
 			for (int a = 0; a < 3; ++a)
 				if (!std::isfinite(a_lo[a]) || !std::isfinite(a_hi[a]) || a_lo[a] > a_hi[a])
 					return true;
-			if (MeetsPolytope(near_, a_lo, a_hi))
+			if ((reach_[0] & a_mask) != 0 && MeetsPolytope(near_, a_lo, a_hi))
 				return true;
-			if (!sun_.empty() && MeetsPolytope(sun_, a_lo, a_hi))
+			if ((reach_[1] & a_mask) != 0 && !sun_.empty() && MeetsPolytope(sun_, a_lo, a_hi))
 				return true;
+			if ((reach_[2] & a_mask) == 0)
+				return false;
 			for (const auto& hull : points_)
 				if (MeetsPolytope(hull, a_lo, a_hi))
 					return true;
@@ -205,6 +280,7 @@ namespace RayTracingRelevance
 
 		bool valid_ = false;
 		bool all_ = false;
+		std::uint32_t reach_[4]{};  // per Reach bit: the masks of the frame's rays that go that far
 		std::vector<Plane> sun_;
 		std::vector<Plane> near_;
 		std::vector<std::vector<Plane>> points_;

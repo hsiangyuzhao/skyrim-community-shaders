@@ -64,7 +64,7 @@ namespace RayTracingRT
 		normals_.stats.surfaceCutoutTrianglesLastFrame = 0;
 	}
 
-	void Backend::NormalsAlphaInstance(const SkinVersion& a_version, SkinHandle a_shape)
+	void Backend::NormalsAlphaInstance(const SkinVersion& a_version, SkinHandle a_shape, std::uint32_t a_rank)
 	{
 		auto& n = normals_;
 		std::uint32_t firstRecord = 0;  // + 1; 0 = none
@@ -80,7 +80,8 @@ namespace RayTracingRT
 				const auto& shape = skins_[a_shape];
 				if (shape.live && shape.uploaded && shape.skinned && shape.normals && shape.TracedReady()) {
 					firstRecord = static_cast<std::uint32_t>(n.frameRecords) + 1u;
-					n.jobs.push_back(SurfaceJob{ a_shape, static_cast<std::uint32_t>(n.frameRecords) });
+					n.jobs.push_back(SurfaceJob{ a_shape, static_cast<std::uint32_t>(n.frameRecords), a_rank, shape.TracedTriangles(), true, UINT32_MAX,
+						static_cast<std::uint32_t>(n.versions.size()) + CharacterNormalsLayout::kVersionWords - 1u });
 					n.frameRecords += shape.TracedTriangles();
 					++n.stats.surfaceCutoutShapesLastFrame;
 					n.stats.surfaceCutoutTrianglesLastFrame += shape.TracedTriangles();
@@ -146,7 +147,7 @@ namespace RayTracingRT
 				if (n.pipeline && member.live && member.uploaded && member.skinned && member.normals && member.TracedReady()) {
 					base = static_cast<std::uint32_t>(n.frameRecords);
 					triangles = member.TracedTriangles();  // (54n E) one record per sub-triangle when tessellated
-					n.jobs.push_back(SurfaceJob{ a_draws[d].shape, base });
+					n.jobs.push_back(SurfaceJob{ a_draws[d].shape, base, a_draws[d].rank, triangles, true, static_cast<std::uint32_t>(n.members.size()), UINT32_MAX });
 					n.frameRecords += member.TracedTriangles();
 					any = true;
 				}
@@ -167,27 +168,32 @@ namespace RayTracingRT
 		if (n.wanted) {
 			const std::uint64_t surfRecords = n.frameRecords;
 			if (surfRecords > 0 && (!n.records || n.capacity < surfRecords)) {
-				if (n.records) {
-					Retire(n.records, n.capacity * kCharSurfRecordBytes, &normals_.stats.surfaceBytes);
-					n.records.Reset();
-					n.capacity = 0;
-				}
-				const std::uint64_t count = std::bit_ceil(std::max<std::uint64_t>(surfRecords, CharacterNormalsLayout::kMinCapacity));
-				n.records = count <= kCharSurfMaxRecords ? CreateBuffer(count * kCharSurfRecordBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, true) : nullptr;
-				if (n.records) {
+				// Grown; the one there stays when a bigger one cannot be made.
+				const std::uint64_t count = CharacterNormalsLayout::CapacityFor(surfRecords);
+				if (auto records = count > n.capacity ? CreateBuffer(count * kCharSurfRecordBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, true) : nullptr) {
+					if (n.records)
+						Retire(n.records, n.capacity * kCharSurfRecordBytes, &normals_.stats.surfaceBytes);
+					n.records = std::move(records);
 					n.records->SetName(L"CS RayTracing character surface records");
 					n.capacity = count;
 					normals_.stats.surfaceBytes += count * kCharSurfRecordBytes;
 				}
 			}
-			if (!n.records || n.capacity < surfRecords) {
-				n.jobs.clear();  // no records this frame: every member reads "none"
-				for (std::size_t k = 1; k < n.members.size(); k += 2)
-					n.members[k] = 0;
-				for (std::size_t k = 3; k < n.versions.size(); k += CharacterNormalsLayout::kVersionWords)
-					n.versions[k] &= ~CHAR_VERSION_RECORD_MASK;  // (U1-2) ... and every cut-out shape ((54r F1) its weight code stays)
-			} else
-				normals_.stats.surfaceTrianglesLastFrame = surfRecords;
+			normals_.stats.surfaceTrianglesLastFrame = surfRecords;
+			if (const std::uint64_t capacity = n.records ? n.capacity : 0; capacity < surfRecords) {
+				// Fewer records than triangles (no memory for the buffer, the characters admitted keep below its largest size): the first in rank have theirs,
+				// the others read "none".
+				CharacterNormalsLayout::ServeInOrder(n.jobs, capacity);
+				for (const auto& job : n.jobs) {
+					if (job.member != UINT32_MAX) {
+						n.members[job.member] = job.base;
+						n.members[job.member + 1] = job.fits ? job.count : 0u;
+					} else  // (U1-2) a cut-out shape's first record + 1 ((54r F1) the bits above it stay)
+						n.versions[job.version] = (n.versions[job.version] & ~CHAR_VERSION_RECORD_MASK) | (job.fits ? job.base + 1u : 0u);
+				}
+				std::erase_if(n.jobs, [](const SurfaceJob& a_job) { return !a_job.fits; });
+				normals_.stats.surfaceTrianglesLastFrame = std::accumulate(n.jobs.begin(), n.jobs.end(), std::uint64_t{ 0 }, [](std::uint64_t a_sum, const SurfaceJob& a_job) { return a_sum + a_job.count; });
+			}
 			const std::uint32_t chars = static_cast<std::uint32_t>(n.inst.size() / 2);
 			// (U1-1) The versions lie between the instance entries and the member entries (CharacterNormalsLayout.h): the version header, an entry
 			// per character instance, the version list. A reader of the records alone follows the instance entries' absolute member index as before.

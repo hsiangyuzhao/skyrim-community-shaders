@@ -1640,7 +1640,7 @@ void RayTracing::CharacterRect(float o_rect[4]) const
 
 void RayTracing::UpdateSkins(const float a_rect[4], double a_budgetMs, std::uint32_t a_maxCaptures, const RE::NiPoint3* a_eye)
 {
-	characters.SetWorld(scene.SkinnedRefs(), scene.LoadedActors(), scene.TableSwitches(), settings.Characters);
+	characters.SetWorld(scene.SkinnedRefs(), scene.LoadedActors(), scene.TableSwitches(), scene.KindSwitchesOf(), settings.Characters);
 	characters.Update(backend, a_rect, a_budgetMs, a_maxCaptures, a_eye);
 }
 
@@ -1666,13 +1666,9 @@ const RayTracingRelevance::Region* RayTracing::CurrentRelevance()
 	return relevanceEarlyOk ? &relevanceEarly : nullptr;
 }
 
-bool RayTracing::ReflectionsMeetCharacters() const { return settings.ReflectionsCharacters && ReflectionsWanted(); }
-
-const RayTracingRelevance::Region* RayTracing::CharacterRelevance() { return ReflectionsMeetCharacters() ? nullptr : CurrentRelevance(); }
-
 void RayTracing::BuildExactRelevance(const RayTracingRT::FrameInput& a_input, const float a_traceRect[4], double a_camX, double a_camY, double a_camZ)
 {
-	// (47u) Every ray this exterior frame traces but the reflections' (CharacterRelevance): the sun's (from the trace rect toward the sun, kMaxRayLength), the point lights' (to a
+	// (47u) Every ray this exterior frame traces (RayTracingRelevance::kRayKinds): the sun's (from the trace rect toward the sun, kMaxRayLength), the point lights' (to a
 	// point of their emitter ball; beam / aimed sources cannot be bounded: everything) and the short ones (RTAO, probes). The frustum is
 	// the shaders' own (invViewProj), widened by 3 % with a 64-unit margin (the starts' error bounds and the skin's raise).
 	RayTracingRelevance::Inputs in;
@@ -1682,6 +1678,13 @@ void RayTracing::BuildExactRelevance(const RayTracingRT::FrameInput& a_input, co
 	in.camera[1] = a_camY;
 	in.camera[2] = a_camZ;
 	std::copy_n(a_input.constants.invViewProj, 16, in.invViewProj);
+	{
+		std::uint32_t flags = 0;
+		if (a_input.reflect)
+			std::memcpy(&flags, &a_input.reflect->constants.params[1], sizeof(flags));
+		in.masks = RayTracingRelevance::MasksOf({ a_input.sun, a_input.pointLights != nullptr, a_input.ao != nullptr, a_input.reflect != nullptr, (flags & kReflectTraceCharacters) != 0u,
+			(flags & kReflectTraceNoPlayer) == 0u });
+	}
 	in.sun = a_input.sun;
 	for (int a = 0; a < 3; ++a)
 		in.toSun[a] = a_input.constants.toSun[a];
@@ -1726,7 +1729,7 @@ void RayTracing::ResolveRelevance(const RayTracingRelevance::Region* a_exact, co
 		relLateTotal += late;
 	}
 	relNpcCulledThisFrame = characters.CulledLastUpdate();
-	if (relNpcCulledThisFrame == 0 || (a_exact && !ReflectionsMeetCharacters() && !characters.CulledReachable(*a_exact)))
+	if (relNpcCulledThisFrame == 0 || (a_exact && !characters.CulledReachable(*a_exact)))
 		return;
 	relFallbackThisFrame = true;
 	++relFallbacks;
@@ -2837,7 +2840,7 @@ void RayTracing::RunEarlyPrep()
 		skinBones.clear();
 		if (SkinsWanted()) {
 			float world[4];
-			characters.SetRelevance(interior ? nullptr : CharacterRelevance());  // (47u)
+			characters.SetRelevance(interior ? nullptr : CurrentRelevance());  // (47u)
 			CharacterRect(world);
 			if (interior)
 				UpdateSkins(interiorRect, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
@@ -4030,7 +4033,7 @@ void RayTracing::RunFrame()
 		skinBones.clear();
 		if (SkinsWanted()) {
 			float world[4];
-			characters.SetRelevance(CharacterRelevance());  // (47u)
+			characters.SetRelevance(CurrentRelevance());  // (47u)
 			CharacterRect(world);
 			UpdateSkins(world, blackScreen ? 6.0 : 1.0, blackScreen ? 32u : 6u);
 			characters.CollectDraws(skinDraws, skinBones);
@@ -8644,7 +8647,7 @@ void RayTracing::LogCharacterEvents()
 	static constexpr double kWindowMs = 10000.0;
 	std::vector<std::string> lines;
 	static constexpr const char* kMiss[] = { "-", "build budget (GPU time of merged builds used up)", "build cap (3 merged builds this frame already)",
-		"pool allocation (the BLAS pool is growing; the parts that fit are traced at this frame's pose)", "empty prebuild info", "not uploaded / skinned this frame", "other" };
+		"pool allocation (the BLAS pool is growing; the parts it was built with are traced at this frame's pose, the new ones wait)", "empty prebuild info", "not uploaded / skinned this frame", "other" };
 	for (const auto& e : backend.TakeSkinGroupEvents()) {
 		std::string who = characters.DescribeSerial(e.key);
 		if (who.empty())

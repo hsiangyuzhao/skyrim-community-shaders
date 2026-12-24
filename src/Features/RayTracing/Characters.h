@@ -19,16 +19,15 @@ namespace RayTracingScene
  * Off (both switches off, the default) nothing here runs and the scene is exactly 45h's.
  *
  * Which actors: every one with a loaded 3D inside the traced area (the captured cells), as far as the skinning memory goes (Backend kSkinBudgetBytes;
- * RayTracingSceneTable::Before and GivesWay: the player, then those a ray of the frame may meet, then the nearer; who lacks what is named). Their
+ * RayTracingSceneTable::Admit: the player, then those a ray of the frame may meet, then the nearer; who lacks what is named). Their
  * third-person 3D (also for the player in first person: that model is the one the game casts the shadow with). And the world objects with skinned
  * shapes the scene names (Scene::SkinnedRefs): banners, chains, books.
  *
- * Which shapes: Lighting-shader shapes that cast shadows, are not decals / refraction / purely
- * alpha-blended, under the actor's 3D and not hidden:
+ * Which shapes: what the scene table takes (SceneTable.h Classify), of everything under the actor's 3D; the others have their reason in the roll:
  *  - skinned BSTriShape / BSDynamicTriShape (body, head, clothes, armour): vertices, bone indices
  *    and weights from the skin partition's CPU copy (dismembered partitions left out); a
  *    BSDynamicTriShape (the face) takes its morphed positions once, when captured;
- *  - rigid BSTriShape under the skeleton (weapons, shields, quivers): one "bone", the shape itself.
+ *  - rigid triangle shapes under the skeleton (weapons, shields, quivers): one "bone", the shape itself.
  * Alpha-tested parts (hair, fur trims) only with Alpha-tested casters on (traced with their
  * cut-out); otherwise they keep their shadow-map shadow. Physics parts -- HDT-SMP / HDT-PE shapes
  * (their 3D carries the HDT extra data) and hair -- only with the Physics parts switch.
@@ -70,6 +69,8 @@ namespace RayTracingCharacters
 	// player every frame), and for kEquipScanFrames frames after it equipped / unequipped something.
 	inline constexpr std::uint32_t kRescanFrames = 8;
 	inline constexpr std::uint32_t kEquipScanFrames = 30;
+	// A part refused for want of room is tried again after this many Updates (somebody may have left by then).
+	inline constexpr std::uint32_t kRoomWaitFrames = 8;
 	// (49m) Refresh Changed Character Shapes: a shape whose vertex sample changed is re-captured at most every kRefreshMinFrames frames, one
 	// shape per frame; kContentSamples vertices are sampled per shape on each full scan.
 	inline constexpr std::uint32_t kRefreshMinFrames = 64;
@@ -257,7 +258,7 @@ namespace RayTracingCharacters
 		void Update(RayTracingRT::Backend& a_backend, const float a_rect[4], double a_budgetMs = 1.0, std::uint32_t a_maxCaptures = 6,
 			const RE::NiPoint3* a_eye = nullptr);
 		/// The world objects whose skinned shapes the next Update takes (Scene::SkinnedRefs), the characters the scene met (Scene::LoadedActors) and the scene's switches; a_actors false: these alone (Characters off).
-		void SetWorld(std::vector<RayTracingScene::SkinnedRef> a_refs, std::vector<RE::NiPointer<RE::TESObjectREFR>> a_loadedActors, const RayTracingSceneTable::Switches& a_switches, bool a_actors);
+		void SetWorld(std::vector<RayTracingScene::SkinnedRef> a_refs, std::vector<RE::NiPointer<RE::TESObjectREFR>> a_loadedActors, const RayTracingSceneTable::Switches& a_switches, const RayTracingSceneTable::KindSwitches& a_kinds, bool a_actors);
 		/// This frame's draws (retiring ones too) and their bone matrices.
 		void CollectDraws(std::vector<RayTracingRT::SkinDraw>& o_draws, std::vector<float>& o_bones) const;
 		/// (46e) The characters of the last CollectDraws: reference -> key (SkinDraw::owner, 1..), sorted by pointer.
@@ -421,6 +422,8 @@ namespace RayTracingCharacters
 			SigParts parts{};           // (53k)
 			float samples[kContentSamples * 3]{};  // (53k) the content sample decoded (valid with content)
 			bool face = false;
+			RayTracingSceneTable::Why why = RayTracingSceneTable::Why::None;  // the game does not draw it now (else: the table judges it at its capture)
+			bool billboard = false;     // RayTracingSceneWalk::Met
 		};
 		struct Actor
 		{
@@ -430,12 +433,9 @@ namespace RayTracingCharacters
 			bool world = false;  // a world object: its skinned shapes alone, no character key, a BLAS per shape
 			std::vector<std::unique_ptr<Shape>> shapes;
 			std::vector<std::unique_ptr<Shape>> retiringShapes;  // not traced any more, released in EndFrame
-			struct Refusal
-			{
-				RayTracingSceneTable::Why why;
-				std::uint64_t need = 0;  // Why::Budget: judged again when this much is free
-			};
-			ankerl::unordered_dense::map<std::uint64_t, Refusal> refused;  // signatures of shapes judged not capturable (counted once)
+			RayTracingSceneTable::Kind kind;  // a world object: its reference's kind (its switch: RayTracingSceneTable::WithKind)
+			ankerl::unordered_dense::map<std::uint64_t, RayTracingSceneTable::Why> refused;  // signatures of shapes judged and not taken, and why (counted once)
+			ankerl::unordered_dense::map<std::uint64_t, RayTracingSceneTable::Room> sizes;   // what a shape took or needs, by signature (measured)
 			std::vector<std::pair<RE::NiPointer<RE::BSGeometry>, RayTracingSceneTable::Why>> left;  // shapes met and not traced: their entries in the roll
 			// (46m) Its merged BLAS's key (unique per Actor entry: a new 3D is a new entry), the origin of this frame's bone
 			// matrices, full scans until this frame (equip, new), this frame's shapes found (scan or check) and bones read.
@@ -443,6 +443,12 @@ namespace RayTracingCharacters
 			double origin[3]{};
 			std::uint64_t scanUntil = 0;
 			std::vector<Found> found;
+			struct Part
+			{
+				std::uint64_t signature;
+				std::uint32_t vertices;
+			};
+			std::vector<Part> drawn;  // the shapes the game drew of it at the last full scan (NeedOf)
 			std::uint32_t bonesRead = 0;
 			bool scanned = false;
 			bool readOk = false;  // this frame's reads completed (otherwise its shapes stay as they were)
@@ -453,7 +459,9 @@ namespace RayTracingCharacters
 			std::uint32_t outsideFrames = 0;
 			bool reachable = true;       // this Update: inside the early region (or there is none)
 			bool asleep = false;         // this Update: outside it for kCullAfterFrames, nothing read of it, the pose it holds moved with its root
-			std::uint64_t needBytes = 0;  // the memory its parts had when it gave way to a nearer one (0: it did not); taken again when they fit
+			std::uint32_t rank = 0;     // its place in this Update's order (RayTracingSceneTable::Admit)
+			bool in = false;            // there is room for it
+			std::uint64_t roomWait = 0;
 			std::string missing;          // what of it the budget leaves out, as last logged
 			bool culled = false;
 			bool skinBoundValid = false;
@@ -481,19 +489,32 @@ namespace RayTracingCharacters
 		static int SnapshotHeadPartTypeData(const char* a_name, RE::TESObjectREFR* a_ref);
 		static std::uint64_t SnapshotPartitionMask(RE::NiSkinInstance* a_skin, std::uint32_t a_partitions);
 		static SnapshotBiped SnapshotBipedOf(RE::BSGeometry* a_geometry, RE::TESObjectREFR* a_ref);
+		static std::uint32_t InstanceMask(const Actor& a_actor)
+		{
+			return RayTracingSceneTable::MaskOf(a_actor.world ? RayTracingSceneTable::Class::Skin : RayTracingSceneTable::Class::Body, !a_actor.player);
+		}
 		/// Whether a ray of the frame may meet it: its bounds now and those of the pose it holds against the early region (true without one).
 		[[nodiscard]] bool Reachable(const Actor& a_actor) const;
-		/// The budget is full and a_for lacks a part: the character that is clearly behind it gives its memory back (its shapes retire). The bytes that come free; 0: none is.
-		std::uint64_t MakeRoom(const RayTracingRT::Backend& a_backend, std::size_t a_for);
+		/// What all its parts take (RayTracingSceneTable::Room): the ones it has, the measured size of the others, an estimate from its vertices for one
+		/// not measured yet; and its merged BLASes.
+		[[nodiscard]] RayTracingSceneTable::Room NeedOf(const RayTracingRT::Backend& a_backend, const Actor& a_actor) const;
+		/// Who is in this frame (RayTracingSceneTable::Admit): order_, Actor::rank / in; the parts of one that is not in any more retire.
+		void AdmitActors(const RayTracingRT::Backend& a_backend);
+		std::vector<RayTracingSceneTable::Place> places_;
+		std::vector<std::uint8_t> admitted_;
+		RayTracingSceneTable::Most most_;
+		bool roomRefused_ = false;   // this Update a part of a character that is in was refused for want of room, though nobody is leaving
+		std::uint32_t roomRefusedRank_ = 0;
+		double bytesPerVertex_ = 270.0;  // of the measured shapes (NeedOf's estimate)
 		[[nodiscard]] static std::string MissingOf(const Actor& a_actor);
 		/// (47u) The world boxes an NPC's BLASes can occupy: its root's bound now and the posed bound moved to its origin (+ kMargin).
 		static bool ActorBoxes(const Actor& a_actor, double o_lo[2][3], double o_hi[2][3]);
 
-		void ReleaseShape(RayTracingRT::Backend& a_backend, Shape& a_shape);
+		void ReleaseShape(RayTracingRT::Backend& a_backend, Shape& a_shape, RayTracingSceneTable::Why a_left = RayTracingSceneTable::Why::None);  // a_left: Roll::Drop's
 		void ReleaseActor(RayTracingRT::Backend& a_backend, Actor& a_actor);
 		/// The roll's entries of the shapes the last full scan met and that have no Shape: the reason each was refused for, or that it waits for its capture.
 		static void HoldLeft(Actor& a_actor);
-		static void DropLeft(Actor& a_actor);
+		static void DropLeft(Actor& a_actor, RayTracingSceneTable::Why a_left = RayTracingSceneTable::Why::None);
 		static void Enumerate(Actor& a_actor, std::vector<Found>& o_found, bool a_content);
 		/// (53ac) Is found entry a_index a skin overlay layer: alpha-tested, and coincident with an opaque (not alpha-tested) shape of the same actor --
 		/// the same skin partition or renderer data with the same vertex count, or the same vertex count with every sampled position equal
@@ -504,7 +525,7 @@ namespace RayTracingCharacters
 		static void ReadActor(Actor& a_actor, bool a_scan, bool a_content);
 		/// Reads, checks and hands a shape to the backend; nullptr when it is not taken (o_why; counted).
 		/// (53k) a_inherit: a content-only re-capture of this (retiring) shape: its material and attribute range are kept (Keep Materials).
-		std::unique_ptr<Shape> Capture(RayTracingRT::Backend& a_backend, Actor& a_actor, RE::BSGeometry* a_geometry, std::uint64_t a_signature,
+		std::unique_ptr<Shape> Capture(RayTracingRT::Backend& a_backend, Actor& a_actor, const Found& a_found,
 			const Shape* a_inherit, RayTracingSceneTable::Why& o_why);
 		/// (S1.1a) What Capture reads of a shape for CharacterCore::CaptureSkin (vertex data, partitions, bones, bounds, material); fills
 		/// io_shape.skin and io_shape.bones.
@@ -533,7 +554,7 @@ namespace RayTracingCharacters
 		static bool ReadBones(const Shape& a_shape, const double a_origin[3], std::vector<float>& o_matrices);
 
 		std::vector<std::unique_ptr<Actor>> actors_;
-		static void Untrace(Shape& a_shape);              // out of the TLAS and of the roll's traced shapes now
+		static void Untrace(Shape& a_shape, RayTracingSceneTable::Why a_why = RayTracingSceneTable::Why::NotSeen);              // out of the TLAS and of the roll's traced shapes now
 		void Retire(std::unique_ptr<Actor> a_actor);
 		std::vector<std::unique_ptr<Actor>> retiring_;  // traced this frame, released in EndFrame
 		mutable std::vector<std::pair<const void*, std::uint32_t>> owners_;  // (46e) CollectDraws
@@ -549,6 +570,7 @@ namespace RayTracingCharacters
 		bool refreshShapes_ = true;   // (49m)
 		std::vector<RayTracingScene::SkinnedRef> world_;
 		RayTracingSceneTable::Switches worldSwitches_{};
+		RayTracingSceneTable::KindSwitches worldKinds_;
 		bool actorsWanted_ = true;
 		float bodyOnlyDistance_ = 0.0f;  // (47q) 0 = no limit
 		bool materials_ = false;         // (48g)

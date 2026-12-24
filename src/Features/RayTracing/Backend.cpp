@@ -4405,6 +4405,9 @@ namespace RayTracingRT
 		freeSkins_.clear();
 		skinUploadQueue_.clear();
 		skinScratch_.Reset();
+		skinNoVertices_.Reset();
+		skinNoVerticesBytes_ = 0;
+		skinRecords_ = 0;
 		skinScratchBytes_ = 0;
 		skinLive_ = 0;
 		skinFault_.clear();
@@ -6111,10 +6114,10 @@ namespace RayTracingRT
 		// Without it (not enabled, no attribute buffer, the upload buffer failed) the reflection rays run the 48e variant.
 		context.instanceAttrWritten = false;
 		std::uint32_t* instanceAttrs = nullptr;
-		// (48g) + one entry per member geometry of the merged character BLASes, after the instances (at most one per skin draw).
+		// (48g) + one entry per member geometry of the merged character BLASes, after the instances (as many as RecordSkinning's member lists).
 		const std::uint32_t geometryBase = maxInstances;
 		std::uint32_t geometryEntries = 0;
-		if (a_input.materials && attr_ && reflectMatPipeline_ && EnsureInstanceAttrBuffer(context, maxInstances + static_cast<std::uint32_t>(skinDraws.size())))
+		if (a_input.materials && attr_ && reflectMatPipeline_ && EnsureInstanceAttrBuffer(context, maxInstances + static_cast<std::uint32_t>(skinGroupMembers_.size())))
 			instanceAttrs = static_cast<std::uint32_t*>(context.instanceAttrMapped);
 		// (fix54m F4) The world surface index (one uint per TLAS instance: its BLAS's block + 1, 0 = none), zeroed for the frame; only while blocks exist.
 		context.worldSurfIndexWritten = false;
@@ -6266,7 +6269,7 @@ namespace RayTracingRT
 				WriteInstanceAttr(instanceAttrs, instanceCount, skin.attrOffset, skin.attrCount, draw.material, kInstanceAttrCharacter,
 					skin.tess ? kInstanceAttrTessellated : 0u);  // (48g) its texcoords + material
 			// (U1-2) an alpha-tested shape's own surface records, (U1-1) its version: its own BLAS's copy
-			NormalsAlphaInstance(d < skinDrawVersions_.size() ? skinDrawVersions_[d] : SkinVersion{}, alpha && !draw.world ? draw.shape : kInvalidSkin);
+			NormalsAlphaInstance(d < skinDrawVersions_.size() ? skinDrawVersions_[d] : SkinVersion{}, alpha && !draw.world ? draw.shape : kInvalidSkin, draw.rank);
 			if (dbgTable) {
 				const std::uint32_t partClass = draw.partClass != 0 ? draw.partClass : RayProbe::kPartUnknown;
 				dbgTable_.push_back(RayProbe::InstanceWord(partClass, draw.world ? 0u : RayProbe::kInstCharacter | (draw.npc ? RayProbe::kInstNpc : 0u), 0));
@@ -6305,7 +6308,7 @@ namespace RayTracingRT
 			check_.written[kCategoryCharacter] += group.members;
 			if (instanceAttrs) {
 				// (48g) The group entry points at one entry per member geometry (CommittedGeometryIndex order = the build's member order).
-				if (group.members > 0 && geometryEntries + group.members <= skinDraws.size() &&
+				if (group.members > 0 && geometryEntries + group.members <= skinGroupMembers_.size() &&
 					static_cast<std::size_t>(group.firstMember) + group.members <= skinGroupMembers_.size()) {
 					WriteInstanceAttr(instanceAttrs, instanceCount, geometryBase + geometryEntries, group.members, kNoMaterial, kInstanceAttrCharacterGroup);
 					for (std::uint32_t m = 0; m < group.members; ++m) {

@@ -3,6 +3,7 @@
 #include "Backend.h"
 #include "Relevance.h"  // (47u)
 #include "SceneCore.h"  // (S1.1a) the capture computations on plain facts
+#include "SceneWalk.h"
 #include "ShapeClassify.h"  // (S1.1b) per-shape records
 
 #include <deque>
@@ -176,6 +177,7 @@ namespace RayTracingScene
 	{
 		RE::NiPointer<RE::TESObjectREFR> ref;
 		RE::NiPointer<RE::NiAVObject> root;
+		RayTracingSceneTable::Kind kind;  // its kind's switch applies to its skinned shapes too (RayTracingSceneTable::WithKind)
 	};
 
 	/// (45e) Objects with their own TLAS instances, moved every frame.
@@ -324,6 +326,7 @@ namespace RayTracingScene
 		/// is handed off as soon as it is ready (a whole cell at once), as while walking outdoors.
 		void SetHold(bool a_hold) { hold_ = a_hold; }
 		/// RayTracingSceneTable's answer for a shape (SceneTable.h Classify): the facts read here, the cut-out ones only when a rule asks.
+		[[nodiscard]] RayTracingSceneTable::KindSwitches KindSwitchesOf() const { return { config_.buildings, config_.objects, config_.trees }; }
 		static RayTracingSceneTable::Answer Judge(RE::BSGeometry* a_geometry, const RayTracingSceneTable::Switches& a_switches);
 		/// The user's switches as the table reads them. a_cutouts false: no shape traced as a cut-out.
 		[[nodiscard]] RayTracingSceneTable::Switches TableSwitches(bool a_cutouts = true) const
@@ -336,7 +339,7 @@ namespace RayTracingScene
 			return on;
 		}
 		/// The characters met in the captured cells whose 3D is loaded (the dead and the low-process ones too).
-		[[nodiscard]] std::vector<RE::NiPointer<RE::TESObjectREFR>> LoadedActors();
+		[[nodiscard]] std::vector<RE::NiPointer<RE::TESObjectREFR>> LoadedActors() const;
 		/// The references of the captured cells with skinned shapes, as they are now.
 		[[nodiscard]] std::vector<SkinnedRef> SkinnedRefs() const;
 		/// Any thread: the game set this reference's 3D (Hooks: TESObjectREFR's one setter).
@@ -568,7 +571,7 @@ namespace RayTracingScene
 			// (45h) Shapes of the cell with a BLAS per mesh and an instance each: cut-outs, and solids that sway.
 			std::vector<ObjectShape> ownShapes;
 			std::vector<RE::NiPointer<RE::BSGeometry>> left;     // shapes met and not traced (held: their entries in the roll name them)
-			std::vector<RE::NiPointer<RE::NiAVObject>> hidden;  // nodes not entered because the game hides them
+			std::vector<RE::NiPointer<RE::NiAVObject>> hidden;  // the topmost hidden nodes met: captured anew when one shows
 			std::vector<SkinnedRef> skinned;                    // its baked references with skinned shapes
 			bool shown = false;  // (46g) handed off: its chunks are traced (all built), its shapes leave the cascades
 			bool filterRegistered = false;
@@ -577,6 +580,7 @@ namespace RayTracingScene
 			// (48a) Terrain for RT reflections only (Scene::SetTerrain): its own BLAS, never in `blas` (so never registered in the caster
 			// filter, never in a chunk of the statics), its land when captured (LandSignature) and its size.
 			RayTracingRT::BlasHandle terrainBlas = RayTracingRT::kInvalidBlas;
+			std::vector<RE::NiPointer<RE::BSGeometry>> terrainLeft;  // its quadrants' entries in the roll (Why::ReflectionsOnly)
 			const void* terrainSignature = nullptr;
 			std::uint32_t terrainTriangles = 0;
 			bool terrainTried = false;  // tried with this land (no geometry: not retried until the land changes)
@@ -624,18 +628,18 @@ namespace RayTracingScene
 		static bool InteriorLoaded(const RE::TESObjectCELL* a_cell);
 		/// Captures until the deadline; true when the cell is finished.
 		bool Gather(RayTracingRT::Backend& a_backend, Cell& a_cell, std::int64_t a_deadline);
-		/// The one walk over a reference's 3D: a_leaf(geometry, under a switch node) for every shape the game may draw; false from it stops the walk.
-		template <class Leaf>
-		bool Walk(RE::NiAVObject* a_object, std::vector<RE::NiPointer<RE::NiAVObject>>* o_hidden, Leaf&& a_leaf, bool a_switched = false, int a_depth = 0);
+		/// A shape the walk met (SceneWalk.h): the table's answer; one that is not taken by the scene is left with its reason (Leave).
+		RayTracingSceneTable::Answer Meet(const RayTracingSceneWalk::Met& a_met, const RayTracingSceneTable::Kind& a_kind, std::vector<RE::NiPointer<RE::BSGeometry>>& io_left,
+			std::vector<RE::NiPointer<RE::NiAVObject>>& io_hidden);
 		/// One shape of a static into the cell: its chunks, an own instance, or its reason. False: out of time (CaptureResumable).
-		bool CaptureLeaf(Cell& a_cell, RE::BSGeometry* a_geometry);
+		bool CaptureLeaf(Cell& a_cell, const RayTracingSceneWalk::Met& a_met);
 		/// A met shape that is not traced: into the roll with its reason, held in io_left. Forget: out of both.
 		void Leave(std::vector<RE::NiPointer<RE::BSGeometry>>& io_left, RE::BSGeometry* a_geometry, RayTracingSceneTable::Class a_class, RayTracingSceneTable::Why a_why);
 		void Forget(std::vector<RE::NiPointer<RE::BSGeometry>>& io_left);
 		static bool Sways(RE::BSGeometry* a_geometry);
 		static bool Unhidden(const std::vector<RE::NiPointer<RE::NiAVObject>>& a_hidden);
 		/// A shape with an instance of its own: its mesh's shared BLAS (made when new), material, record and entry in the roll. False: o_why.
-		bool CaptureOwn(RayTracingRT::Backend& a_backend, RE::BSTriShape* a_shape, const RayTracingSceneTable::Answer& a_answer, bool a_solidWanted,
+		bool CaptureOwn(RayTracingRT::Backend& a_backend, RE::BSTriShape* a_shape, const RayTracingSceneTable::Answer& a_answer, const RayTracingSceneTable::Kind& a_kind,
 			RayTracingRT::InstanceCategory a_category, const RE::TESObjectREFR* a_ref, const RE::NiAVObject* a_root, bool a_allowNewMeshes, ObjectShape& o_shape,
 			RayTracingSceneTable::Why& o_why);
 		RayTracingSceneTable::Why captureWhy_ = RayTracingSceneTable::Why::BadData;  // why the last read, placement or record failed
@@ -730,7 +734,6 @@ namespace RayTracingScene
 		void DropRecord(const RE::BSGeometry* a_geometry);
 		/// (46g) The engine draws it two-sided (BSLightingShaderProperty kTwoSided).
 		static bool IsTwoSided(const RE::BSGeometry* a_geometry);
-		[[nodiscard]] RayTracingSceneTable::KindSwitches KindSwitchesOf() const { return { config_.buildings, config_.objects, config_.trees }; }
 		bool gatherInterior_ = false;  // (46c) the cell being captured is an interior
 		bool interiorEnabled_ = false;  // (46c)
 		bool terrain_ = false;          // (48a)
@@ -779,6 +782,7 @@ namespace RayTracingScene
 			std::vector<RE::NiPointer<RE::NiAVObject>> hidden;  // as Cell::hidden
 			bool starved = false;  // a shape was left out for the memory budget: captured anew when there is room
 			bool skinned = false;  // it has skinned shapes (SkinnedRefs)
+			RayTracingSceneTable::Kind tableKind;
 		};
 
 		void UpdateObjects(RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes);

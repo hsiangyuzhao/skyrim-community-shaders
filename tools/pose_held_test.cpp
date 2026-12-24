@@ -1,5 +1,5 @@
-// Offline check of src/Features/RayTracing/PoseHeld.h: a character part's skinned pose is reused only while the traced BLAS holds it, and a merged BLAS that
-// cannot grow yet is built with the parts that fit, never kept at an older pose. The rules are
+// Offline check of src/Features/RayTracing/PoseHeld.h: a character part's skinned pose is reused only while the traced BLAS holds it, and a merged BLAS
+// whose changed part list cannot be built yet is refit with its last list, never kept at an older pose. The rules are
 // the plugin's; the producer (Characters::Update) and the skinning's record (Backend::RecordSkinning) around it are small models: no game, no device.
 // Build (x64 Native Tools prompt, in the repo): cl /std:c++20 /EHsc /O2 /W4 /WX /nologo /I src tools\pose_held_test.cpp && pose_held_test.exe
 #include "Features/RayTracing/PoseHeld.h"
@@ -24,7 +24,6 @@ namespace
 		std::vector<std::uint32_t> versions;
 		bool built = false, seen = false;
 		std::vector<int> bones;  // per member: the game's pose its vertices show
-		int bytes = 0;           // its memory
 	};
 
 	struct Part
@@ -34,7 +33,7 @@ namespace
 		std::uint32_t poseFrame = 0;  // ... and the frame it was read in
 		bool built = false, reuse = false, drawn = true;
 		std::uint32_t skinnedFrame = 0;  // the pose frame of its skinned vertices
-		int skinnedBones = 0, bytes = 10;
+		int skinnedBones = 0;
 		int skins = 0, unanswered = 0;   // skinnings recorded; recorded frames whose traced pose is not the one its draw names (no bound)
 		int late = 0, absent = 0;        // recorded frames: traced at an older pose than the game shows; drawn and not traced
 	};
@@ -72,14 +71,13 @@ namespace
 			}
 		}
 
-		/// a_poolFull: the BLAS pool has no room for a bigger BLAS. fit: the parts that fit are built into the memory there is; else the old BLAS stays
-		/// as it was (the code before).
+		/// a_poolFull: a changed list cannot be built. fit: the last list is refit at this frame's pose; else the BLAS stays as it was (54z).
 		bool fit = true;
+		std::size_t gone = 0;  // parts of the last list that collapsed to a point
 		void Record(bool a_poolFull = false)
 		{
 			std::vector<std::uint64_t> members;
 			bool anySkinned = false;
-			int need = 0;
 			auto at = [&](std::uint64_t a_serial) -> Part& {
 				for (auto& part : parts)
 					if (part.serial == a_serial)
@@ -89,7 +87,6 @@ namespace
 			for (auto& part : parts)
 				if (part.drawn) {
 					members.push_back(part.serial);
-					need += part.bytes;
 					if (!part.reuse) {
 						part.skinnedFrame = part.poseFrame;
 						part.skinnedBones = part.matrices;
@@ -100,23 +97,22 @@ namespace
 			auto& group = groups[0];
 			group.seen = true;
 			const bool same = group.built && group.serials == members;
-			bool build = !same;
-			if (build && need > group.bytes) {
-				if (!a_poolFull)
-					group.bytes = need;
-				else if (fit && group.bytes > 0) {
-					members.erase(RayTracingRT::PartsThatFit(members.begin(), members.end(),
-									  [&](std::uint64_t a_serial) { return std::binary_search(group.serials.begin(), group.serials.end(), a_serial); },
-									  [&](auto a_first, auto a_last) {
-										  int sum = 0;
-										  for (; a_first != a_last; ++a_first)
-											  sum += at(*a_first).bytes;
-										  return sum <= group.bytes;
-									  }),
-						members.end());
-					std::sort(members.begin(), members.end());
-				} else
-					build = false;
+			const bool build = !same && !a_poolFull;
+			if (!same && a_poolFull && fit && group.built) {
+				std::vector<std::uint32_t> drawsOfList;
+				const std::size_t drawn = RayTracingRT::PartsOfLastList(group.serials, [&](std::uint64_t a_serial) {
+					for (std::uint32_t p = 0; p < parts.size(); ++p)
+						if (parts[p].serial == a_serial && parts[p].drawn)
+							return p;
+					return RayTracingRT::kNoDraw;
+				}, drawsOfList);
+				Check(drawsOfList.size() == group.serials.size(), "the last list keeps its length (a refit)");
+				gone = group.serials.size() - drawn;
+				for (std::size_t g = 0; g < drawsOfList.size(); ++g) {
+					const bool there = drawsOfList[g] != RayTracingRT::kNoDraw;
+					group.versions[g * 3] = there ? parts[drawsOfList[g]].skinnedFrame : 0u;
+					group.bones[g] = there ? parts[drawsOfList[g]].skinnedBones : -1;
+				}
 			}
 			if (build || (same && anySkinned)) {
 				group.serials = members;
@@ -242,30 +238,29 @@ int main()
 				old += &part != &c.parts[3] ? part.absent : 0;
 			}
 			std::printf("no room for %2d frames, %s: traced at an older pose on %d frames; the new part not traced on %d, the others on %d\n", full,
-				fit ? "the parts that fit" : "the old BLAS kept ", late, absent, old);
+				fit ? "the last list refit" : "the old BLAS kept  ", late, absent, old);
 			Check(late == (fit ? 0 : full), "no room: before, the character stood still in its shadow; now never an older pose");
 			Check(!fit || (absent == full && old == 0), "no room: the new part waits, the parts already in stay in");
 			Check(c.parts[3].absent == absent, "room again: the new part is in at once");
 		}
-	// 5. As 4, but a part it had is replaced by a bigger one and nothing moves: what stays is reused, nothing is skinned that need not be.
+	// 5. As 4, but a part it had is gone and another came, and nothing moves: what stays is reused, the gone one collapses, nothing is skinned that need not be.
 	{
 		Character c(true, 4);
 		c.parts[3].drawn = false;
 		c.Run(5);
 		const int before = c.parts[0].skins;
-		c.parts[3].bytes = 25;
 		c.parts[3].drawn = true;
 		c.parts[1].drawn = false;
 		for (int i = 0; i < 3; ++i) {
 			c.Update();
 			c.Record(true);
 		}
-		Check(c.parts[3].absent == 3 && c.parts[0].absent == 0 && c.parts[2].absent == 0, "a bigger replacement: it waits, the rest stays");
+		Check(c.gone == 1 && c.parts[3].absent == 3 && c.parts[0].absent == 0 && c.parts[2].absent == 0, "one gone, one new: the new one waits, the rest stays");
 		c.Run(100);
-		Check(c.parts[0].skins == before && c.parts[0].unanswered == 0 && c.parts[0].late == 0, "a bigger replacement: the still parts are reused");
-		Check(c.parts[3].skins == 4 && c.parts[3].absent == 3, "a bigger replacement: skinned until it is in, then reused");
+		Check(c.parts[0].skins == before && c.parts[0].unanswered == 0 && c.parts[0].late == 0, "one gone, one new: the still parts are reused");
+		Check(c.parts[3].skins == 4 && c.parts[3].absent == 3, "one gone, one new: skinned until it is in, then reused");
 	}
-	// 6. Random: parts come and go, sizes differ, the pool is full now and then. Every frame every traced part shows this frame's pose.
+	// 6. Random: parts come and go, the lists cannot be built now and then. Every frame every traced part shows this frame's pose.
 	{
 		std::uint32_t seed = 1;
 		auto next = [&](std::uint32_t a_n) { return (seed = seed * 1664525u + 1013904223u) / 65536u % a_n; };
@@ -274,8 +269,6 @@ int main()
 			for (int run = 0; run < 200; ++run) {
 				Character c(true, 8);
 				c.fit = fit != 0;
-				for (auto& part : c.parts)
-					part.bytes = 1 + static_cast<int>(next(40));
 				for (int i = 0; i < 400; ++i, ++frames) {
 					for (auto& part : c.parts) {
 						part.bones += next(3) == 0 ? 1 : 0;

@@ -245,6 +245,7 @@ namespace RayTracingRT
 		bool npc = false;    // (45l) not the player: instance mask RayTracingSceneTable::Mask::kNpc
 		bool world = false;  // of a world object (banner, chain, book): the world's mask, no character key
 		std::uint32_t owner = 0;  // (46e) the character's key (InstanceContributionToHitGroupIndex, 24 bits): point lights it carries skip it
+		std::uint32_t rank = 0;   // its character's place among this frame's (0 first): who is served first where a frame's capacity ends (0 in recordings)
 		bool reuse = false;  // (45l) not skinned / refit this frame: last frame's BLAS (x / y / z = the origin it was skinned at)
 		// (46m) Merge Character Parts: the character's key (0 = a BLAS of its own). Every draw of one group has the same
 		// x / y / z, npc and owner; the group's opaque shapes are one BLAS (one geometry each), one TLAS instance.
@@ -1453,10 +1454,15 @@ namespace RayTracingRT
 		}
 		/// (53k) Whether the shape has rest positions it was not skinned with yet (its next draw must skin it: no reuse).
 		[[nodiscard]] bool SkinRestStale(SkinHandle a_shape) const;
-		/// The skinning memory still free (kSkinBudgetBytes), a shape's part of it, and what the last CreateSkinShape refused for want of memory needed.
+		/// The skinning memory still free (kSkinBudgetBytes), what a shape and a character's merged BLASes take of it, and what the last CreateSkinShape refused
+		/// for want of room needed. The same for the surface records (one per traced triangle, kCharSurfMaxRecords).
 		[[nodiscard]] std::uint64_t SkinBytesFree() const { return skinStats_.bytes < kSkinBudgetBytes ? kSkinBudgetBytes - skinStats_.bytes : 0; }
 		[[nodiscard]] std::uint64_t SkinShapeBytes(SkinHandle a_shape) const { return a_shape < skins_.size() && skins_[a_shape].live ? skins_[a_shape].Bytes() : 0; }
 		[[nodiscard]] std::uint64_t SkinBytesRefused() const { return skinBytesRefused_; }
+		[[nodiscard]] std::uint64_t SkinRecordsFree() const { return kCharSurfMaxRecords - std::min(skinRecords_, kCharSurfMaxRecords); }
+		[[nodiscard]] std::uint64_t SkinShapeRecords(SkinHandle a_shape) const { return a_shape < skins_.size() && skins_[a_shape].live ? skins_[a_shape].Records() : 0; }
+		[[nodiscard]] std::uint64_t SkinRecordsRefused() const { return skinRecordsRefused_; }
+		[[nodiscard]] std::uint64_t SkinGroupBytes(std::uint32_t a_character) const;
 		/// (54z) Whether the traced BLAS (the shape's own, or its character's merged one) holds the pose a_pose (SkinDraw::poseFrame): the one condition
 		/// under which a draw may reuse it. False when no skinning was recorded for the draw that carried it (a frame without a trace, a loading
 		/// screen's build-only submission) or when no merged BLAS has read it yet. RecordSkinning states it as it records: nothing is pending
@@ -1494,7 +1500,7 @@ namespace RayTracingRT
 		[[nodiscard]] bool SkinTessAvailable() const { return !skinTessOff_ && skinTessPipeline_ && skinTessNormalsPipeline_ && skinMergedRootSignature_; }
 		/// (53v) The character normals' counters (the owner unit, BackendNormals.cpp).
 		[[nodiscard]] const NormalsStats& GetNormalsStats() const { return normals_.stats; }
-		/// (50p) RecordSkinning's merged builds: changed member lists first, no periodic rebuild while one waits. Off: in key order.
+		/// (50p) RecordSkinning's merged builds: changed member lists first, no periodic rebuild while one waits. Off: by rank alone.
 		void SetSkinKeep(bool a_on)
 		{
 			RecScope rec(recorder_, RecOp::SetSkinKeep, a_on);
@@ -1534,7 +1540,7 @@ namespace RayTracingRT
 			None = 0,
 			BuildBudget,   // the GPU-time triangle budget of merged builds was used up
 			BuildCap,      // kGroupBuildCap merged builds this frame already
-			PoolAlloc,     // its grown BLAS could not be allocated (the pool grows on its thread): the parts that fit its present memory are traced
+			PoolAlloc,     // its grown BLAS could not be allocated (the pool grows on its thread)
 			Prebuild,      // the driver's prebuild info was empty
 			NotUploaded,   // no member uploaded / skinned this frame
 			Other
@@ -1560,8 +1566,8 @@ namespace RayTracingRT
 			return events;
 		}
 		/// VRAM for skinned characters (buffers + BLASes); shapes past it keep their shadow-map shadow.
-		static constexpr std::uint64_t kSkinBudgetBytes = 512ull << 20;
-		static constexpr std::uint64_t kCharSurfMaxRecords = CharacterNormalsLayout::kMaxRecords;   // (53v) character normals records (128 MB at most; past it: no records)
+		static constexpr std::uint64_t kSkinBudgetBytes = 640ull << 20;  // with the shapes' surface records (SkinShape::Bytes)
+		static constexpr std::uint64_t kCharSurfMaxRecords = CharacterNormalsLayout::kMaxRecords;   // (53v) character normals records (128 MB at most; no more shapes than have one: CreateSkinShape)
 		static constexpr std::uint64_t kCharSurfRecordBytes = CharacterNormalsLayout::kRecordBytes;  // (53v) SkinCharactersCS SKIN_SURFACE record
 
 		// (47l) Foliage sway (BackendWind.cpp). Its pipeline is created with the others; everything else on first use only.
@@ -2672,6 +2678,8 @@ namespace RayTracingRT
 
 		// (45i) Skinned characters.
 		std::uint64_t skinBytesRefused_ = 0;  // 0: the last CreateSkinShape was not refused for memory
+		std::uint64_t skinRecordsRefused_ = 0;
+		std::uint64_t skinRecords_ = 0;  // the live shapes' surface records
 		static constexpr std::uint32_t kSkinMaxVertices = 65536;          // per shape (16-bit indices in the game's data)
 		static constexpr std::uint32_t kSkinMaxTriangles = 131072;        // per shape
 		static constexpr std::uint32_t kSkinMaxBones = 256;               // per shape (8-bit bone indices)
@@ -2761,7 +2769,9 @@ namespace RayTracingRT
 			std::vector<std::uint32_t> tessStaticCpu;  // until uploaded
 			[[nodiscard]] std::uint64_t RestNormalOffset() const { return (static_cast<std::uint64_t>(vertices) * sizeof(SkinVertex) + 255) & ~255ull; }
 			[[nodiscard]] std::uint64_t OutputNormalOffset() const { return (static_cast<std::uint64_t>(vertices) * 12 + 255) & ~255ull; }
-			[[nodiscard]] std::uint64_t Bytes() const { return restBytes + indexBytes + outputBytes + blasBytes + tessStaticBytes + tessOutputBytes; }
+			[[nodiscard]] std::uint64_t Bytes() const { return restBytes + indexBytes + outputBytes + blasBytes + tessStaticBytes + tessOutputBytes + Records() * kCharSurfRecordBytes; }
+			/// Its surface records (one per traced triangle; none without normals).
+			[[nodiscard]] std::uint64_t Records() const { return normals ? TracedTriangles() : 0u; }
 			// (54n E) What the BLAS, the surface records and the TLAS read: the tessellated copy when tess, else the skinned shape itself.
 			[[nodiscard]] std::uint32_t TracedVertices() const { return tess ? tessVertices : vertices; }
 			[[nodiscard]] std::uint32_t TracedTriangles() const { return tess ? triangles * 4 : triangles; }
@@ -2773,6 +2783,14 @@ namespace RayTracingRT
 		// (46m) Merge Character Parts: one BLAS per character (SkinDraw::group) holding its opaque shapes as geometries,
 		// built when the member list changes (equip, a new or released shape) and refit in place on every frame a member
 		// was skinned (one refit instead of one per shape: the per-build cost was most of the skinning's GPU time).
+		/// A member's geometry as the merged BLAS was built with it. A refit names the same indices, so a shape released meanwhile leaves its index range here
+		/// (owned) until the BLAS is built again or goes.
+		struct SkinGroupPart
+		{
+			ArenaAlloc index;
+			std::uint32_t vertices = 0, triangles = 0;
+			bool owned = false;
+		};
 		struct SkinGroup
 		{
 			std::uint32_t key = 0;
@@ -2780,6 +2798,7 @@ namespace RayTracingRT
 			std::uint64_t blasBytes = 0;  // allocated (a little above the member list's need: small additions fit in place)
 			std::uint64_t buildScratch = 0, updateScratch = 0;
 			std::vector<std::uint64_t> serials;  // the built BLAS's members, in geometry order
+			std::vector<SkinGroupPart> parts;    // ... and their geometries, for a refit without them
 			// (U1-1) Per member, in geometry order: the deformation version its skinned vertices had when this BLAS last read them (a build or a
 			// refit) and the rest version that skinning had read: uint3 (pose frame, morph frame, rest version).
 			std::vector<std::uint32_t> versions;
@@ -2792,6 +2811,12 @@ namespace RayTracingRT
 			SkinGroupMiss miss = SkinGroupMiss::None;
 			std::uint64_t missTris = 0;
 		};
+		static constexpr std::uint32_t kSkinCarriedBit = 0x80000000u;  // a character's carried group: its key with this bit (CharacterCore kCarriedGroup)
+		void ReleaseSkinGroupParts(SkinGroup& a_group);
+		/// The index range of a shape that goes: to the merged BLASes built with it, else back to its pool.
+		void ReleaseSkinIndex(std::uint64_t a_serial, const ArenaAlloc& a_index);
+		ComPtr<ID3D12Resource> skinNoVertices_;  // zeros: the vertices of a part that is gone from its merged BLAS (a point: no ray meets it)
+		std::uint64_t skinNoVerticesBytes_ = 0;
 		struct SkinGroupInstance
 		{
 			D3D12_GPU_VIRTUAL_ADDRESS blas = 0;
@@ -3144,6 +3169,10 @@ namespace RayTracingRT
 		{
 			SkinHandle shape = kInvalidSkin;
 			std::uint32_t base = 0;  // first record
+			std::uint32_t rank = 0, count = 0;       // CharacterNormalsLayout::ServeInOrder
+			bool fits = true;
+			std::uint32_t member = UINT32_MAX;        // its entry in members, or in versions (a cut-out's)
+			std::uint32_t version = UINT32_MAX;
 		};
 		struct CharacterNormals
 		{
@@ -3186,7 +3215,7 @@ namespace RayTracingRT
 		}
 		static constexpr std::uint32_t kSkinGroupSize = 64;  // SkinCharactersCS numthreads (the skinning and record passes' dispatch size)
 		void NormalsBegin(const FrameInput& a_input, std::uint32_t a_charBase);
-		void NormalsAlphaInstance(const SkinVersion& a_version, SkinHandle a_shape);  // (U1-1) + its one geometry's version; (U1-2) + its surface records
+		void NormalsAlphaInstance(const SkinVersion& a_version, SkinHandle a_shape, std::uint32_t a_rank);  // (U1-1) + its one geometry's version; (U1-2) + its surface records
 		void NormalsGroup(const SkinGroupInstance& a_group, const std::vector<SkinDraw>& a_draws);
 		void NormalsVersion(const SkinVersion& a_version, std::uint32_t a_firstRecord = 0);  // (U1-1) one geometry's version entry
 		void NormalsPublish(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context);  // (S1.4a C4) + the context (the merged pass's table)

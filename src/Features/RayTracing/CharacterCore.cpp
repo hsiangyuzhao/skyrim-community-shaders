@@ -683,6 +683,7 @@ namespace RayTracingCharacterCore
 			draw.owner ^= kCarriedKey;
 			draw.group |= grouped ? kCarriedGroup : 0u;
 		}
+		draw.rank = a_shape.rank;
 		draw.reuse = a_shape.reuse && !rebase;  // (45l) last frame's BLAS: no bones uploaded
 		// (U1-1) Its deformation version as the producer knows it; the bound only describes a reused pose.
 		draw.frame = a_shape.frame;

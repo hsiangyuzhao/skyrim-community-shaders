@@ -33,15 +33,22 @@ namespace RayTracingRT
 		return held;
 	}
 
-	/// The BLAS pool has no room for a character's grown merged BLAS this frame: the parts [a_first, a_last) its present memory takes, built there now, all at
-	/// this frame's pose. Reordered: the parts the BLAS holds already (a_held) before the new ones; the last ones go until a_fits(a_first, end). The rest is
-	/// not traced this frame (its reason: being built).
-	template <class It, class Held, class Fits>
-	It PartsThatFit(It a_first, It a_last, Held&& a_held, Fits&& a_fits)
+	/// Not drawn now (PartsOfLastList).
+	inline constexpr std::uint32_t kNoDraw = UINT32_MAX;
+
+	/// A changed part list that cannot be built this frame (the build budget, the pool, the driver): the BLAS there is stays, refit at this frame's pose, so
+	/// its list stays the one it was built with. For every part of that list, in order, the draw a_find gives (kNoDraw: gone, it collapses to a point);
+	/// how many are still drawn (0: nothing left to trace). The new parts are not traced until the list is built.
+	template <class Serials, class Find, class Out>
+	std::size_t PartsOfLastList(const Serials& a_serials, Find&& a_find, Out& o_draws)
 	{
-		std::stable_partition(a_first, a_last, a_held);
-		while (a_last != a_first && !a_fits(a_first, a_last))
-			--a_last;
-		return a_last;
+		std::size_t drawn = 0;
+		for (const auto serial : a_serials) {
+			const std::uint32_t draw = a_find(serial);
+			o_draws.push_back(draw);
+			drawn += draw != kNoDraw ? 1 : 0;
+		}
+		return drawn;
 	}
 }
+

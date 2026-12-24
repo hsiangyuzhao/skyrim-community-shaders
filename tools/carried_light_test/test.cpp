@@ -2,9 +2,13 @@
 // (RayTracingPointLights::Selector, compiled here without the engine) with the settings Steady Light Shadows runs with. Each frame: how strongly the
 // torch's traced shadow shows (the strength byte of its source, 0 without a source) and whether the character is in the ray-traced scene. A shadow of the
 // character by its own torch shows iff both hold, so it must never appear or vanish while the strength is above 0.
-//   ENTER / LEAVE (run.sh, from Characters.h of the tree under test): the distance rule of the characters, 0 = none (every loaded one).
+//   Who is in the scene is the plugin's own rule (SceneTable.h InArea and Admit). CARRIED_54Z: the tree has 54z's, written here as Characters::Update had it
+//   (in within 2840 units of the camera, out beyond 3200).
 // Also: a carried light's strength equals a fixed light's on the same path; the strength moves by at most one fade step a frame.
 #include "Features/RayTracing/SelectorGather.h"
+#if !defined(CARRIED_54Z)
+#	include "Features/RayTracing/SceneTable.h"
+#endif
 
 #include <cstdio>
 
@@ -118,12 +122,23 @@ namespace
 	};
 
 	/// Is the character in the ray-traced scene (after its first capture)?
-	bool InScene(bool a_was, double a_distance, float a_rect, double a_x, double a_y)
+	bool InScene([[maybe_unused]] bool a_was, [[maybe_unused]] double a_distance, float a_rect, double a_x, double a_y)
 	{
-		if (std::abs(a_x) > a_rect || std::abs(a_y) > a_rect)
+#if defined(CARRIED_54Z)
+		return std::abs(a_x) <= a_rect && std::abs(a_y) <= a_rect && a_distance < (a_was ? 3200.0 : 2840.0);
+#else
+		namespace T = RayTracingSceneTable;
+		const float area[4] = { -a_rect, -a_rect, a_rect, a_rect };
+		if (!T::InArea(area, static_cast<float>(a_x), static_cast<float>(a_y)))
 			return false;
-		const double limit = a_was ? LEAVE : ENTER;
-		return !(limit > 0.0) || a_distance < limit;
+		std::vector<T::Place> places(2);
+		places[0] = { 150.0f, true, true, true, { 12ull << 20, 80000 } };
+		places[1] = { static_cast<float>(a_distance), false, true, a_was, { 12ull << 20, 80000 } };
+		std::vector<std::uint32_t> order;
+		std::vector<std::uint8_t> in;
+		T::Admit(places, { 640ull << 20, 4000000 }, SIZE_MAX, order, in);
+		return in[1] != 0;
+#endif
 	}
 
 	int g_failures = 0;
@@ -137,7 +152,9 @@ namespace
 
 int main()
 {
-	std::printf("the characters' distance rule: enter %.0f, leave %.0f (0 = every loaded one)\n", static_cast<double>(ENTER), static_cast<double>(LEAVE));
+#if defined(CARRIED_54Z)
+	std::printf("54z's rule: in within 2840, out beyond 3200\n");
+#endif
 	float worstJump = 0.0f, worstStep = 0.0f, worstDiff = 0.0f;
 	int changes = 0;
 	for (const float limit : { 1400.0f, 2450.0f, 3500.0f, 6000.0f })

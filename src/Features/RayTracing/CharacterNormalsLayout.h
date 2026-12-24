@@ -33,14 +33,36 @@
 #include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <numeric>
+#include <vector>
 
 #include "Shaders/CharVersionRule.hlsli"  // (54r F1 / F3) the version entry's rule and codes, one text for the shaders and here
 
 namespace CharacterNormalsLayout
 {
 	inline constexpr std::uint64_t kRecordBytes = 32;           // per triangle
-	inline constexpr std::uint64_t kMaxRecords = (4ull << 20) - 2;  // 128 MB at most; past it: no records this frame. (F2-D) first record + 1 fits 22 bits (the skin bit above it)
+	inline constexpr std::uint64_t kMaxRecords = (4ull << 20) - 2;  // 128 MB at most; past it: no shape more (Backend::CreateSkinShape). (F2-D) first record + 1 fits 22 bits (the skin bit above it)
 	inline constexpr std::uint64_t kMinCapacity = 128 * 1024;   // the record buffer grows in powers of two from here
+	/// The buffer's records for a frame that needs a_records: a power of two, at most kMaxRecords.
+	[[nodiscard]] constexpr std::uint64_t CapacityFor(std::uint64_t a_records) { return std::min(std::bit_ceil(std::max(a_records, kMinCapacity)), kMaxRecords); }
+	/// Which of a frame's shapes get their records when the buffer holds a_capacity: by rank, the first ones in order, up to the first that does not fit.
+	/// a_jobs: { rank, count, base, fits }; base and fits are written.
+	template <class Jobs>
+	void ServeInOrder(Jobs& io_jobs, std::uint64_t a_capacity)
+	{
+		std::vector<std::uint32_t> order(io_jobs.size());
+		std::iota(order.begin(), order.end(), 0u);
+		std::stable_sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return io_jobs[a].rank < io_jobs[b].rank; });
+		std::uint64_t used = 0;
+		bool full = false;
+		for (const std::uint32_t at : order) {
+			auto& job = io_jobs[at];
+			full = full || used + job.count > a_capacity;
+			job.fits = !full;
+			job.base = full ? 0u : static_cast<std::uint32_t>(used);
+			used += full ? 0u : job.count;
+		}
+	}
 	inline constexpr std::uint32_t kVersionWords = 4;             // (U1-1) per geometry: pose frame, morph frame, pose bound (float bits), cut-out first record + 1
 	inline constexpr std::uint32_t kVersionNoBound = 0xFFFFFFFFu; // (U1-1) no bound for a pose that is not this frame's
 	inline constexpr std::uint32_t kVersionFlagAssumed = 1u;      // (U1-1) the versions are a recording's assumption (BackendRecord), not the producer's
