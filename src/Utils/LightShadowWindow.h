@@ -67,7 +67,7 @@ namespace Util::LightShadowWindow
 	{
 		Series collectMs{ 0.01f };  ///< the scene walk that finds the casters (BSShadowLight vfunc 0x09), the check included
 		Series checkMs{ 0.01f };    ///< comparing what is in the kept map with the scene (LightShadowCache)
-		Series drawMs{ 0.01f };     ///< drawing them (vfunc 0x0A, character maps of a spot light included)
+		Series drawMs{ 0.01f };     ///< drawing them (vfunc 0x0A, character maps of a spot light and the self-check included)
 		Series draws{ 16.0f };
 
 		void Add(float a_collectMs, float a_checkMs, float a_drawMs, std::uint32_t a_draws)

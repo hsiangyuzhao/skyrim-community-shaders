@@ -2003,9 +2003,9 @@ namespace
 					{ P::ShadowSun3, "Sun shadow, cascade 3", "Sun/moon shadow map, third cascade." },
 					{ P::ShadowFocus, "Character shadows",
 						"Extra close-up shadow maps the game draws for a few characters near you (iNumFocusShadow)." },
-					{ P::ShadowCollect, "Light shadows: finding objects", "The game walks the scene once per shadow-casting light to find what casts a shadow. CPU only; the draws are the next row." },
+					{ P::ShadowCollect, "Light shadows: finding objects", "The game walks the scene once per shadow-casting light to find what casts a shadow. CPU only; the draws are in the row 'Light shadows'." },
 					{ P::ShadowCheck, "Light shadows: checking kept maps", "What stands still stays in a kept shadow map per light. This compares it with the scene, object by object. CPU only." },
-					{ P::ShadowCopy, "Light shadows: kept maps", "Copying each light's kept shadow map into this frame's, and clearing the parts that have to be drawn again." },
+					{ P::ShadowCopy, "Light shadows: kept maps", "Bringing each light's kept shadow map into this frame's, clearing the parts that have to be drawn again, and the self-check's comparisons." },
 					{ P::ShadowLocalLights, "Light shadows", "The game's own shadow maps of its shadow-casting lights: candles, torches, fireplaces, window light, spells.\n"
 						"GPU time close to the CPU time: the GPU is probably waiting for the CPU to send the draws." },
 					{ P::ShadowMask, "Shadow mask", "Full-screen passes that work out which pixels are in shadow." },
@@ -4854,7 +4854,8 @@ void PerformanceOverlay::DrawViewOptions()
 			ImGui::Checkbox("Light shadows: keep still objects (temporary)", &LightShadowCache::enabled);
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::TextUnformatted("On (default): what stands still stays in a kept shadow map per light; only what moves is drawn every frame. Something that starts\n"
-									   "to move is taken out in the same frame. The picture must look the same either way.\n"
+									   "to move is taken out in the same frame. Lights that do not flicker must look the same either way. The shadows of a flickering\n"
+									   "light (candles, fires) stand still while its brightness flickers; with this off they tremble with it.\n"
 									   "Off: the game draws every object into every light's shadow map in every frame. Takes effect at once, not saved.");
 			ImGui::TreePop();
 		}
