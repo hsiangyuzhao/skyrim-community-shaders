@@ -1,4 +1,6 @@
 #include "PostProcessing.h"
+#include "Utils/OnScreenMessage.h"
+#include "Utils/SafeWrite.h"
 
 #include "IconsFontAwesome5.h"
 #include "imgui_stdlib.h"
@@ -325,14 +327,11 @@ void PostProcessing::SavePresetTo(std::string a_name)
 	}
 
 	std::string presetPath = std::format("{}\\{}.json", ppPresetPath, a_name);
-	std::ofstream o{ presetPath };
-
-	try {
-		o << std::setw(4) << a_presets;
-		logger::info("Saving preset to {}", presetPath);
-	} catch (const std::exception& e) {
-		logger::warn("Failed to write preset to file: {}. Error: {}", presetPath, e.what());
-	}
+	const std::string error = Util::SafeWrite::Make(presetPath, [&] { return Util::SafeWrite::AsText(Util::SafeWrite::Dump(a_presets, 4)); });
+	if (error.empty())
+		logger::info("Saved preset to {}", presetPath);
+	else
+		Util::OnScreenMessage::Show(std::format("Preset NOT saved: {}: {}", presetPath, error), Util::OnScreenMessage::Kind::Error);
 }
 
 void PostProcessing::RestoreDefaultSettings()

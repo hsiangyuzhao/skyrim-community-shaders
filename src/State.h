@@ -124,10 +124,13 @@ public:
 	void Setup();
 
 	void Load(ConfigMode a_configMode = ConfigMode::USER, bool a_allowReload = true);
-	void Save(ConfigMode a_configMode = ConfigMode::USER);
+	/// False: nothing was written, the file is as it was (said on the screen and in the log).
+	bool Save(ConfigMode a_configMode = ConfigMode::USER);
 
 	void LoadTheme();
 	void SaveTheme();
+	/// Everything the settings file holds, as it is now.
+	json CurrentSettings();
 
 	bool ValidateCache(CSimpleIniA& a_ini);
 	void WriteDiskCacheInfo(CSimpleIniA& a_ini);

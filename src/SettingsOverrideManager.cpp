@@ -1,4 +1,5 @@
 #include "SettingsOverrideManager.h"
+#include "Utils/SafeWrite.h"
 
 #include "FeatureIssues.h"
 #include "Util.h"
@@ -380,21 +381,8 @@ void SettingsOverrideManager::SaveAppliedOverridesTracking(const json& appliedOv
 			}
 		}
 
-		std::ofstream file(trackingPath);
-		if (file.is_open()) {
-			try {
-				file << appliedOverrides.dump(1);
-				file.flush();
-
-				if (file.fail()) {
-					logger::info("Failed to write applied overrides tracking file completely");
-				}
-			} catch (const json::exception& e) {
-				logger::info("JSON error writing applied overrides tracking file: {}", e.what());
-			}
-		} else {
-			logger::info("Could not open applied overrides tracking file for writing: {}", trackingPath.string());
-		}
+		if (const std::string error = Util::SafeWrite::Make(trackingPath, [&] { return Util::SafeWrite::AsText(Util::SafeWrite::Dump(appliedOverrides, 1)); }); !error.empty())
+			logger::warn("Applied overrides tracking file not written, it is as it was: {}: {}", trackingPath.string(), error);
 	} catch (const std::filesystem::filesystem_error& e) {
 		logger::info("Filesystem error saving applied overrides tracking: {}", e.what());
 	} catch (const std::exception& e) {

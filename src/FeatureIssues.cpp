@@ -1,4 +1,5 @@
 #include "FeatureIssues.h"
+#include "Utils/SafeWrite.h"
 #include "Feature.h"
 
 #include "Menu.h"
@@ -882,12 +883,10 @@ namespace FeatureIssues
 					std::chrono::system_clock::now().time_since_epoch())
 				                           .count();
 
-				std::ofstream file(stateFilePath);
-				if (!file) {
+				if (const std::string error = Util::SafeWrite::Make(stateFilePath, [&] { return Util::SafeWrite::AsText(Util::SafeWrite::Dump(stateData, 2)); }); !error.empty()) {
+					logger::warn("Failed to save persistent test state: {}", error);
 					return false;
 				}
-
-				file << stateData.dump(2);
 				logger::debug("Saved {} test INI records to persistent state", s_activeTestInis.size());
 				return true;
 			} catch (const std::exception& e) {
@@ -1261,8 +1260,8 @@ namespace FeatureIssues
 						ini.SetValue("Info", "Version", "0-0-1");
 
 						// Save the modified INI file
-						result = ini.SaveFile(iniPath.c_str());
-						if (result < 0) {
+						std::string content;
+						if (ini.Save(content, true) < 0 || !Util::SafeWrite::Replace(iniPath, content).empty()) {
 							throw std::runtime_error("Failed to save modified INI file");
 						}
 
@@ -1386,8 +1385,8 @@ namespace FeatureIssues
 							}
 
 							// Save the restored INI file
-							result = ini.SaveFile(testInfo.testIniPath.c_str());
-							if (result >= 0) {
+							std::string content;
+							if (ini.Save(content, true) >= 0 && Util::SafeWrite::Replace(testInfo.testIniPath, content).empty()) {
 								logger::debug("Restored original version in INI: {}", testInfo.testIniPath);
 							} else {
 								throw std::runtime_error("Failed to save restored INI file");

@@ -1,4 +1,5 @@
 #include "Utils/ReflectionCensus.h"
+#include "Utils/SafeWrite.h"
 
 #include <array>
 #include <fstream>
@@ -151,10 +152,11 @@ namespace ReflectionCensus
 				if (j.is_discarded() || !j.is_object())
 					j = nlohmann::json::object();
 				j["reflection_census"] = std::move(census);
-				std::ofstream out(ctx.json, std::ios::binary | std::ios::trunc);
-				if (out)
-					out << j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
-				logger::info("[ReflectionCensus] {} -> {}", summary, ctx.json.string());
+				const std::string error = Util::SafeWrite::Make(ctx.json, [&] { return Util::SafeWrite::Dump(j, 2); });
+				if (error.empty())
+					logger::info("[ReflectionCensus] {} -> {}", summary, ctx.json.string());
+				else
+					logger::warn("[ReflectionCensus] {}: not written into {}, which is as it was: {}", summary, ctx.json.string(), error);
 			} catch (const std::exception& e) {
 				logger::warn("[ReflectionCensus] could not write the census into {}: {}", ctx.json.string(), e.what());
 			}

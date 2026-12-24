@@ -27,6 +27,8 @@
 #include "Utils/HistoryRegistry.h"  // (stage C)
 #include "Features/VolumetricLighting.h"  // (stage C)
 #include "Utils/DetailTiming.h"
+#include "Utils/OnScreenMessage.h"
+#include "Utils/SafeWrite.h"
 #include "Utils/WaterReflections.h"
 #include "Utils/FileSystem.h"
 #include "Utils/GpuPhaseTimeline.h"
@@ -581,26 +583,25 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 		Load(a_configMode, false);
 }
 
-void State::Save(ConfigMode a_configMode)
+bool State::Save(ConfigMode a_configMode)
 {
 	Util::FrameTrace::NoteJob(Util::FrameTrace::Job::SettingsSave);  // (47p)
-	const auto shaderCache = globals::shaderCache;
-	std::string configPath = GetConfigPath(a_configMode);
-	std::ofstream o{ configPath };
-
-	try {
+	const std::string configPath = GetConfigPath(a_configMode);
+	const std::string error = Util::SafeWrite::Make(configPath, [&] {
 		std::filesystem::create_directories(Util::PathHelpers::GetCommunityShaderPath());
-	} catch (const std::filesystem::filesystem_error& e) {
-		logger::warn("Error creating directory during Save ({}) : {}\n", Util::PathHelpers::GetCommunityShaderPath().string(), e.what());
-		return;
+		return Util::SafeWrite::AsText(Util::SafeWrite::Dump(CurrentSettings(), 1));
+	});
+	if (!error.empty()) {
+		Util::OnScreenMessage::Show(std::format("Settings NOT saved: {}. The file on disk is as it was: {}", error, configPath), Util::OnScreenMessage::Kind::Error);
+		return false;
 	}
+	logger::info("Saved settings to {}", configPath);
+	return true;
+}
 
-	// Check if the file opened successfully
-	if (!o.is_open()) {
-		logger::warn("Failed to open config file for saving: {}", configPath);
-		return;  // Exit early if file cannot be opened
-	}
-
+json State::CurrentSettings()
+{
+	const auto shaderCache = globals::shaderCache;
 	json settings;
 
 	globals::menu->Save(settings["Menu"]);
@@ -649,13 +650,7 @@ void State::Save(ConfigMode a_configMode)
 
 	for (auto* feature : Feature::GetFeatureList())
 		feature->Save(settings);
-
-	try {
-		o << settings.dump(1);
-		logger::info("Saving settings to {}", configPath);
-	} catch (const std::exception& e) {
-		logger::warn("Failed to write settings to file: {}. Error: {}", configPath, e.what());
-	}
+	return settings;
 }
 
 void State::SetLightingPSSkipOptimization(bool a_enabled)
@@ -1106,17 +1101,15 @@ void State::SaveTheme()
 		return;
 	}
 
-	std::ofstream themeFile(themeConfigPath);
-	if (!themeFile.is_open()) {
-		logger::warn("Failed to open theme config file for saving: {}", themeConfigPath.string());
+	const std::string error = Util::SafeWrite::Make(themeConfigPath, [] {
+		json themeSettings;
+		globals::menu->SaveTheme(themeSettings["Menu"]);
+		return Util::SafeWrite::AsText(Util::SafeWrite::Dump(themeSettings, 4) + "\n");
+	});
+	if (!error.empty()) {
+		Util::OnScreenMessage::Show(std::format("Theme NOT saved: {}. The file on disk is as it was: {}", error, themeConfigPath.string()), Util::OnScreenMessage::Kind::Error);
 		return;
 	}
-
-	json themeSettings;
-	globals::menu->SaveTheme(themeSettings["Menu"]);
-
-	themeFile << std::setw(4) << themeSettings << std::endl;
-	themeFile.close();
 
 	logger::info("Theme settings saved to: {}", themeConfigPath.string());
 }

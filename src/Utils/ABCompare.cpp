@@ -1,4 +1,6 @@
 #include "Utils/ABCompare.h"
+#include "Utils/OnScreenMessage.h"
+#include "Utils/SafeWrite.h"
 
 #include "Feature.h"
 #include "Features/PerformanceOverlay.h"
@@ -186,17 +188,12 @@ namespace ABCompare
 				return;  // never replace slots kept from an earlier session with nothing
 			writtenVersion = slotsVersion;
 			const auto path = FilePath();
-			try {
-				json j = { { "Version", 1 }, { "A", SlotToJson(slotA) }, { "B", SlotToJson(slotB) } };
-				std::ofstream o(path, std::ios::trunc);
-				if (!o.is_open()) {
-					logger::warn("[A/B Compare] Cannot write {}", path.string());
-					return;
-				}
-				o << j.dump();
-			} catch (const std::exception& e) {
-				logger::warn("[A/B Compare] Writing {} failed: {}", path.string(), e.what());
-			}
+			const std::string error = Util::SafeWrite::Make(path, [] {
+				const json j = { { "Version", 1 }, { "A", SlotToJson(slotA) }, { "B", SlotToJson(slotB) } };
+				return Util::SafeWrite::Dump(j);
+			});
+			if (!error.empty())
+				Util::OnScreenMessage::Show(std::format("A/B slots NOT saved: {}: {}", path.string(), error), Util::OnScreenMessage::Kind::Error);
 		}
 
 		void EnsureLoaded()

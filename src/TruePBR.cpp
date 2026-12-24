@@ -1,4 +1,6 @@
 #include "TruePBR.h"
+#include "Utils/OnScreenMessage.h"
+#include "Utils/SafeWrite.h"
 
 #include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "TruePBR/BSLightingShaderMaterialPBRLandscape.h"
@@ -89,17 +91,8 @@ namespace PNState
 		std::filesystem::create_directory(rootPath);
 
 		const std::string outputPath = std::format("{}\\{}.json", rootPath, editorId);
-		std::ofstream fileStream(outputPath);
-		if (!fileStream.is_open()) {
-			logger::error("[TruePBR] failed to write {}", outputPath);
-			return;
-		}
-		try {
-			fileStream << std::setw(4) << config;
-		} catch (const nlohmann::json::type_error& e) {
-			logger::error("[TruePBR] failed to serialize {} : {}", outputPath, e.what());
-			return;
-		}
+		if (const std::string error = Util::SafeWrite::Make(outputPath, [&] { return Util::SafeWrite::AsText(Util::SafeWrite::Dump(config, 4)); }); !error.empty())
+			Util::OnScreenMessage::Show(std::format("PBR settings NOT saved: {}: {}", outputPath, error), Util::OnScreenMessage::Kind::Error);
 	}
 }
 

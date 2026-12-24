@@ -11,6 +11,7 @@
 #include "Menu.h"
 #include "Utils/FrameTrace.h"
 #include "Utils/LightRegistry.h"
+#include "Utils/SafeWrite.h"
 #include "Utils/GpuPhaseTimeline.h"
 #include "Utils/GpuTimers.h"
 
@@ -1432,14 +1433,11 @@ namespace Util::LightCensus
 				std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &local);
 				const std::string name = c.tag.empty() ? std::format("light-census-{}.json", stamp) : std::format("light-census-{}-{}.json", stamp, c.tag);
 				path /= name;
-				std::ofstream out(path, std::ios::binary | std::ios::trunc);
-				if (!out) {
-					SetStatus("Light Census: could not write " + name);
+				if (const std::string error = Util::SafeWrite::Make(path, [&] { return Util::SafeWrite::Dump(root, 1); }); !error.empty()) {
+					SetStatus("Light Census: could not write " + name + ": " + error);
 					g_busy = false;
 					return;
 				}
-				out << root.dump(1, ' ', false, nlohmann::json::error_handler_t::replace);
-				out.close();
 				{
 					std::scoped_lock lk(g_statusMutex);
 					g_lastFile = path.string();

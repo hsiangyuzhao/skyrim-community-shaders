@@ -1,4 +1,6 @@
 #include "ThemeManager.h"
+#include "Utils/OnScreenMessage.h"
+#include "Utils/SafeWrite.h"
 #include "../Menu.h"
 
 #include "Fonts.h"
@@ -652,14 +654,11 @@ bool ThemeManager::SaveTheme(const std::string& themeName, const json& themeSett
 		std::filesystem::create_directories(themesDir);
 
 		// Write the theme file
-		std::ofstream file(filePath);
-		if (!file.is_open()) {
-			logger::warn("Failed to create theme file: {}", filePath.string());
+		const std::string error = Util::SafeWrite::Make(filePath, [&] { return Util::SafeWrite::AsText(Util::SafeWrite::Dump(fullTheme, 4)); });  // Pretty print with 4-space indentation
+		if (!error.empty()) {
+			Util::OnScreenMessage::Show(std::format("Theme NOT saved: {}: {}", filePath.string(), error), Util::OnScreenMessage::Kind::Error);
 			return false;
 		}
-
-		file << fullTheme.dump(4);  // Pretty print with 4-space indentation
-		file.close();
 
 		logger::info("Saved theme: {} to {}", themeName, filePath.string());
 

@@ -24,7 +24,8 @@ void ABTestingManager::Enable()
 		auto& performanceOverlay = globals::features::performanceOverlay;
 
 		logger::info("Saving current settings for Variant B (TEST) and starting test with interval {}.", testInterval);
-		state->Save(State::ConfigMode::TEST);
+		if (!state->Save(State::ConfigMode::TEST))
+			return;  // ending the test would bring back something else
 		abTestingEnabled = true;
 
 		// Initialize QueryPerformanceCounter timing
