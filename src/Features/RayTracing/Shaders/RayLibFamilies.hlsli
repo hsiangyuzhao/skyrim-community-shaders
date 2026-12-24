@@ -4,7 +4,7 @@
 //
 // Where the families' bits and data are:
 //  - the family HEADER record in the point source buffer (root SRV, 64-byte records; bound in the point, hair and fog root signatures), after the
-//    window-beam opening records (Backend.h kPointHeaderRecord; the spec's "record 64" holds the reprojection matrix since 47z):
+//    window-beam opening records (Backend.h kPointHeaderRecord; the spec's "record 64" is unused):
 //      Info.x = family bits (kFam*), Info.y = stand-in actors, Info.z = capsules, Info.w = actor spheres;
 //    then kFamSphereRecords records of actor spheres (2 per record: centre xyz camera-relative, radius), then kFamCapsuleRecords records of stand-in
 //    capsules (2 per record, 32 bytes each: point a, radius; point b, actor index | weight). Always allocated and written (zeros = no family): a missing

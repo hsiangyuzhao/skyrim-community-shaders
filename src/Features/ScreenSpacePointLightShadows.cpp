@@ -49,7 +49,7 @@ void ScreenSpacePointLightShadows::DrawSettings()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Always on while ray-traced point-light shadows are on:");
 			ImGui::Text("  - indoors, a light that has a ray-traced shadow at a pixel gets no screen-space shadow there (no halos, no double");
-			ImGui::Text("    darkening); outdoors only grass, terrain and distant LOD shadow it this way (the ray tracer does not see those);");
+			ImGui::Text("    darkening); outdoors only grass, terrain and distant LOD shadow it this way (the on-screen shadow rays do not see those);");
 			ImGui::Text("  - window beams and spot lights whose shadow is ray traced at a pixel get none there either (no double shadow);");
 			ImGui::Text("  - the \"Max Shadowed Lights per Pixel\" budget goes to the lights without a ray-traced shadow (fill lights,");
 			ImGui::Text("    window fills, lights the tracer left out at that pixel).");

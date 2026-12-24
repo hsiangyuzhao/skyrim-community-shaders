@@ -96,7 +96,7 @@ void GrassOptimizations::DrawSettings()
 		else if (!shadersReady)
 			ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Compiling optimized grass shaders; grass is drawn by the game until they are ready.");
 	}
-	ImGui::TextDisabled("Grass buffer pool and loading-screen uploads: on whenever Ray Tracing is loaded.");
+	ImGui::TextDisabled("Grass buffer pool: on whenever Ray Tracing is loaded. Loading-screen grass uploads: only while it is also turned on and running.");
 
 	ImGui::SeparatorText("Culling & LOD");
 

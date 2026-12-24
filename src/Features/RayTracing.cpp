@@ -7005,7 +7005,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	config.ssplsContact = settings.PointLightsSSPLSContact;
 	// (50p) SSPLS: Only Where Ray Tracing Has No Answer (Screen Space Point Light Shadows page). R1: indoors a light with a traced shadow at a
 	// pixel gets no SSPLS there (no kSSPLSNonRT in its tag: Lighting's rtShadow test skips it; the RT scene holds the whole interior);
-	// outdoors it keeps SSPLS only for the casters the ray tracer does not see (grass, terrain, LOD: not in the TLAS) with contact length 0
+	// outdoors it keeps SSPLS only for the casters the on-screen shadow rays do not see (grass, terrain, LOD) with contact length 0
 	// (no traced caster counts at all: the 46y contact segment was wrong more often than right -- halos, view-dependent). R3: spot / beam
 	// lights carry their mask source. (50r) Fixed on whenever SSPLS runs; the 50q R1 diagnostic (keep SSPLS beside traced lights indoors)
 	// is removed.
