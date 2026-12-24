@@ -125,6 +125,12 @@ namespace Util::LightRegistry
 			list_.clear();
 			listValid_ = CollectLists(&list_);
 			if (listValid_) {
+				// Lights the user turned off end here: nothing below or after sees them.
+				if (levelFrame_ != frame) {
+					levelFrame_ = frame;
+					UpdateLevels(list_);
+				}
+				DropTurnedOff(list_);
 				items_.clear();
 				items_.reserve(list_.size());
 				for (auto* light : list_) {
@@ -177,6 +183,8 @@ namespace Util::LightRegistry
 		}
 		return listValid_;
 	}
+
+	double Registry::QpcSeconds() { return QpcToMs(QpcNow()) * 0.001; }
 
 	KindTable& Registry::Kinds()
 	{
@@ -389,6 +397,7 @@ namespace Util::LightRegistry
 	void Registry::SaveSettings(nlohmann::json& o_block) const
 	{
 		o_block["Classify Lights During Loading"] = classifyDuringLoading_;
+		NoteSwitchesSaved();  // (State::Save, the only caller, writes every section)
 	}
 
 	std::uint32_t Registry::ConsumerClassifyBudget(std::uint32_t a_old)
@@ -583,6 +592,7 @@ namespace Util::LightRegistry
 			}
 		}
 		const double ms = QpcToMs(QpcNow() - start);
+		PrepareKindsDuringLoading(lights, std::max(kLoadPrepareMs - ms, 0.0));
 		auto& s = classifyStats_;
 		switch (a_why) {
 		case PassWhy::Arrival:

@@ -7,6 +7,7 @@
 
 #include "Utils/LightCensus.h"
 #include "Utils/LightKinds.h"
+#include "Utils/LightSwitch.h"
 #include "Utils/LightRegistryCore.h"
 #include "Utils/LightRegistryGpu.h"
 #include "Utils/LightRegistryTraits.h"
@@ -17,6 +18,8 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace Util::LightRegistry
@@ -69,6 +72,59 @@ namespace Util::LightRegistry
 		LightKind::Kind KindOf(RE::BSLight* a_light);
 		/// The facts behind it; null when the light does not read.
 		const LightKind::Facts* KindFactsOf(RE::BSLight* a_light);
+
+		// ---- lights turned off by the user (LightSwitch.h, LightSwitches.cpp) ----
+		/// The rules; every change goes through here. They act only with Light Limit Fix and Inverse Square Lighting loaded.
+		[[nodiscard]] const LightKind::Switches& Switches() const { return switches_; }
+		template <class Edit>
+		void EditSwitches(Edit&& a_edit)
+		{
+			a_edit(switches_);
+			++switchesRevision_;
+		}
+		/// The "Inverse Square Lighting" section of the settings; a_fromFile: it is what the settings file holds.
+		void LoadSwitches(const nlohmann::json& a_section, bool a_fromFile = false);
+		void SaveSwitches(nlohmann::json& o_section) const;
+		[[nodiscard]] bool SwitchesUnsaved() const;
+		void ResetSwitches();  ///< the lists stay
+		void SetEditorSwitches(bool a_regularOff, bool a_inverseSquareOff);
+		[[nodiscard]] static bool SwitchesWork();
+		/// The user's factor on a light's brightness this frame: 1 unless a rule or a fade touches it. FillLightData is its only reader.
+		[[nodiscard]] float UserLevel(const RE::BSLight* a_light) const;
+
+		/// One light for the page, also when it is off.
+		struct SceneLight
+		{
+			RE::BSLight* light = nullptr;
+			RE::NiLight* niLight = nullptr;
+			RE::TESObjectREFR* owner = nullptr;
+			LightKind::Kind kind = LightKind::Kind::Unknown;
+			LightKind::Facts facts;
+			LightKind::Verdict::Why why = LightKind::Verdict::Why::On;
+			bool gaveUp = false;   ///< lit without its kind known
+			bool listed = false;   ///< in the saved list
+			bool byHand = false;   ///< off until it is gone
+			bool lasting = false;  ///< it can be saved
+		};
+		/// All lights the game has now (valid this frame); while it is called, kinds are worked out for all of them.
+		void SceneLights(std::vector<SceneLight>& o_lights);
+		void TurnLight(const RE::BSLight* a_light, bool a_off, std::string a_name);
+		void TurnKindHere(LightKind::Kind a_kind, bool a_off);
+		struct Place
+		{
+			LightKind::Record record;
+			std::string name;
+		};
+		[[nodiscard]] Place CurrentPlace() const;
+		enum class OffState : std::uint8_t
+		{
+			Off,
+			Projected,  ///< found, but the game draws a shadow map for it
+			Elsewhere,
+			NotHere,   ///< its place is this one and no light answers to it
+			NotFound,  ///< its plugin is not loaded
+		};
+		[[nodiscard]] OffState StateOf(const LightKind::OffLight& a_off) const;
 
 		// ---- traits (S2.2) ----
 		/// (C1) The census classifier cache (LightCensus::ClassifyCached is its only reader and writer).
@@ -149,6 +205,37 @@ namespace Util::LightRegistry
 		KindTable& Kinds();  // let go of the last place first
 		KindTable kinds_;
 		std::atomic<bool> placeLeft_{ false };  // set by the menu events, on any thread
+
+		static constexpr double kPrepareMs = 0.3, kBlackPrepareMs = 8.0, kLoadPrepareMs = 250.0;
+		static double QpcSeconds();
+		void UpdateLevels(const std::vector<RE::BSLight*>& a_lights);
+		void DropTurnedOff(std::vector<RE::BSLight*>& io_lights) const;
+		void PrepareKindsDuringLoading(const std::vector<RE::BSLight*>& a_lights, double a_ms);
+		void NoteSwitchesSaved() const;
+		LightKind::Switches switches_;
+		std::uint32_t switchesRevision_ = 1;
+		mutable nlohmann::json savedSwitches_ = nlohmann::json::object();
+		struct Level
+		{
+			const RE::NiLight* niLight = nullptr;
+			const RE::TESObjectREFR* owner = nullptr;
+			LightKind::Identity identity;
+			LightKind::Record scene;
+			std::uint32_t revision = 0;
+			bool listed = false;
+			bool byHand = false;
+			std::uint32_t sceneKindsOff = 0;
+			LightKind::Verdict verdict;
+			LightKind::Fade fade;
+			std::uint32_t frame = 0;
+		};
+		std::unordered_map<const RE::BSLight*, Level> levels_;  // empty: no rule, no fade, nothing is done
+		bool turnedOffByHand_ = false;
+		bool levelsWanted_ = false;  // last frame
+		double levelSeconds_ = 0.0;
+		std::uint32_t levelListFrame_ = UINT32_MAX;
+		std::uint32_t levelFrame_ = UINT32_MAX;
+		std::uint32_t viewFrame_ = UINT32_MAX;
 		void Tick();  // the frame roll-over (cost, the latched switch)
 		static bool CollectLists(std::vector<RE::BSLight*>* o_lights);
 		[[nodiscard]] bool Held(const void* a_light) const;

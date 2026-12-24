@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "Features/InverseSquareLighting/Common.h"
+#include "Utils/LightRegistry.h"
 
 struct LightEditor
 {
@@ -8,24 +9,28 @@ struct LightEditor
 	bool disableRegularLights;
 
 	void DrawSettings();
+	/// The page's lights, while it is open; the editor's changes, while it is on and the menu is open.
 	void GatherLights();
 
 private:
 	struct LightInfo
 	{
 		bool isSelected = false;
-		uint32_t id;
-		void* ptr;
-		uint32_t index;
+		uint32_t id = 0;
+		void* ptr = nullptr;
+		uint32_t index = 0;
 		std::string name;
-		bool isRef;
-		bool isAttached;
-		bool isOther;
+		bool isRef = false;
+		bool isAttached = false;
+		bool isOther = false;
+		bool editable = false;  ///< a point light: the editor's fields apply to it
 		RE::NiPoint3 position;
+		float distance = 0.0f;
+		Util::LightRegistry::Registry::SceneLight scene;
 
 		bool operator==(const LightInfo& other) const noexcept
 		{
-			return id == other.id && index == other.index;
+			return id == other.id && index == other.index && (id != 0 || ptr == other.ptr);
 		}
 	};
 
@@ -48,23 +53,21 @@ private:
 		RE::NiPoint3 pos = {};
 	};
 
-	bool showAttachedLights = false;
-	bool showEffectLights = false;
 	int32_t waitFrames = 0;
+	uint32_t drawnFrame = UINT32_MAX;  ///< the last frame the page was drawn
 
-	enum class FilterOption
+	/// 0 = any, 1 = yes, 2 = no.
+	struct Filter
 	{
-		RefLights,
-		AttachedLights,
-		OtherLights,
-		Count
-	};
+		int group = 0;
+		int kind = 0;
+		int followsSky = 0;
+		int flickers = 0;
+		int off = 0;
+		float reach[2] = { 0.0f, 4096.0f };  ///< the upper end means no limit
 
-	const char* FilterOptionLabels[3] = {
-		"Ref Lights",
-		"Attached Lights",
-		"Other Lights"
-	};
+		[[nodiscard]] bool Shows(const LightInfo& a_light) const;
+	} filter;
 
 	enum class SortOption
 	{
@@ -82,7 +85,6 @@ private:
 		"EditorID"
 	};
 
-	FilterOption filterOption = FilterOption::RefLights;
 	SortOption sortOption = SortOption::Distance;
 
 	std::vector<LightInfo> lights = {};
@@ -96,8 +98,13 @@ private:
 	LightSettings current = {};
 
 	void SortLights();
+	void DrawSwitches();
+	void DrawPlace();
+	void DrawLights();
+	void DrawTurnedOff();
+	void DrawEditor();
 
-	static std::string GetLightName(LightInfo& lightInfo);
+	static std::string GetLightName(const LightInfo& lightInfo);
 
 	void UpdateSelectedLight(RE::TESObjectREFR* refr, RE::TESObjectLIGH* ligh, RE::NiLight* niLight);
 };

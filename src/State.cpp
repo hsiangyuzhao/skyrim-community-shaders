@@ -470,6 +470,8 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 		// (S2.2 C2) The light registry's own block (whatever features are loaded): Classify Lights During Loading.
 		if (settings.contains("Light Registry") && settings["Light Registry"].is_object())
 			Util::LightRegistry::Get().LoadSettings(settings["Light Registry"]);
+		// The lights the user turned off, also when their page's feature is off at boot: saving must not lose them.
+		Util::LightRegistry::Get().LoadSwitches(settings.contains("Inverse Square Lighting") ? settings["Inverse Square Lighting"] : json(), true);
 
 		if (settings["Replace Original Shaders"].is_object()) {
 			logger::info("Loading 'Replace Original Shaders' settings");

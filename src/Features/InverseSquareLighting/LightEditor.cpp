@@ -1,9 +1,315 @@
 ﻿#include "Features/InverseSquareLighting/LightEditor.h"
 #include "Features/LightLimitFix.h"
 #include "Menu.h"
+#include "State.h"
+
+namespace
+{
+	using LightKind::Group;
+	using LightKind::Kind;
+	using Registry = Util::LightRegistry::Registry;
+	using Why = LightKind::Verdict::Why;
+
+	constexpr std::array<const char*, static_cast<std::size_t>(Kind::Count)> kKindNames = { "Not Recognised", "Light Spell", "Spell in the Hand, Ward", "Torch, Lantern in the Hand",
+		"Weapon or Equipment Glow", "Status Glow", "Projectile, Explosion, Hazard", "Window Fill (on the Window)", "Flame Fixture", "Lit Window, Outside", "Other Glowing Object",
+		"Sun Beam", "Window Fill (Placed)", "Sky Fill", "Fill of a Flame", "Fill of a Glowing Object", "Without a Source" };
+	constexpr std::array<const char*, static_cast<std::size_t>(Group::Count)> kGroupNames = { "All Groups", "Sun and Windows", "Flames and Fixtures", "Other Glowing Objects",
+		"Torches and Light Spells", "Spells and Projectiles", "Status Glows", "Lights Without a Source", "Lit Windows, Outside" };
+	constexpr const char* kProjectedText = "The game draws a shadow map for this light. Turning such lights off is not supported yet.";
+
+	const char* KindName(Kind a_kind) { return kKindNames[static_cast<std::size_t>(a_kind)]; }
+	const char* KindName(const Registry::SceneLight& a_light)
+	{
+		if (a_light.kind != Kind::Unknown)
+			return KindName(a_light.kind);
+		if (a_light.facts.actor)
+			return "On a Character (Not Recognised)";
+		return a_light.gaveUp ? "Not Recognised" : "Identifying...";
+	}
+
+	const char* StateName(const Registry::SceneLight& a_light)
+	{
+		switch (a_light.why) {
+		case Why::Single:
+			return "Off";
+		case Why::Scene:
+			return "Off: its kind, here";
+		case Why::Everywhere:
+			return "Off: its kind, whole game";
+		case Why::Editor:
+			return "Off: editor";
+		case Why::Waiting:
+			return a_light.gaveUp ? "On" : "Identifying...";
+		default:
+			return a_light.listed ? "On: listed, but not supported yet" : "On";
+		}
+	}
+
+	void Tip(const char* a_text)
+	{
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("%s", a_text);
+	}
+
+	std::string Nearest(const LightKind::Facts& a_facts)
+	{
+		const auto& a = a_facts.around;
+		std::string text;
+		const auto add = [&](const char* a_name, float a_distance) {
+			if (a_distance >= 0.0f)
+				text += std::format("{}{} {:.0f}", text.empty() ? "" : ", ", a_name, a_distance);
+		};
+		add("flame", a.flame);
+		add("glow", a.glow);
+		add("other light", a.lit);
+		add("lit window", a.pane);
+		add("lit window", a_facts.paneDistance);
+		return text;
+	}
+}
 
 void LightEditor::DrawSettings()
 {
+	drawnFrame = globals::state->frameCount;
+
+	DrawSwitches();
+	DrawEditor();
+}
+
+void LightEditor::DrawSwitches()
+{
+	auto& registry = Registry::Get();
+	ImGui::SeparatorText("Lights Turned Off");
+	const bool works = Registry::SwitchesWork();
+	if (!works)
+		ImGui::TextWrapped("Not running: Light Limit Fix is not loaded, so the game lights the scene by itself. Your settings here are kept.");
+	ImGui::BeginDisabled(!works);
+
+	const auto& switches = registry.Switches();
+	if (registry.SwitchesUnsaved())
+		ImGui::TextColored({ 1.0f, 0.75f, 0.2f, 1.0f }, "Changes to the lights turned off are not saved yet: use Save Settings to keep them.");
+
+	const auto slider = [&](const char* a_label, float LightKind::Switches::* a_member, const char* a_tip) {
+		float value = switches.*a_member;
+		if (ImGui::SliderFloat(a_label, &value, 0.0f, LightKind::kMaxBrightness, "%.2f", ImGuiSliderFlags_AlwaysClamp))
+			registry.EditSwitches([&](auto& a_switches) { a_switches.*a_member = value; });
+		Tip(a_tip);
+	};
+	slider("Lights Without a Source Brightness", &LightKind::Switches::noSourceBrightness,
+		"Lights placed in the open with no flame, lamp, window or glowing object within about three metres.\n1 = as the mods made them, 0 = off.");
+	slider("Status Glow Brightness", &LightKind::Switches::statusBrightness,
+		"The coloured light on a character that is hit, burning, frozen or healed, a creature's own light, and glowing weapons and equipment.\n"
+		"Torches, lanterns in the hand and light spells are not among them. 1 = as the mods made them, 0 = off.");
+
+	const auto everywhere = [&](const char* a_label, bool LightKind::Switches::* a_member, const char* a_tip) {
+		bool value = switches.*a_member;
+		if (ImGui::Checkbox(a_label, &value))
+			registry.EditSwitches([&](auto& a_switches) { a_switches.*a_member = value; });
+		Tip(a_tip);
+	};
+	everywhere("Turn Off Lights Without a Source in the Whole Game", &LightKind::Switches::noSourceOff,
+		"Lights with a shadow map of the game stay on (not supported yet).");
+	everywhere("Turn Off Sky Fill Lights in the Whole Game", &LightKind::Switches::skyFillOff,
+		"Lights that take the sky's colour with no window near them, mostly in caves and ruins with a hole in the roof.\n"
+		"Lights with a shadow map of the game stay on (not supported yet).");
+
+	DrawPlace();
+	DrawLights();
+	DrawTurnedOff();
+	ImGui::EndDisabled();
+	ImGui::Spacing();
+}
+
+void LightEditor::DrawPlace()
+{
+	auto& registry = Registry::Get();
+	const auto place = registry.CurrentPlace();
+	if (!ImGui::TreeNodeEx("Kinds in This Place", ImGuiTreeNodeFlags_None, "Kinds in This Place: %s", place.name.empty() ? "?" : place.name.c_str()))
+		return;
+	std::array<int, static_cast<std::size_t>(Kind::Count)> count{}, projected{};
+	for (const auto& light : lights) {
+		++count[static_cast<std::size_t>(light.scene.kind)];
+		projected[static_cast<std::size_t>(light.scene.kind)] += light.scene.facts.projected ? 1 : 0;
+	}
+	const std::uint32_t off = registry.Switches().KindsOff(place.record);
+	if (ImGui::BeginTable("##kindshere", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit)) {
+		ImGui::TableSetupColumn("Off Here");
+		ImGui::TableSetupColumn("Kind");
+		ImGui::TableSetupColumn("Lights Now");
+		ImGui::TableSetupColumn("Not Affected (Shadow Map)");
+		ImGui::TableHeadersRow();
+		for (std::size_t k = 0; k < count.size(); ++k) {
+			const auto kind = static_cast<Kind>(k);
+			bool isOff = (off & LightKind::Switches::Bit(kind)) != 0;
+			if (!LightKind::SceneKind(kind) || (!count[k] && !isOff))
+				continue;
+			ImGui::TableNextRow();
+			ImGui::PushID(static_cast<int>(k));
+			ImGui::TableNextColumn();
+			ImGui::BeginDisabled(place.record.Empty());
+			if (ImGui::Checkbox("##off", &isOff))
+				registry.TurnKindHere(kind, isOff);
+			ImGui::EndDisabled();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(KindName(kind));
+			ImGui::TableNextColumn();
+			ImGui::Text("%d", count[k]);
+			ImGui::TableNextColumn();
+			ImGui::Text("%d", projected[k]);
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+	}
+	ImGui::TextWrapped("A place is one interior, or outdoors the whole world space (a walled city is one of its own).");
+	ImGui::TreePop();
+}
+
+bool LightEditor::Filter::Shows(const LightInfo& a_light) const
+{
+	const auto& facts = a_light.scene.facts;
+	const auto choice = [](int a_choice, bool a_value) { return a_choice == 0 || (a_choice == 1) == a_value; };
+	const float radius = facts.radius;
+	return (group == 0 || static_cast<int>(LightKind::GroupOf(a_light.scene.kind, facts.ownModel)) == group) &&
+	       (kind == 0 || static_cast<int>(a_light.scene.kind) == kind) && choice(followsSky, facts.followsSky) && choice(flickers, facts.flickers) &&
+	       choice(off, a_light.scene.why != Why::On && a_light.scene.why != Why::Waiting) && radius >= reach[0] && (reach[1] >= 4096.0f || radius <= reach[1]);
+}
+
+void LightEditor::DrawLights()
+{
+	if (!ImGui::TreeNodeEx("Lights Here"))
+		return;
+	auto& registry = Registry::Get();
+	ImGui::Combo("Group", &filter.group, kGroupNames.data(), static_cast<int>(kGroupNames.size()));
+	if (ImGui::BeginCombo("Kind", filter.kind ? kKindNames[filter.kind] : "All Kinds")) {
+		for (int k = 0; k < static_cast<int>(kKindNames.size()); ++k)
+			if (ImGui::Selectable(k ? kKindNames[k] : "All Kinds", filter.kind == k))
+				filter.kind = k;
+		ImGui::EndCombo();
+	}
+	ImGui::Combo("Follows the Sky", &filter.followsSky, "Any\0Yes\0No\0");
+	ImGui::Combo("Flickers", &filter.flickers, "Any\0Yes\0No\0");
+	ImGui::Combo("Turned Off", &filter.off, "Any\0Yes\0No\0");
+	ImGui::DragFloatRange2("Reach (Units)", &filter.reach[0], &filter.reach[1], 8.0f, 0.0f, 4096.0f, "%.0f", filter.reach[1] >= 4096.0f ? "no limit" : "%.0f");
+	int selectedSort = static_cast<int>(sortOption);
+	if (ImGui::Combo("Sort By", &selectedSort, SortOptionLabels, static_cast<int>(SortOption::Count)))
+		sortOption = static_cast<SortOption>(selectedSort);
+
+	static thread_local std::vector<const LightInfo*> rows;
+	rows.clear();
+	for (const auto& light : lights)
+		if (filter.Shows(light))
+			rows.push_back(&light);
+	ImGui::Text("%d of %d lights", static_cast<int>(rows.size()), static_cast<int>(lights.size()));
+
+	if (ImGui::BeginTable("##lights", 7, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX, { 0.0f, 320.0f })) {
+		ImGui::TableSetupScrollFreeze(0, 1);
+		for (const char* name : { "Off", "Light", "Kind", "Reach", "Distance", "Near It (Units)", "State" })
+			ImGui::TableSetupColumn(name);
+		ImGui::TableHeadersRow();
+		ImGuiListClipper clipper;
+		clipper.Begin(static_cast<int>(rows.size()));
+		while (clipper.Step()) {
+			for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+				const auto& light = *rows[i];
+				const auto& scene = light.scene;
+				ImGui::PushID(i);
+				ImGui::TableNextRow();
+				ImGui::TableNextColumn();
+				bool off = scene.listed || scene.byHand;
+				const bool single = LightKind::SingleKind(scene.kind);
+				ImGui::BeginDisabled(!off && (scene.facts.projected || !single));
+				if (ImGui::Checkbox("##off", &off))
+					registry.TurnLight(scene.light, off, light.name);
+				ImGui::EndDisabled();
+				if (scene.facts.projected)
+					Tip(kProjectedText);
+				else if (!single)
+					Tip("Gone too soon to turn off one by one: use Status Glow Brightness.");
+				else if (!scene.lasting)
+					Tip("Made for the moment (a spell, a script, something carried): off until it is gone, not saved.");
+				ImGui::TableNextColumn();
+				if (ImGui::Selectable(GetLightName(light).c_str(), light == selected, ImGuiSelectableFlags_None))
+					selected = light;
+				ImGui::TableNextColumn();
+				ImGui::TextUnformatted(KindName(scene));
+				ImGui::TableNextColumn();
+				ImGui::Text("%.0f", scene.facts.radius);
+				ImGui::TableNextColumn();
+				ImGui::Text("%.0f", light.distance);
+				ImGui::TableNextColumn();
+				ImGui::TextUnformatted(Nearest(scene.facts).c_str());
+				ImGui::TableNextColumn();
+				ImGui::TextUnformatted(scene.facts.projected && scene.why == Why::On ? (scene.listed ? "On: shadow map, listed" : "On: shadow map") : StateName(scene));
+				ImGui::PopID();
+			}
+		}
+		ImGui::EndTable();
+	}
+	ImGui::TreePop();
+}
+
+void LightEditor::DrawTurnedOff()
+{
+	auto& registry = Registry::Get();
+	const auto& switches = registry.Switches();
+	if (!ImGui::TreeNodeEx("Turned Off List", ImGuiTreeNodeFlags_None, "Turned Off: %d lights, %d kinds in a place", static_cast<int>(switches.lights.size()),
+			static_cast<int>(switches.scenes.size())))
+		return;
+	if (ImGui::Button("Turn All of These Back On"))
+		registry.EditSwitches([](auto& a_switches) {
+			a_switches.lights.clear();
+			a_switches.scenes.clear();
+		});
+	int gone = -1;
+	if (ImGui::BeginTable("##off", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollY, { 0.0f, 240.0f })) {
+		for (const char* name : { "", "Place", "Light", "Kind", "State" })
+			ImGui::TableSetupColumn(name);
+		ImGui::TableHeadersRow();
+		const auto row = [&](int a_index, const std::string& a_place, const std::string& a_name, Kind a_kind, const char* a_state) {
+			ImGui::PushID(a_index);
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			if (ImGui::SmallButton("Turn On"))
+				gone = a_index;
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(a_place.c_str());
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(a_name.c_str());
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(KindName(a_kind));
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(a_state);
+			ImGui::PopID();
+		};
+		int index = 0;
+		for (const auto& off : switches.scenes)
+			row(index++, off.sceneName, "all of this kind", off.kind, "");
+		for (const auto& off : switches.lights) {
+			using State = Registry::OffState;
+			const auto state = registry.StateOf(off);
+			row(index++, off.sceneName, off.name, off.kind,
+				state == State::Off       ? "off" :
+				state == State::Projected ? "on: it has a shadow map of the game now (not supported yet)" :
+				state == State::Elsewhere ? "not nearby" :
+				state == State::NotHere   ? "not found here (another lighting mod?): no effect" :
+				                            "not found (its plugin is not loaded): no effect");
+		}
+		ImGui::EndTable();
+	}
+	if (gone >= 0)
+		registry.EditSwitches([&](auto& a_switches) {
+			const int scenes = static_cast<int>(a_switches.scenes.size());
+			if (gone < scenes)
+				a_switches.scenes.erase(a_switches.scenes.begin() + gone);
+			else
+				a_switches.lights.erase(a_switches.lights.begin() + (gone - scenes));
+		});
+	ImGui::TreePop();
+}
+
+void LightEditor::DrawEditor()
+{
+	ImGui::SeparatorText("Light Editor");
 	ImGui::Checkbox("Enable Light Editor", &enabled);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text(
@@ -25,36 +331,14 @@ void LightEditor::DrawSettings()
 	ImGui::Separator();
 	ImGui::Spacing();
 
-	int selectedFilter = static_cast<int>(filterOption);
-	if (ImGui::Combo("Filter By", &selectedFilter, FilterOptionLabels, static_cast<int>(FilterOption::Count))) {
-		filterOption = static_cast<FilterOption>(selectedFilter);
-	}
-
-	int selectedSort = static_cast<int>(sortOption);
-	if (ImGui::Combo("Sort By", &selectedSort, SortOptionLabels, static_cast<int>(SortOption::Count))) {
-		sortOption = static_cast<SortOption>(selectedSort);
-	}
-
-	if (ImGui::BeginCombo("Lights", selected.isSelected ? GetLightName(selected).c_str() : "Select a light")) {
-		for (auto& light : lights) {
-			const auto displayName = GetLightName(light);
-			const bool isSelected = light == selected;
-
-			if (ImGui::Selectable(displayName.c_str(), isSelected))
-				selected = light;
-
-			if (isSelected)
-				ImGui::SetItemDefaultFocus();
-		}
-		ImGui::EndCombo();
-	}
-
-	ImGui::Spacing();
-	ImGui::Separator();
-	ImGui::Spacing();
-
-	if (!selected.isSelected)
+	if (!selected.isSelected) {
+		ImGui::TextWrapped("Select a light in Lights Here above to change it.");
 		return;
+	}
+	if (!selected.editable) {
+		ImGui::TextWrapped("%s: spot lights cannot be changed here.", GetLightName(selected).c_str());
+		return;
+	}
 
 	if (selected.isRef || selected.isAttached) {
 		ImGui::Text("Owner: 0x%08X | %s", selected.id, displayInfo.ownerEditorId.c_str());
@@ -128,7 +412,7 @@ void LightEditor::DrawSettings()
 	}
 }
 
-std::string LightEditor::GetLightName(LightInfo& lightInfo)
+std::string LightEditor::GetLightName(const LightInfo& lightInfo)
 {
 	if (lightInfo.isRef)
 		return fmt::format("0x{:08X} - {}", lightInfo.id, lightInfo.name.c_str());
@@ -139,7 +423,7 @@ std::string LightEditor::GetLightName(LightInfo& lightInfo)
 
 void LightEditor::GatherLights()
 {
-	if (!enabled || !Menu::GetSingleton()->ShouldSwallowInput())
+	if (!Menu::GetSingleton()->ShouldSwallowInput() || (!enabled && globals::state->frameCount - drawnFrame > 4u))
 		return;
 
 	if (waitFrames > 0) {
@@ -148,90 +432,56 @@ void LightEditor::GatherLights()
 	}
 
 	bool foundSelected = false;
+	lights.clear();
+	lightsAttached.clear();
+	const auto playerPos = RE::PlayerCharacter::GetSingleton()->GetPosition();
 
-	auto addLight = [&](const RE::NiPointer<RE::BSLight>& light) {
-		const auto bsLight = light.get();
-		if (!bsLight)
-			return;
+	static thread_local std::vector<Registry::SceneLight> sceneLights;
+	Registry::Get().SceneLights(sceneLights);
+	for (const auto& scene : sceneLights) {
+		auto* niLight = scene.niLight;
+		auto* refr = scene.owner;
+		if (refr && refr->IsDisabled())
+			continue;
 
-		const auto niLight = bsLight->light.get();
-		if (!niLight)
-			return;
-
-		LightInfo current;
+		LightInfo info;
+		info.scene = scene;
+		info.ptr = niLight;
 		RE::TESObjectLIGH* ligh = nullptr;
-
-		const auto runtimeData = ISLCommon::RuntimeLightDataExt::Get(niLight);
-		const auto refr = niLight->GetUserData();
 		if (refr) {
-			if (refr->IsDisabled())
-				return;
 			if (auto* objRef = refr->GetObjectReference()) {
 				if (objRef->GetFormType() == RE::FormType::Light)
 					ligh = objRef->As<RE::TESObjectLIGH>();
-				current.id = refr->GetFormID();
-				current.name = clib_util::editorID::get_editorID(objRef);
-				current.index = lightsAttached[refr]++;
+				info.id = refr->GetFormID();
+				info.name = clib_util::editorID::get_editorID(objRef);
+				info.index = lightsAttached[refr]++;
 			}
 		}
+		info.isRef = ligh != nullptr;
 
-		current.isRef = ligh != nullptr;
+		if (const auto formId = ISLCommon::RuntimeLightDataExt::Get(niLight)->lighFormId; !info.isRef && formId != 0)
+			if (auto* form = RE::TESForm::LookupByID(formId))
+				ligh = form->As<RE::TESObjectLIGH>();
 
-		if (!current.isRef && runtimeData->lighFormId != 0)
-			ligh = RE::TESForm::LookupByID(runtimeData->lighFormId)->As<RE::TESObjectLIGH>();
-
-		if (ligh && ligh->data.flags.any(RE::TES_LIGHT_FLAGS::kSpotlight, RE::TES_LIGHT_FLAGS::kSpotShadow))
-			return;
-
-		current.isOther = ligh == nullptr;
-		current.isAttached = refr && !current.isRef && !current.isOther;
-
-		const bool isRefMatch = current.isRef && filterOption == FilterOption::RefLights;
-		const bool isAttachedMatch = current.isAttached && filterOption == FilterOption::AttachedLights;
-		const bool isOtherMatch = current.isOther && filterOption == FilterOption::OtherLights;
-
-		if (!(isRefMatch || isAttachedMatch || isOtherMatch))
-			return;
-
-		if (current.isRef) {
-			current.position = refr->GetPosition();
-		} else if (current.isAttached) {
-			current.position = niLight->parent->world.translate;
+		info.editable = !(ligh && ligh->data.flags.any(RE::TES_LIGHT_FLAGS::kSpotlight, RE::TES_LIGHT_FLAGS::kSpotShadow));
+		info.isOther = ligh == nullptr;
+		info.isAttached = refr && !info.isRef && !info.isOther;
+		if (info.isRef) {
+			info.position = refr->GetPosition();
+		} else {
+			info.position = niLight->parent ? niLight->parent->world.translate : niLight->world.translate;
+			if (info.isOther)
+				info.name = niLight->name;
 		}
-		if (current.isOther) {
-			current.ptr = reinterpret_cast<void*>(niLight);
-			current.name = niLight->name;
-			current.position = niLight->parent->world.translate;
-			current.index = 0;
+		info.distance = info.position.GetDistance(playerPos);
+		info.isSelected = selected == info;
+		if (info.isSelected && !foundSelected) {
+			foundSelected = true;
+			selected = info;
+			if (enabled && info.editable)
+				UpdateSelectedLight(refr, ligh, niLight);
 		}
-
-		current.isSelected = selected == current;
-
-		lights.push_back(current);
-
-		if (!current.isSelected)
-			return;
-		selected = current;
-		foundSelected = true;
-		UpdateSelectedLight(refr, ligh, niLight);
-	};
-
-	lights.clear();
-	lightsAttached.clear();
-
-	const auto smState = globals::game::smState;
-	const auto shadowSceneNode = smState->shadowSceneNode[0];
-
-	const auto& activeLights = shadowSceneNode->GetRuntimeData().activeLights;
-
-	for (auto& light : activeLights) {
-		addLight(light);
-	}
-
-	const auto& activeShadowLights = shadowSceneNode->GetRuntimeData().activeShadowLights;
-
-	for (auto& light : activeShadowLights) {
-		addLight(light);
+		lights.push_back(std::move(info));
 	}
 
 	if (!foundSelected) {
@@ -316,18 +566,10 @@ void LightEditor::UpdateSelectedLight(RE::TESObjectREFR* refr, RE::TESObjectLIGH
 
 void LightEditor::SortLights()
 {
-	if (filterOption == FilterOption::OtherLights && (sortOption == SortOption::FormID || sortOption == SortOption::EditorID))
-		sortOption = SortOption::None;
-
 	switch (sortOption) {
 	case SortOption::Distance:
-		{
-			const auto playerPos = RE::PlayerCharacter::GetSingleton()->GetPosition();
-			std::ranges::sort(lights, [&](const LightInfo& a, const LightInfo& b) {
-				return a.position.GetSquaredDistance(playerPos) < b.position.GetSquaredDistance(playerPos);
-			});
-			break;
-		}
+		std::ranges::sort(lights, {}, &LightInfo::distance);
+		break;
 	case SortOption::FormID:
 		std::ranges::sort(lights, [](const LightInfo& a, const LightInfo& b) {
 			return (a.id * 10 + a.index) < (b.id * 10 + b.index);

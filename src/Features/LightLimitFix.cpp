@@ -466,6 +466,8 @@ void LightLimitFix::FillLightData(RE::BSLight* a_bsLight, RE::NiLight* a_niLight
 	}
 
 	o_light.fade *= Util::LightRegistry::Registry::EffectiveLodDimmer(a_bsLight);  // (53s) Keep Lit: Also Beyond Shadow Distance (else the engine's lodDimmer)
+	if (const float level = Util::LightRegistry::Get().UserLevel(a_bsLight); level != 1.0f)
+		o_light.fade *= level;  // turned off, fading, or dimmed by the user
 
 	if (a_bsLight->IsShadowLight()) {
 		auto* shadowLight = static_cast<RE::BSShadowLight*>(a_bsLight);

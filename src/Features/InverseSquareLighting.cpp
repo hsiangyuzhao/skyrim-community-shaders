@@ -2,6 +2,7 @@
 #include "Features/InverseSquareLighting/Common.h"
 #include "LightLimitFix.h"
 #include "LinearLighting.h"
+#include "Utils/LightRegistry.h"
 #include <DirectXPackedVector.h>
 #include <numbers>
 
@@ -40,6 +41,7 @@ void InverseSquareLighting::DrawSettings()
 
 void InverseSquareLighting::LoadSettings(json& o_json)
 {
+	Util::LightRegistry::Get().LoadSwitches(o_json);  // the lights turned off
 	// "Inverse Square Lighting": null in settings saved before 50c: the defaults.
 	if (o_json.is_object())
 		settings = o_json;
@@ -48,15 +50,18 @@ void InverseSquareLighting::LoadSettings(json& o_json)
 void InverseSquareLighting::SaveSettings(json& o_json)
 {
 	o_json = settings;
+	Util::LightRegistry::Get().SaveSwitches(o_json);
 }
 
 void InverseSquareLighting::RestoreDefaultSettings()
 {
 	settings = {};
+	Util::LightRegistry::Get().ResetSwitches();
 }
 
 void InverseSquareLighting::EarlyPrepass()
 {
+	Util::LightRegistry::Get().SetEditorSwitches(editor.enabled && editor.disableRegularLights, editor.enabled && editor.disableInvSqLights);
 	editor.GatherLights();
 }
 
@@ -103,8 +108,6 @@ void InverseSquareLighting::ProcessLight(LightLimitFix::LightData& light, RE::BS
 	}
 
 	const bool isInvSq = light.lightFlags.any(LightLimitFix::LightFlags::InverseSquare);
-	if (bsLight->pointLight && editor.enabled && ((isInvSq && editor.disableInvSqLights) || (!isInvSq && editor.disableRegularLights)))
-		light.lightFlags.set(LightLimitFix::LightFlags::Disabled);
 
 	if (bsLight->pointLight && isInvSq) {
 		const float intensity = runtimeData->fade * 4;
