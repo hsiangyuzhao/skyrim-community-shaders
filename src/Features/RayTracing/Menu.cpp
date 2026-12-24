@@ -598,7 +598,7 @@ void RayTracing::DrawObjectRows()
 			RtErrorLine("Sway in RT Shadows was switched off automatically", windOffReason);
 		ImGui::Unindent();
 	}
-	row("Cut-outs", settings.Cutouts, "Fences, grilles, banners and flags (moved by bones or not), hanging signs and other non-plant cut-outs, except of doors and loose items (Objects) (default: Shadow map).",
+	row("Cut-outs", settings.Cutouts, "Fences, grilles, banners and flags (moved by bones or not), hanging signs and other non-plant cut-outs; those of doors and loose items need Objects on Ray traced as well (default: Shadow map).",
 		"Ray traced: traced with their cut-out (the holes stay lit). (47h) Blended-only shapes with a fully opaque material (an arch, a trellis) are traced as cut-outs at half alpha.");
 	if ((settings.Cutouts || settings.Foliage != 0) && !LampCutouts(false))
 		ImGui::TextDisabled("Outdoors the point lights' rays pass through leaves and cut-outs (Point Lights: quality); the sun's and RT AO's do not.");
@@ -632,8 +632,8 @@ void RayTracing::DrawObjectRows()
 		ImGui::Checkbox("Characters: Sync Faces Every Frame", &settings.CharFaceSync);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On (default, 54m): the ray-traced copy of a face follows its expression and lip movement every frame it changes, so the");
-			ImGui::Text("  shadows and AO on lips, teeth and cheeks match the face you see while a character talks. For the player and for NPCs");
-			ImGui::Text("  traced with all their parts (nearby); farther NPCs keep the old, slower refresh. At most about 65,000 face vertices are");
+			ImGui::Text("  shadows and AO on lips, teeth and cheeks match the face you see while a character talks. For the player and for every");
+			ImGui::Text("  character the rays of the frame may meet, at any distance. At most about 65,000 face vertices are");
 			ImGui::Text("  sent per frame, nearest face first (a face that had to wait goes earlier next frame), so many talking NPCs cannot cause a");
 			ImGui::Text("  spike. Needs Character Refresh: Update in Place. Cost in F7: rt_ch_face_* columns.");
 			ImGui::Text("Off: 54l (a changed face is refreshed at most every 64 frames, one shape per frame).");
@@ -1079,7 +1079,6 @@ void RayTracing::DrawDiagnostics()
 		// (R3 - R8) The new rules' families (alphabetical: after Merged Skinning Status, before Ray Probe). Saved.
 		ImGui::SeparatorText("New Rules");
 		// (R6 - R8) alphabetical with R3 / R4 (Families.cpp)
-		DrawFamilyItem(Family::kBeyondLimit);
 		ImGui::Checkbox("New Rules: Clothing (R4)", &settings.NewRuleClothing);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: see-through clothing (nets, lace, blended fabric) of every character -- you, followers and NPCs -- lets light through by");
@@ -1299,13 +1298,14 @@ void RayTracing::DrawDiagnostics()
 			check.checked, static_cast<unsigned long long>(check.mismatchedTotal));
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::Text("Each ray-traced instance, exactly as handed to the GPU, must lie inside the bounds the game computed for its shapes. Details in the log.");
-		ImGui::TextColored(sc.missedConfirmed ? bad : good, "Missed casters: %u big shapes cast a shadow-map shadow inside the traced area but are not in the scene",
-			sc.missedConfirmed);
+		const std::uint32_t unanswered = sc.missedByReason[static_cast<int>(RayTracingScene::MissReason::NoAnswer)];
+		ImGui::TextColored(unanswered ? bad : good, "Self-check of the scene: %u shapes the game draws into the sun shadow map without an answer (should be 0); %u left out for a reason",
+			unanswered, sc.missedConfirmed - std::min(sc.missedConfirmed, unanswered));
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Shapes with a bound radius of %.0f units or more drawn into the sun shadow map inside the traced area.", RayTracingCasterFilter::kMissedMinRadius);
-			ImGui::Text("Counted once each, only after their cell finished capturing and their BLAS was built (%u were re-checked later).", sc.missedPending);
+			ImGui::Text("Every shape, characters' parts too, drawn into the sun shadow map inside the traced area (outdoors, with the sun up).");
+			ImGui::Text("Counted once each, a few per frame, when their cell is captured and their structure had its time to be built (%u were asked again later).", sc.missedPending);
 			ImGui::Text("Each distinct one is described in the log (8 per 10 s, 200 per session; characters and tree leaves are not).");
-			ImGui::Text("A reference its cell did not have when captured gets one recapture first (%u requested so far).", sc.missedRecaptures);
+			ImGui::Text("One the scene never met is taken once more before it counts.");
 		}
 		{
 			static constexpr const char* kDenoiserNames[] = { "Off", "Penumbra", "Penumbra", "DLSS RR", "NRD SIGMA" };
@@ -1468,7 +1468,7 @@ void RayTracing::DrawDiagnostics()
 				// (53p) Per Shape: every part of the tracked characters, traced or not and why (the shapes behind "Characters: RT vs Screen").
 				if (ImGui::TreeNodeEx("Per Shape")) {
 					characters.CompleteRecords();  // (S1.1 review SF1) the data class column
-					const auto shapeLines = characters.ShapeReport(backend);
+					const auto shapeLines = characters.ShapeReport();
 					if (ImGui::Button("Log Once")) {
 						logger::info("[RayTracing] (53p) Characters per shape ({} lines):", shapeLines.size());
 						for (const auto& line : shapeLines)
@@ -1507,8 +1507,8 @@ void RayTracing::DrawDiagnostics()
 				const auto& w = cpuWorst;
 				ImGui::Text("  avg / worst ms: scene %.2f / %.1f, characters %.2f / %.1f, instances %.2f / %.1f, missed casters %.2f / %.1f", a.scene, w.scene,
 					a.characters, w.characters, a.instances, w.instances, a.missed, w.missed);
-				ImGui::Text("  D3D12 record + submit %.2f / %.1f, D3D11 passes %.2f / %.1f, end of frame %.2f / %.1f; engine objects waiting to be dropped %u",
-					a.execute, w.execute, a.d3d11, w.d3d11, a.endFrame, w.endFrame, scene.GetFrameTimes().releasePending);
+				ImGui::Text("  D3D12 record + submit %.2f / %.1f, D3D11 passes %.2f / %.1f, end of frame %.2f / %.1f; engine objects waiting to be dropped %u; asking what the game draws now %.3f (last frame)",
+					a.execute, w.execute, a.d3d11, w.d3d11, a.endFrame, w.endFrame, scene.GetFrameTimes().releasePending, scene.GetFrameTimes().drawn);
 			}
 			ImGui::Text("Shadow map: %u casters handed to RT, %u draws left out last frame%s", RayTracingCasterFilter::RegisteredCount(),
 				RayTracingCasterFilter::SkippedLastFrame(), filterLatched ? "" : " (not active)");

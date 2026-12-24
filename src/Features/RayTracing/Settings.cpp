@@ -486,7 +486,6 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.NewRuleLightSelection = read("NewRuleLightSelection", defaults.NewRuleLightSelection);  // (R6 - R8)
 		settings.NewRuleFoliage = read("NewRuleFoliage", defaults.NewRuleFoliage);
 		settings.NewRuleFur = read("NewRuleFur", defaults.NewRuleFur);
-		settings.NewRuleCharactersBeyond = read("NewRuleCharactersBeyond", defaults.NewRuleCharactersBeyond);
 		settings.NewRuleFogThisFrame = read("NewRuleFogThisFrame", defaults.NewRuleFogThisFrame);
 		settings.NewRuleWaterThisFrame = read("NewRuleWaterThisFrame", defaults.NewRuleWaterThisFrame);
 		settings.SpeculativeLeafCoverage = read("SpeculativeLeafCoverage", defaults.SpeculativeLeafCoverage);
@@ -776,7 +775,6 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["NewRuleLightSelection"] = settings.NewRuleLightSelection;  // (R6 - R8)
 	o_json["NewRuleFoliage"] = settings.NewRuleFoliage;
 	o_json["NewRuleFur"] = settings.NewRuleFur;
-	o_json["NewRuleCharactersBeyond"] = settings.NewRuleCharactersBeyond;
 	o_json["NewRuleFogThisFrame"] = settings.NewRuleFogThisFrame;
 	o_json["NewRuleWaterThisFrame"] = settings.NewRuleWaterThisFrame;
 	o_json["SpeculativeLeafCoverage"] = settings.SpeculativeLeafCoverage;

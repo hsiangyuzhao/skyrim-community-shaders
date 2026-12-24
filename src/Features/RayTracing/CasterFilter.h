@@ -138,10 +138,8 @@ namespace RayTracingCasterFilter
 	/// Passes skipped during the last completed frame, and during the frame in progress.
 	[[nodiscard]] std::uint32_t SkippedLastFrame();
 
-	/// (45f) Self-check: distinct big geometries (bound radius >= kMissedMinRadius, whole bound
-	/// inside the rect) the engine drew into the sun cascades while they were not in the ray
+	/// (45f) Self-check: distinct geometries of any size (whole bound inside the rect) the engine drew into the sun cascades while they were not in the ray
 	/// tracer's scene. TakeMissed() hands over the ones not yet described (a few per frame).
-	inline constexpr float kMissedMinRadius = 256.0f;
 	[[nodiscard]] std::uint32_t MissedCount();
 	[[nodiscard]] std::vector<RE::NiPointer<RE::BSGeometry>> TakeMissed();
 	/// (45g) The scene could not judge this miss yet (its cell is still being captured, its BLAS is

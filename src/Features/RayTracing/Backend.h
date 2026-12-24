@@ -543,8 +543,8 @@ namespace RayTracingRT
 		// (53am) Window Beams: Softness From the Opening: kPointOpeningProbes probe records, then kPointOpenings opening records (one per
 		// source slot; RayTracingBeamOpening::Record), appended at record kPointOpeningProbeRecord (null = zeros: no probe, no opening).
 		const void* openings = nullptr;
-		// (R6 / R7, spec-r6-r8 0.2) The family header (record kPointHeaderRecord), the actor spheres and the stand-in capsules
-		// (RayTracingFamilies::kHeaderRecords records), appended after the opening records. Null = zeros: no family runs. Not in the pair
+		// (R6 / R7, spec-r6-r8 0.2) The family header (record kPointHeaderRecord), appended after the opening records.
+		// Null = zeros: no family runs. Not in the pair
 		// recording.
 		const void* families = nullptr;
 	};
@@ -580,16 +580,11 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kPointOpeningRecord = 131;       // (53am) TracePointLightsCS kOpeningRecordBase (+ the source slot)
 	inline constexpr std::uint32_t kPointOpenings = 64;             // (53am) one per source slot
 	static_assert(kPointPairRecord + kPointPairs == kPointOpeningProbeRecord && kPointOpeningProbeRecord + kPointOpeningProbes == kPointOpeningRecord);
-	// (R6 / R7, spec-r6-r8 0.2) After the opening records: the family header, kPointSpheres actor spheres (2 per record), kPointCapsuleRecords
-	// stand-in capsule records (2 capsules each). TracePointLightsCS / TraceHairCS / TraceFogCS: RayLibFamilies.hlsli (same numbers).
+	// (R6 / R7, spec-r6-r8 0.2) After the opening records: the family header. TracePointLightsCS: RayLibFamilies.hlsli (same number).
 	inline constexpr std::uint32_t kPointHeaderRecord = kPointOpeningRecord + kPointOpenings;  // 195
-	inline constexpr std::uint32_t kPointSphereRecord = kPointHeaderRecord + 1;               // 196
-	inline constexpr std::uint32_t kPointSphereRecords = 20;  // 40 actor spheres (16 traced + 4 reserve + 20 stand-ins)
-	inline constexpr std::uint32_t kPointCapsuleRecord = kPointSphereRecord + kPointSphereRecords;  // 216
-	inline constexpr std::uint32_t kPointCapsuleRecords = 256;  // 16 stand-ins x 32 capsules, 2 per record
-	inline constexpr std::uint32_t kPointFamilyRecords = 1 + kPointSphereRecords + kPointCapsuleRecords;
-	static_assert(kPointHeaderRecord == 195 && kPointCapsuleRecord == 216);
-	inline constexpr std::uint32_t kPointSourceBufferBytes = (kPointCapsuleRecord + kPointCapsuleRecords) * 64;  // (53am) + the opening probes / records (R6 / R7) + the family records
+	inline constexpr std::uint32_t kPointFamilyRecords = 1;
+	static_assert(kPointHeaderRecord == 195);
+	inline constexpr std::uint32_t kPointSourceBufferBytes = (kPointHeaderRecord + kPointFamilyRecords) * 64;  // (53am) + the opening probes / records (R6 / R7) + the family header
 
 	/// (49b) RT fog (TraceFogCS root constants b0, 48 DWORDs): the volumetric fog's near froxel grid seen from this frame's camera.
 	struct FogTraceConstants

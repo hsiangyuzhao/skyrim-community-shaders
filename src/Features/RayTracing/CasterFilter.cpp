@@ -177,7 +177,7 @@ namespace RayTracingCasterFilter
 		{
 			const auto& b = a_geometry->worldBound;
 			// A full queue leaves the geometry unmarked: it is noted again on a later frame.
-			if (!(b.radius >= kMissedMinRadius) || !InsideRect(b) || g_missed.size() >= kMissedSetLimit || g_missedQueue.size() >= kMissedQueueLimit)
+			if (!InsideRect(b) || g_missed.size() >= kMissedSetLimit || g_missedQueue.size() >= kMissedQueueLimit)
 				return;
 			if (!g_missed.insert(a_geometry).second)
 				return;

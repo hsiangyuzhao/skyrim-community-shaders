@@ -10,7 +10,6 @@ namespace
 	constexpr bool kBuilt[static_cast<std::size_t>(RayTracing::Family::kCount)] = {
 		true,   // R6 light selection: the producer (R6Producer), t57 U = 1, PointResolveCS
 		true,   // R7 fur shells: step 3 (Backend::ApplyAlphaRules kAlphaRuleFur)
-		false,  // R7 characters beyond the limit: step 6
 		true,   // R8 fog this frame: step 7
 		true,   // R8 water this frame: step 8
 		true,   // R7 foliage: step 2 (Backend::ApplyAlphaRules kAlphaRuleWorld; Q8 1024 copies)
@@ -22,12 +21,12 @@ const char* RayTracing::FamilyWhyNot(Family a_family) const
 	const auto f = static_cast<std::size_t>(a_family);
 	if (f >= static_cast<std::size_t>(Family::kCount))
 		return "unknown family";
-	const bool on[] = { settings.NewRuleLightSelection, settings.NewRuleFur, settings.NewRuleCharactersBeyond, settings.NewRuleFogThisFrame,
+	const bool on[] = { settings.NewRuleLightSelection, settings.NewRuleFur, settings.NewRuleFogThisFrame,
 		settings.NewRuleWaterThisFrame, settings.NewRuleFoliage };
 	if (!on[f])
 		return a_family == Family::kFogThisFrame ? "switched off (off by default until its in-game F7 check: fog_sync_gpu_ms and frame pacing)" : "switched off";
 	if (!kBuilt[f])
-		return a_family == Family::kBeyondLimit ? "not enabled: the capsule stand-ins (spec step 6) are not in this build" : "not in this build yet";
+		return "not in this build yet";
 	// (R8) What the producer needs at run time.
 	// (54o, unification audit 2026-12-19) The render gates (FogThisFrameWanted / WaterThisFrameWanted) also need Ray Tracing loaded and on.
 	if ((a_family == Family::kFogThisFrame || a_family == Family::kWaterThisFrame) && (!loaded || !settings.Enabled))
@@ -89,8 +88,6 @@ std::uint32_t RayTracing::FamilyBits() const
 	}
 	if (FamilyRuns(Family::kFoliage) || FamilyRuns(Family::kFur))
 		bits |= RayTracingFamilies::kFamFoliageFur;
-	if (FamilyRuns(Family::kBeyondLimit))
-		bits |= RayTracingFamilies::kFamBeyondLimit;
 	if (FamilyRuns(Family::kFogThisFrame))
 		bits |= RayTracingFamilies::kFamFogThisFrame;
 	if (FamilyRuns(Family::kWaterThisFrame))
@@ -100,9 +97,9 @@ std::uint32_t RayTracing::FamilyBits() const
 
 void RayTracing::DrawFamilyItem(Family a_family)
 {
-	static constexpr const char* kLabels[] = { "New Rules: Light Selection (R6)", "New Rules: Fur Shells (R7)", "New Rules: Characters Beyond the Limit (R7)",
+	static constexpr const char* kLabels[] = { "New Rules: Light Selection (R6)", "New Rules: Fur Shells (R7)",
 		"New Rules: Fog This Frame (R8)", "New Rules: Water This Frame (R8)", "New Rules: Foliage (R7)" };
-	bool* values[] = { &settings.NewRuleLightSelection, &settings.NewRuleFur, &settings.NewRuleCharactersBeyond, &settings.NewRuleFogThisFrame,
+	bool* values[] = { &settings.NewRuleLightSelection, &settings.NewRuleFur, &settings.NewRuleFogThisFrame,
 		&settings.NewRuleWaterThisFrame, &settings.NewRuleFoliage };
 	const auto f = static_cast<std::size_t>(a_family);
 	if (!kBuilt[f]) {
@@ -124,10 +121,6 @@ void RayTracing::DrawFamilyItem(Family a_family)
 		case Family::kFur:
 			ImGui::Text("On: fur is shadowed by the animal's body instead of its 16 - 32 fur layers (or by the innermost layer where no body lies");
 			ImGui::Text("  under it). Off: every fur layer is traced with the old rules.");
-			break;
-		case Family::kBeyondLimit:
-			ImGui::Text("On: characters past the 16 traced ones keep a shadow from simple capsules (the game's own ragdoll shapes), and a character");
-			ImGui::Text("  that is dropped or added fades over half a second. Off: their shadow disappears at once under lights other than the sun.");
 			break;
 		case Family::kFogThisFrame:
 			ImGui::Text("On: the fog's light shafts use this frame's shadows (no one-frame lag behind moving torches), and a light past the four the");

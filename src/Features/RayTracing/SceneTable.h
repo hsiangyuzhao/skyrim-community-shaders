@@ -88,6 +88,7 @@ namespace RayTracingSceneTable
 		// limits
 		Budget,
 		// now
+		HiddenInChunk,
 		NotSeen,
 		Building,
 		HeldBack,
@@ -107,7 +108,7 @@ namespace RayTracingSceneTable
 		"alpha-tested plant with Foliage on the shadow map", "alpha-tested with Cut-outs on the shadow map", "hair with Hair on the shadow map", "physics part (HDT) with physics parts off",
 		"alpha-tested with alpha-tested casters off", "a character, and Characters is on the shadow map", "hidden node", "inactive child of a switch node", "alpha-tested, its texture or texture coordinates cannot be read", "no CPU copy of its vertices / indices",
 		"geometry type not supported", "bad data (index / bone out of range, unknown vertex layout)", "a drawn vertex hangs on a bone that is not there", "placement (skinned vertices outside the game's bounds)",
-		"alpha texture / record failed", "no room in the ray-traced scene's memory budget", "not met by the scene (its cell is not captured)",
+		"alpha texture / record failed", "no room in the ray-traced scene's memory budget", "hidden since its cell was captured (still in the cell's chunk until the cell is captured anew)", "not met by the scene (its cell is not captured)",
 		"its acceleration structure or texture is being built", "ready, waiting for the area's hand-off", "left to the shadow map by Objects in Ray Tracing",
 		"a part of a far character that keeps its body only", "skeleton not where its character is", "its bones could not be read this frame", "the player in first person, set to the shadow map", "moved by bones, and the skinning is not running", "terrain: reflections alone meet it" };
 	static_assert(std::size(kWhyText) == static_cast<std::size_t>(Why::Count));
@@ -245,8 +246,9 @@ namespace RayTracingSceneTable
 		std::uint8_t alphaThreshold = 0;
 		float radius = 0.0f;          // its world bound's (the edges rule alone reads it)
 	};
-	/// Everything outside a shape that decides where it goes: the user's switches (Objects in Ray Tracing) and what has been switched off (no driver
-	/// support, a fault).
+	/// What decides for whole kinds of shapes where they go: the user's switches (Objects in Ray Tracing) and what has been switched off (no driver support, a
+	/// fault). Not here: what is true of one character on one frame (first person, a skeleton not at its place, a far one's parts: Characters::Update), nor
+	/// what the game does not draw now (NotDrawn).
 	struct State
 	{
 		bool buildings = true, objects = true, trees = false;
@@ -416,7 +418,7 @@ namespace RayTracingSceneTable
 	/// A character's alpha-tested layer that coincides with an opaque part of the same character (Characters::OverlayOf).
 	[[nodiscard]] constexpr Answer OverlayAnswer() { return Left(Class::Overlay); }
 
-	/// Not drawn now, whatever its class: hidden (itself or a node above it), or under the child a switch node does not draw. The scene holds a shape of an
+	/// THE rule whether the game draws a shape now, whatever its class (SceneWalk.h finds the two facts, from above and from below). Not drawn: hidden (itself or a node above it), or under the child a switch node does not draw. The scene holds a shape of an
 	/// undrawn child all the same (the game can show it at any time); None: drawn.
 	[[nodiscard]] constexpr Why NotDrawn(bool a_hidden, bool a_inactive) { return a_hidden ? Why::Hidden : a_inactive ? Why::InactiveBranch : Why::None; }
 
@@ -605,7 +607,8 @@ namespace RayTracingSceneTable
 	{
 		switch (a_standing.why) {
 		case Why::NotSeen:
-		case Why::Hidden:  // the game draws it: these two are not true of it
+		case Why::Hidden:  // the game draws it: these three are not true of it
+		case Why::HiddenInChunk:
 		case Why::InactiveBranch:
 		case Why::Building:
 		case Why::HeldBack:
@@ -712,4 +715,19 @@ namespace RayTracingSceneTable
 	};
 	/// The plugin's one roll.
 	[[nodiscard]] Roll& TheRoll();
+
+	/// Each frame, the entry of a shape its holder has captured: traced while the holder has it ready (a_waits: None) and the game draws it (a_away: None),
+	/// else the reason. io_traced: whether this holder traces it.
+	inline void Keep(Roll& a_roll, Roll::Id a_shape, std::uint8_t a_also, Why a_away, Why a_waits, bool& io_traced)
+	{
+		const Why why = a_away != Why::None ? a_away : a_waits;
+		if (why == Why::None) {
+			if (!io_traced)
+				a_roll.Trace(a_shape, a_also);
+		} else if (io_traced)
+			a_roll.Untrace(a_shape, why);
+		else
+			a_roll.Set(a_shape, why);
+		io_traced = why == Why::None;
+	}
 }

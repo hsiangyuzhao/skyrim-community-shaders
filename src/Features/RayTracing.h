@@ -639,14 +639,13 @@ public:
 		bool NewRuleHair = false;
 		bool NewRuleClothing = false;
 		// (R6 / R7 / R8, specs\spec-r6-r8.md 0.1) The rule stage D2 families. Diagnostics > New Rules: NewRuleLightSelection "New Rules: Light Selection (R6)", NewRuleFoliage "New Rules:
-		//   Foliage (R7)" (default off, D9-49: until the 1024 copies pass the picture gate), NewRuleFur "New Rules: Fur Shells (R7)", NewRuleCharactersBeyond "New Rules: Characters Beyond the Limit (R7)", NewRuleFogThisFrame "New Rules: Fog This
+		//   Foliage (R7)" (default off, D9-49: until the 1024 copies pass the picture gate), NewRuleFur "New Rules: Fur Shells (R7)", NewRuleFogThisFrame "New Rules: Fog This
 		//   Frame (R8)", NewRuleWaterThisFrame "New Rules: Water This Frame (R8)". Diagnostics > Speculative (off): SpeculativeLeafCoverage "Speculative:
 		//   Keep Leaf Coverage at Distance" (3.1, Castano), SpeculativeSplitRemainder "Speculative: Split Bright and Dim Remainder" (2.5).
 		//   Each family runs alone; RayTracing::FamilyWhyNot says whether it runs and why not.
 		bool NewRuleLightSelection = false;  // (54m) default off: the fixed R6 still leaves large hard regions vs R1 (BluePalace 4.9 %) and more remainder flicker than R1; A/B only
 		bool NewRuleFoliage = false;
 		bool NewRuleFur = false;  // (D9-55) default off: no capture has fur and no cited precedent; an A/B switch only
-		bool NewRuleCharactersBeyond = true;
 		bool NewRuleFogThisFrame = false;  // (D2 cost audit, R8) off until the in-game F7 check (fog_sync_gpu_ms, frame pacing); A/B switch
 		bool NewRuleWaterThisFrame = true;
 		bool SpeculativeLeafCoverage = false;
@@ -1209,7 +1208,6 @@ public:
 	{
 		kLightSelection,  // R6 "New Rules: Light Selection (R6)"
 		kFur,             // R7 "New Rules: Fur Shells (R7)" (3.2)
-		kBeyondLimit,     // R7 "New Rules: Characters Beyond the Limit (R7)"
 		kFogThisFrame,    // R8 "New Rules: Fog This Frame (R8)"
 		kWaterThisFrame,  // R8 "New Rules: Water This Frame (R8)"
 		kFoliage,         // R7 "New Rules: Foliage (R7)" (3.1; split from Fur Shells, D9-49: default off)
@@ -1805,7 +1803,7 @@ private:
 	std::array<RayTracingPointLights::GpuSource, RayTracingPointLights::kPairRays> pointPairs{};
 	std::uint64_t pairEpoch = 0;
 	// (R6, specs\spec-r6-r8.md 2) New Rules: Light Selection: the producer (R6Producer.h), this frame's group-only records (Backend kPointGroupRecord,
-	// in PointLightInput::pairs while it runs), the family header and records (Backend kPointHeaderRecord, PointLightInput::families; zeros = no
+	// in PointLightInput::pairs while it runs), the family header (Backend kPointHeaderRecord, PointLightInput::families; zeros = no
 	// family), whether it produced this frame's table, why not (a runtime reason for the status line; null = none), its resolve pass (PointResolveCS:
 	// the blended slot values Lighting, PointMaskCS and the effect draws read; the denoiser keeps its own history) and the F7 counters.
 	RayTracingR6::Producer pointR6;

@@ -6466,7 +6466,7 @@ namespace RayTracingRT
 				else
 					std::memset(dst, 0, (kPointOpeningProbes + kPointOpenings) * 64);
 			}
-			// (R6 / R7) The family header, spheres and capsules, every frame (zero = no family).
+			// (R6 / R7) The family header, every frame (zero = no family).
 			if (a_input.pointLights->sourceBytes <= kPointHeaderRecord * 64) {
 				auto* dst = static_cast<std::byte*>(context.pointMapped) + kPointHeaderRecord * 64;
 				if (a_input.pointLights->families)

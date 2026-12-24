@@ -168,6 +168,11 @@ namespace
 				const auto answer = Judge(shape.facts, { kind == "cell" ? Follow::Baked : kind == "tree" ? Follow::Plant : Follow::Movable }, on, shape.reads);
 				if (GameCasts(shape))
 					met(answer);
+				const bool noCast = !(shape.facts.shaderFlags & F::kCastShadows);
+				if (answer.Traced() && noCast)
+					Fail(dir + " " + s.value("shape", "") + ": traced, and it casts no shadows");
+				if (GameCasts(shape) && !answer.Traced() && !noCast && on.cutouts && on.foliage && on.trees)
+					Fail(dir + " " + s.value("shape", "") + ": the game casts it, every switch is on, and it is left out: " + T::Text(answer.why));
 				if (answer.Traced() != (answer.why == Why::None))
 					Fail("an answer neither traced nor with a reason");
 				const std::string now = answer.Traced() ? (answer.Cutout() ? "traced, cut-out" : "traced, solid") : T::Text(answer.why);
@@ -331,19 +336,27 @@ namespace
 			kHair = 16,
 			kCape = 32,
 			kFace = 64,
-			kBig = 128
+			kBig = 128,
+			kTwoSided = 256,
+			kMask = 512,
+			kBoard = 1024,
+			kNoCast = 2048,
+			kUnread = 4096,
+			kTiny = 8192
 		};
 		auto add = [&](const char* a_name, T::Kind a_owner, int a_what) {
 			Object o{ a_name, a_owner, {}, {} };
 			o.facts.type = T::GeometryType::kTriShape;
 			o.facts.lighting = true;
-			o.facts.shaderFlags = F::kCastShadows | ((a_what & kBones) ? F::kSkinned : 0);
+			o.facts.shaderFlags = ((a_what & kNoCast) ? 0 : F::kCastShadows) | ((a_what & kBones) ? F::kSkinned : 0) | ((a_what & kTwoSided) ? F::kTwoSided : 0);
 			o.facts.skinned = (a_what & kBones) != 0;
 			o.facts.alphaTest = (a_what & kTest) != 0;
 			o.facts.alphaBlend = (a_what & kBlend) != 0;
 			o.facts.alphaThreshold = 100;
-			o.facts.radius = (a_what & kBig) ? 300.0f : 60.0f;
-			o.reads.readable = true;
+			o.facts.radius = (a_what & kBig) ? 300.0f : (a_what & kTiny) ? 6.0f : 60.0f;
+			o.reads.readable = !(a_what & kUnread);
+			o.reads.mask = (a_what & kMask) != 0;
+			o.reads.billboard = (a_what & kBoard) != 0;
 			o.reads.plant = (a_what & kLeaf) != 0;
 			o.reads.hair = (a_what & kHair) != 0;
 			o.reads.physics = (a_what & kCape) != 0;
@@ -373,6 +386,15 @@ namespace
 		add("cape", person, kBones | kCape);
 		add("eyes", person, kBones | kTest | kFace);
 		add("sword", person, 0);
+		add("tiny cut-out", baked, kTest | kTiny);
+		add("two-sided grille", baked, kTest | kBig | kTwoSided);
+		add("window mask", baked, kTest | kMask);
+		add("facing the camera", baked, kBoard);
+		add("... on a person", person, kBones | kBoard);
+		add("no-shadow floor", baked, kNoCast);
+		add("no-shadow part", person, kBones | kNoCast);
+		add("cut-out unread", baked, kTest | kUnread);
+		add("leaves unread", plant, kTest | kLeaf | kUnread);
 		return out;
 	}
 
@@ -380,7 +402,7 @@ namespace
 	void Matrix()
 	{
 		const std::map<std::string, Why> reasons = { { "Kind", Why::KindOff }, { "Leaf", Why::PlantsOff }, { "Cut", Why::CutoutsOff }, { "Blend", Why::Blended },
-			{ "Hair", Why::HairOff }, { "Cape", Why::PhysicsOff }, { "ChCut", Why::CharacterCutoutsOff }, { "Face", Why::FacePart }, { "Skin", Why::SkinningOff },
+			{ "Hair", Why::HairOff }, { "Cape", Why::PhysicsOff }, { "ChCut", Why::CharacterCutoutsOff }, { "Face", Why::FacePart }, { "Skin", Why::SkinningOff }, { "Board", Why::Billboard }, { "NoCast", Why::NoCastFlag }, { "Unread", Why::CutoutUnread },
 #if defined(TABLE_21E)
 			{ "Chars", Why::Count }
 #else
@@ -401,25 +423,26 @@ namespace
 			State on;
 			const char* expected;
 		};
-		//                                        wall tile sign cut  door gril trnk trnB leaf lefB ivy  fenc bann chain flag trel | body trim hair cape eyes sword
+		//                                        wall tile sign cut  door gril trnk trnB leaf lefB ivy  fenc bann chain flag trel | body trim hair cape eyes sword | tiny 2side mask board pboard nocast pnocast unread unreadleaf
 		const Line lines[] = {
-			{ "everything on", all, "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Tp Tp Tp Tp Face Tp" },
-			{ "Buildings off", with([](State& s) { s.buildings = false; }), "Kind Tf Kind Tf Tf Tf T T T T T Tf Tf Kind Tf Tf Tp Tp Tp Tp Face Tp" },
-			{ "Objects off", with([](State& s) { s.objects = false; }), "Tf Tf Tf Tf Kind Kind T T T T T Tf Tf Tf Kind Tf Tp Tp Tp Tp Face Tp" },
-			{ "plants: shadow map", with([](State& s) { s.trees = s.foliage = false; }), "Tf Tf Tf Tf Tf Tf Kind Kind Leaf Leaf Leaf Tf Tf Tf Tf Tf Tp Tp Tp Tp Face Tp" },
-			{ "plants: trunks only", with([](State& s) { s.foliage = false; }), "Tf Tf Tf Tf Tf Tf T T Leaf Leaf Leaf Tf Tf Tf Tf Tf Tp Tp Tp Tp Face Tp" },
-			{ "plants: both", with([](State& s) { s.foliageBoth = true; }), "Tf Tf Tf Tf Tf Tf T T Tc Tc Tc Tf Tf Tf Tf Tf Tp Tp Tp Tp Face Tp" },
-			{ "Cut-outs off", with([](State& s) { s.cutouts = false; }), "Tf Tf Tf Cut Tf Cut T T T T T Cut Cut Tf Cut Blend Tp Tp Tp Tp Face Tp" },
-			{ "Cut-outs, Buildings off", with([](State& s) { s.cutouts = s.buildings = false; }), "Kind Kind Kind Cut Tf Cut T T T T T Cut Cut Kind Cut Blend Tp Tp Tp Tp Face Tp" },
-			{ "Characters off", with([](State& s) { s.characters = false; }), "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Chars Chars Chars Chars Chars Chars" },
-			{ "no skinning", with([](State& s) { s.skinning = false; }), "Tf Tf Tf Tf Tf Tf T Skin T Skin T Tf Skin Skin Skin Tf Skin Skin Skin Skin Skin Skin" },
-			{ "no skinning, Characters off", with([](State& s) { s.skinning = s.characters = false; }), "Tf Tf Tf Tf Tf Tf T Skin T Skin T Tf Skin Skin Skin Tf Skin Skin Skin Skin Skin Skin" },
-			{ "cut-out fault", with([](State& s) { s.foliage = s.cutouts = s.characterCutouts = false; }), "Tf Tf Tf Cut Tf Cut T T Leaf Leaf Leaf Cut Cut Tf Cut Blend Tp ChCut ChCut Tp ChCut Tp" },
-			{ "Hair off", with([](State& s) { s.hair = false; }), "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Tp Tp Hair Tp Face Tp" },
-			{ "Physics parts off", with([](State& s) { s.physics = false; }), "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Tp Tp Tp Cape Face Tp" },
-			{ "tiny face parts kept", with([](State& s) { s.dropFaceParts = false; }), "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Tp Tp Tp Tp Tp Tp" },
+			{ "everything on", all, "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Tp Tp Tp Tp Face Tp Tf Tf Tf Board Board NoCast NoCast Unread Unread" },
+			{ "Buildings off", with([](State& s) { s.buildings = false; }), "Kind Tf Kind Tf Tf Tf T T T T T Tf Tf Kind Tf Tf Tp Tp Tp Tp Face Tp Tf Tf Tf Board Board NoCast NoCast Unread Unread" },
+			{ "Objects off", with([](State& s) { s.objects = false; }), "Tf Tf Tf Tf Kind Kind T T T T T Tf Tf Tf Kind Tf Tp Tp Tp Tp Face Tp Tf Tf Tf Board Board NoCast NoCast Unread Unread" },
+			{ "plants: shadow map", with([](State& s) { s.trees = s.foliage = false; }), "Tf Tf Tf Tf Tf Tf Kind Kind Leaf Leaf Leaf Tf Tf Tf Tf Tf Tp Tp Tp Tp Face Tp Tf Tf Tf Board Board NoCast NoCast Unread Leaf" },
+			{ "plants: trunks only", with([](State& s) { s.foliage = false; }), "Tf Tf Tf Tf Tf Tf T T Leaf Leaf Leaf Tf Tf Tf Tf Tf Tp Tp Tp Tp Face Tp Tf Tf Tf Board Board NoCast NoCast Unread Leaf" },
+			{ "plants: both", with([](State& s) { s.foliageBoth = true; }), "Tf Tf Tf Tf Tf Tf T T Tc Tc Tc Tf Tf Tf Tf Tf Tp Tp Tp Tp Face Tp Tf Tf Tf Board Board NoCast NoCast Unread Unread" },
+			{ "Cut-outs off", with([](State& s) { s.cutouts = false; }), "Tf Tf Tf Cut Tf Cut T T T T T Cut Cut Tf Cut Blend Tp Tp Tp Tp Face Tp Cut Cut Cut Board Board NoCast NoCast Cut Unread" },
+			{ "Cut-outs off, indoors", with([](State& s) { s.cutouts = false; s.windowMasks = true; }), "Tf Tf Tf Cut Tf Cut T T T T T Cut Cut Tf Cut Blend Tp Tp Tp Tp Face Tp Cut Cut Tf Board Board NoCast NoCast Cut Unread" },
+			{ "Cut-outs, Buildings off", with([](State& s) { s.cutouts = s.buildings = false; }), "Kind Kind Kind Cut Tf Cut T T T T T Cut Cut Kind Cut Blend Tp Tp Tp Tp Face Tp Cut Cut Cut Board Board NoCast NoCast Cut Unread" },
+			{ "Characters off", with([](State& s) { s.characters = false; }), "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Chars Chars Chars Chars Chars Chars Tf Tf Tf Board Chars NoCast Chars Unread Unread" },
+			{ "no skinning", with([](State& s) { s.skinning = false; }), "Tf Tf Tf Tf Tf Tf T Skin T Skin T Tf Skin Skin Skin Tf Skin Skin Skin Skin Skin Skin Tf Tf Tf Board Skin NoCast Skin Unread Unread" },
+			{ "no skinning, Characters off", with([](State& s) { s.skinning = s.characters = false; }), "Tf Tf Tf Tf Tf Tf T Skin T Skin T Tf Skin Skin Skin Tf Skin Skin Skin Skin Skin Skin Tf Tf Tf Board Skin NoCast Skin Unread Unread" },
+			{ "cut-out fault", with([](State& s) { s.foliage = s.cutouts = s.characterCutouts = false; }), "Tf Tf Tf Cut Tf Cut T T Leaf Leaf Leaf Cut Cut Tf Cut Blend Tp ChCut ChCut Tp ChCut Tp Cut Cut Cut Board Board NoCast NoCast Cut Leaf" },
+			{ "Hair off", with([](State& s) { s.hair = false; }), "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Tp Tp Hair Tp Face Tp Tf Tf Tf Board Board NoCast NoCast Unread Unread" },
+			{ "Physics parts off", with([](State& s) { s.physics = false; }), "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Tp Tp Tp Cape Face Tp Tf Tf Tf Board Board NoCast NoCast Unread Unread" },
+			{ "tiny face parts kept", with([](State& s) { s.dropFaceParts = false; }), "Tf Tf Tf Tf Tf Tf T T T T T Tf Tf Tf Tf Tf Tp Tp Tp Tp Tp Tp Tf Tf Tf Board Board NoCast NoCast Unread Unread" },
 			{ "everything off", with([](State& s) { s = State{}; s.buildings = s.objects = s.characters = false; }),
-				"Kind Kind Kind Cut Kind Cut Kind Kind Leaf Leaf Leaf Cut Cut Kind Cut Blend Chars Chars Chars Chars Chars Chars" },
+				"Kind Kind Kind Cut Kind Cut Kind Kind Leaf Leaf Leaf Cut Cut Kind Cut Blend Chars Chars Chars Chars Chars Chars Cut Cut Cut Board Chars NoCast Chars Cut Leaf" },
 		};
 		int cells = 0, wrong = 0, unanswered = 0;
 		for (const auto& line : lines) {
@@ -522,6 +545,65 @@ namespace
 #endif
 	}
 
+	/// How a reference's shapes follow it, for every form type.
+	void Follows()
+	{
+		const std::map<int, Follow> known = { { 0x1C, Follow::Baked }, { 0x22, Follow::Baked }, { 0x28, Follow::Baked }, { 0x2B, Follow::Actor }, { 0x26, Follow::Plant }, { 0x27, Follow::Plant },
+			{ 0x17, Follow::Item }, { 0x1A, Follow::Item }, { 0x1B, Follow::Item }, { 0x1E, Follow::Item }, { 0x20, Follow::Item }, { 0x21, Follow::Item }, { 0x29, Follow::Item }, { 0x2A, Follow::Item },
+			{ 0x2D, Follow::Item }, { 0x2E, Follow::Item }, { 0x30, Follow::Item }, { 0x34, Follow::Item } };
+		for (int type = 0; type < 256; ++type) {
+			const auto it = known.find(type);
+			if (T::FollowOf(static_cast<std::uint8_t>(type)) != (it != known.end() ? it->second : Follow::Movable))
+				Fail("form type " + std::to_string(type) + " follows its reference in another way");
+		}
+	}
+
+	/// Which rays meet what: the table's columns, the instance masks, the masks of every kind of ray in every kind of frame, and how far the kinds reach.
+	void Masks()
+	{
+		namespace M = T::Mask;
+		namespace R = RayTracingRelevance;
+		const std::set<Class> all = { Class::Solid, Class::SolidEdges, Class::Cutout, Class::PlantCutout, Class::WindowMask, Class::BlendCutout, Class::Body, Class::BodyCutout, Class::Skin, Class::SkinCutout };
+		for (const auto& row : T::kSceneTable) {
+			const bool every = all.contains(row.cls), land = row.cls == Class::Land;
+			if (row.sun != every || row.lamps != every || row.ambient != every || row.reflection != (every || land))
+				Fail("table: another ray stops at class " + std::to_string(static_cast<int>(row.cls)));
+			for (const bool npc : { false, true }) {
+				const bool person = row.cls == Class::Body || row.cls == Class::BodyCutout;
+				if (T::MaskOf(row.cls, npc) != (person ? (npc ? 0x04u : 0x02u) : every ? 0x01u : land ? 0x08u : 0x00u))
+					Fail("mask: class " + std::to_string(static_cast<int>(row.cls)) + (npc ? " of an NPC" : ""));
+			}
+		}
+		const std::map<R::Rays, int> reach = { { R::Rays::Sun, R::kNear | R::kToSun }, { R::Rays::Lamps, R::kNear | R::kToLamps }, { R::Rays::Ambient, R::kNear }, { R::Rays::Reflection, R::kAnywhere },
+			{ R::Rays::Hair, R::kNear | R::kToSun | R::kToLamps }, { R::Rays::Fog, R::kToSun | R::kToLamps } };
+		for (const auto& kind : R::kRayKinds)
+			if (kind.reach != reach.at(kind.rays))
+				Fail(std::string("reach: ") + kind.shader);
+		for (int bits = 0; bits < 64; ++bits) {
+			const bool sun = bits & 1, lamps = bits & 2, ambient = bits & 4, reflect = bits & 8, people = bits & 16, player = bits & 32;
+			const auto masks = R::MasksOf({ sun, lamps, ambient, reflect, people, player });
+			const std::uint32_t expected[] = { sun ? 7u : 0u, lamps ? 7u : 0u, ambient ? 7u : 0u, reflect ? 9u | (people ? 4u | (player ? 2u : 0u) : 0u) : 0u, sun || lamps ? 7u : 0u, sun || lamps ? 7u : 0u };
+			for (std::size_t k = 0; k < std::size(expected); ++k)
+				if (masks[k] != expected[k])
+					Fail("rays of frame " + std::to_string(bits) + ": kind " + std::to_string(k));
+		}
+	}
+
+	/// What each reason means to somebody who sees the game draw the shape.
+	void Verdicts()
+	{
+#if !defined(TABLE_21E)
+		const std::set<Why> open = { Why::NotSeen, Why::Hidden, Why::HiddenInChunk, Why::InactiveBranch, Why::Building, Why::HeldBack };
+		for (int why = 0; why < static_cast<int>(Why::Count); ++why)
+			for (const bool changing : { false, true }) {
+				T::Standing standing;
+				standing.why = static_cast<Why>(why);
+				if (T::VerdictOf(standing, changing) != (!open.contains(standing.why) ? T::Verdict::Answered : changing ? T::Verdict::Pending : T::Verdict::Unanswered))
+					Fail(std::string("verdict: '") + T::Text(standing.why) + "'");
+			}
+#endif
+	}
+
 	/// Markers of the editor: the game hides them (SkyrimSE 1401D17D0), and hidden is a reason of its own, whatever the shape.
 	void NotDrawn()
 	{
@@ -550,6 +632,12 @@ namespace
 		};
 		if (value("kSceneMask") != T::Mask::kWorld || value("kCharacterMasks") != (T::Mask::kPlayer | T::Mask::kNpc) || value("kNpcMask") != T::Mask::kNpc)
 			Fail("shaders: RayLibConstants.hlsli has other instance masks than SceneTable.h");
+		// Every instance mask written as a number in a shader, by its name (words, not meaning: a mask written another way is not found).
+		const std::map<std::string, std::uint32_t> literals = { { "TraceAOCS g_aoCharMask", 0x06 }, { "TraceFogCS kSunMask", 0xF7 }, { "TraceHairCS g_recvMask", 0x06 }, { "TracePointLightsCS RL_MASK", 0xF7 },
+			{ "TraceReflectCS kTerrainMask", T::Mask::kReflectionOnly }, { "TraceShadowsCS kCharacterMask", T::Mask::kPlayer }, { "TraceShadowsCS kAllCharacters", T::Mask::kPlayer | T::Mask::kNpc },
+			{ "TraceShadowsCS RT_SCENE_MASK", 0xF7 }, { "TraceShadowsCS RL_MASK", 0xF7 } };
+		std::map<std::string, std::uint32_t> found;
+		const std::regex literal("(?:static (?:const )?uint |define +)(\\w*(?:[mM]ask|MASK|kAllCharacters)\\w*) *=? *0x([0-9A-Fa-f]+)");
 		std::set<std::string> named, traces;
 		for (const auto& kind : RayTracingRelevance::kRayKinds)
 			named.insert(kind.shader);
@@ -562,7 +650,11 @@ namespace
 			if (std::regex_search(code, std::regex("TraceRayInline|RayLib\\w*\\.(hlsli|inl)|Visibility\\.hlsli")) &&
 				std::regex_search(code, std::regex("RaytracingAccelerationStructure|TraceRayInline|LightVisibility|ClosestHit")))
 				traces.insert(name);
+			for (auto it = std::sregex_iterator(code.begin(), code.end(), literal); it != std::sregex_iterator(); ++it)
+				found[name + " " + (*it)[1].str()] = static_cast<std::uint32_t>(std::stoul((*it)[2].str(), nullptr, 16));
 		}
+		if (found != literals)
+			Fail("shaders: an instance mask written in a trace shader is not the table's");
 		if (traces.empty() || named != traces)
 			Fail("shaders: the shaders that trace the scene are not those of kRayKinds");
 		std::printf("shaders: %zu trace the scene\n", traces.size());
@@ -587,6 +679,9 @@ int main(int argc, char** argv)
 	Rows();
 	Rolls();
 	Matrix();
+	Follows();
+	Masks();
+	Verdicts();
 	Lamps();
 	NotDrawn();
 	Shaders(argc > 1 ? argv[1] : ".");

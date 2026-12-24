@@ -565,19 +565,12 @@ namespace RayTracingCharacters
 			}
 		}
 
-		/// (46m) A known shape is still drawn under its actor's root: attached all the way up to it, nothing hidden on the way
-		/// (the player's third-person root may be hidden: Enumerate's rule). SEH: a detached part's former parents may be gone.
-		bool Attached(RE::NiAVObject* a_geometry, RE::NiAVObject* a_root, bool a_player)
+		/// (46m) A known shape is still drawn under its actor's root (SceneWalk.h Drawn; the player's third-person root may be hidden: Enumerate's rule).
+		/// SEH: a detached part's former parents may be gone.
+		bool StillDrawn(RayTracingSceneWalk::Drawn& io_drawn, const RE::NiAVObject* a_geometry, const RE::NiAVObject* a_root, bool a_player)
 		{
 			__try {
-				int depth = 0;
-				for (RE::NiAVObject* node = a_geometry; node && depth < 64; node = node->parent, ++depth) {
-					if (node->GetFlags().any(RE::NiAVObject::Flag::kHidden) && !(a_player && node == a_root))
-						return false;
-					if (node == a_root)
-						return true;
-				}
-				return false;
+				return io_drawn.Ask(a_geometry, a_root, a_player) == RayTracingSceneTable::Why::None;
 			} __except (EXCEPTION_EXECUTE_HANDLER) {
 				return false;
 			}
@@ -594,6 +587,8 @@ namespace RayTracingCharacters
 	{
 		new std::vector<std::unique_ptr<Actor>>(std::move(actors_));
 		new std::vector<std::unique_ptr<Actor>>(std::move(retiring_));
+		new std::vector<RayTracingScene::SkinnedRef>(std::move(world_));
+		new std::vector<RE::NiPointer<RE::TESObjectREFR>>(std::move(loadedActors_));
 	}
 
 	void Characters::SetWorld(std::vector<RayTracingScene::SkinnedRef> a_refs, std::vector<RE::NiPointer<RE::TESObjectREFR>> a_loadedActors, const RayTracingSceneTable::State& a_state)
@@ -999,7 +994,7 @@ namespace RayTracingCharacters
 			logger::info("[RayTracing] Shape records (characters): left out before a record, {}: {}", why, count);
 	}
 
-	std::vector<std::string> Characters::ShapeReport(const RayTracingRT::Backend& a_backend) const
+	std::vector<std::string> Characters::ShapeReport() const
 	{
 		// (53p) Per actor: every captured shape with its kind and state, then the shapes left out (as judged when first seen; a part since
 		// unequipped may still be listed).
@@ -1023,15 +1018,9 @@ namespace RayTracingCharacters
 					kind += ", face";
 				if (shape->remappedVertices > 0)  // (54j)
 					kind += std::format(", bones read differently by the old rule ({} of {} vertices)", shape->remappedVertices, shape->vertices);
-				const char* state = RayTracingSceneTable::TheRoll().Find(shape->geometry.get()).Lamps() ? "TRACED" : "TRACED, but not by the point lights (their quality leaves cut-outs out outdoors)";
-				if (actor->bodyOnly && !shape->BodyPart())
-					state = "left out: a part of a far character";
-				else if (!shape->registered)
-					state = "waiting: not registered yet";
-				else if (!shape->drawable)
-					state = shape->alpha ? "waiting: cut-out texture not ready" : "waiting: not in the TLAS yet";
-				else if (!a_backend.IsSkinShapeReady(shape->handle))
-					state = "waiting: BLAS not built yet";
+				// The roll's answer, the one the shadow map goes by.
+				const auto standing = RayTracingSceneTable::TheRoll().Find(shape->geometry.get());
+				const char* state = standing.Lamps() ? "TRACED" : standing.Traced() ? "TRACED, but not by the point lights (their quality leaves cut-outs out outdoors)" : RayTracingSceneTable::Text(standing.why);
 				lines.push_back(std::format("    {} | {} | class: {} | data: {} ({}) | {} tris | {}{}", name, kind, RayProbe::PartClassName(shape->PartClass()),
 					RayTracingShapeClass::DataClassName(shape->record.dataClass), RayTracingShapeClass::RuleName(shape->record.dataRule), shape->triangles, state, shape->reuse ? " (last pose reused)" : ""));
 			}
@@ -1216,9 +1205,10 @@ namespace RayTracingCharacters
 			// The known shapes only: still attached under the root and not hidden, their signature (a changed one is
 			// captured again by Update, a gone one retires). New shapes are found by the next full scan.
 			a_actor.found.clear();
+			RayTracingSceneWalk::Drawn drawn;
 			for (const auto& shape : a_actor.shapes) {
 				RE::BSGeometry* geometry = shape->geometry.get();
-				if (geometry && Attached(geometry, root, a_actor.player)) {
+				if (geometry && StillDrawn(drawn, geometry, root, a_actor.player)) {
 					Found entry{ geometry, 0, 0 };  // (49m) no content sample between full scans
 					entry.signature = Signature(geometry, &entry.parts);
 					a_actor.found.push_back(entry);

@@ -101,7 +101,6 @@ namespace RayTracingScene
 					refs.push_back({ tracked.ref.get(), -1, { RayTracingSceneTable::Follow::Baked } });
 		}
 		std::uint32_t shapes = 0, accepted = 0, captured = 0, meshErrors = 0, no3D = 0;
-		std::vector<const void*> drawn;                    // not hidden, not switched off
 		std::unordered_set<const RE::BSGeometry*> walked;  // (S1.1 v4) the unreachable_from_3d cross-check
 		std::map<std::string, std::uint32_t> skipped;
 		const std::size_t meshesBefore = a_context.meshes.size();
@@ -167,8 +166,6 @@ namespace RayTracingScene
 				const char* reason = answer.Traced() ? nullptr : RayTracingSceneTable::Text(answer.why);
 				const bool inRt = capturedGeometries_.contains(geometry);
 				const auto standing = RayTracingSceneTable::TheRoll().Find(geometry);  // the frame's true answer, beside the one judged here
-				if (!hiddenHere && !item.inactive)
-					drawn.push_back(geometry);
 				captured += inRt ? 1u : 0u;
 				json s = ShapeRecord(a_context, geometry, entry.ref, true);
 				s["refKind"] = entry.kind < 0 ? "cell" : (entry.kind == static_cast<int>(ObjectKind::Tree) ? "tree" : (entry.kind == static_cast<int>(ObjectKind::Item) ? "item" : "movable"));
@@ -259,11 +256,42 @@ namespace RayTracingScene
 				for (const auto& shape : cell->ownShapes)
 					crossCheck(shape, "cell cut-out");
 		a_context.folder->Close("geometry/unreachable_from_3d.jsonl");
+		// The check by the result (SceneTable.h Unanswered), over every reference the game has loaded in the captured cells, people too, taken from the game
+		// and not from what the scene or the characters know of: whatever is drawn and has no answer in the roll.
+		std::uint32_t loaded = 0, drawnNow = 0, withoutAnswer = 0;
+		std::vector<RE::NiPointer<RE::TESObjectREFR>> references;
+		if (auto* tes = RE::TES::GetSingleton())
+			tes->ForEachReference([&](RE::TESObjectREFR* a_ref) {
+				if (a_ref)
+					references.emplace_back(a_ref);  // (read when the cells' locks are free again)
+				return RE::BSContainer::ForEachResult::kContinue;
+			});
+		for (const auto& reference : references) {
+			auto* ref = reference.get();
+			RE::NiAVObject* root = !ref->IsDisabled() && !ref->IsDeleted() && CapturedCellOf(ref) ? ref->Get3D(false) : nullptr;
+			if (!root)
+				continue;
+			++loaded;
+			std::vector<const void*> drawn;
+			RayTracingSceneWalk::Walk(root, reference->IsPlayerRef(), [&](const RayTracingSceneWalk::Met& a_met) {
+				if (RayTracingSceneTable::NotDrawn(a_met.hiddenBy != nullptr, a_met.inactive) == RayTracingSceneTable::Why::None)
+					drawn.push_back(a_met.geometry);
+				return true;
+			});
+			drawnNow += static_cast<std::uint32_t>(drawn.size());
+			const auto& roll = RayTracingSceneTable::TheRoll();
+			for (const void* shape : RayTracingSceneTable::Unanswered(drawn, [&](const void* a_shape) { return roll.Find(a_shape); }, [](const void*) { return false; })) {
+				++withoutAnswer;
+				a_context.folder->WriteLine("geometry/without_answer.jsonl", json{ { "refFormID", Hex(reference->GetFormID()) }, { "geometry", Address(shape) },
+					{ "name", static_cast<const RE::BSGeometry*>(shape)->name.c_str() }, { "roll", RayTracingSceneTable::Text(roll.Find(shape).why) } });
+			}
+		}
+		a_context.folder->Close("geometry/without_answer.jsonl");
 		json reasons = json::object();
 		for (const auto& [reason, count] : skipped)
 			reasons[reason] = count;
 		a_context.folder->WriteJson("geometry/terrain_summary.json", json{ { "cells", terrainCells }, { "inRtTerrain", terrainInRt }, { "terrainSwitch", terrain_ } });
-		return json{ { "references", refs.size() }, { "terrainCells", terrainCells }, { "terrainInRt", terrainInRt }, { "terrainSwitch", terrain_ }, { "referencesWithout3D", no3D }, { "unreachableFrom3D", unreachable }, { "withoutAnswer", RayTracingSceneTable::Unanswered(drawn, [](const void* a_shape) { return RayTracingSceneTable::TheRoll().Find(a_shape); }, [](const void*) { return false; }).size() }, { "shapes", shapes }, { "accepted", accepted }, { "inRtScene", captured },
+		return json{ { "references", refs.size() }, { "terrainCells", terrainCells }, { "terrainInRt", terrainInRt }, { "terrainSwitch", terrain_ }, { "referencesWithout3D", no3D }, { "unreachableFrom3D", unreachable }, { "referencesLoaded", loaded }, { "shapesDrawn", drawnNow }, { "withoutAnswer", withoutAnswer }, { "shapes", shapes }, { "accepted", accepted }, { "inRtScene", captured },
 			{ "skippedByReason", reasons }, { "meshesWritten", a_context.meshes.size() - meshesBefore }, { "meshErrors", meshErrors },
 			{ "cells", cells_.size() }, { "interior", stats_.interior },
 			{ "config", { { "buildings", config_.buildings }, { "objects", config_.objects }, { "trees", config_.trees }, { "foliage", static_cast<int>(config_.foliage) },

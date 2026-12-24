@@ -6,7 +6,7 @@ namespace RayTracingFamilies
 {
 	inline constexpr std::uint32_t kFamLightSelection = 1u;   // R6
 	inline constexpr std::uint32_t kFamFoliageFur = 2u;       // R7 (3.1 - 3.3)
-	inline constexpr std::uint32_t kFamBeyondLimit = 4u;      // R7 (3.4, 3.5)
+	// 4u (bit 2): free
 	inline constexpr std::uint32_t kFamFogThisFrame = 8u;     // R8 (4.2)
 	inline constexpr std::uint32_t kFamWaterThisFrame = 16u;  // R8 (4.3)
 	inline constexpr std::uint32_t kFamSplitRemainder = 32u;  // speculative (2.5)

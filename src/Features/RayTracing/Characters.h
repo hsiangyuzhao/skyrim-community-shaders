@@ -28,9 +28,8 @@ namespace RayTracingScene
  *    and weights from the skin partition's CPU copy (dismembered partitions left out); a
  *    BSDynamicTriShape (the face) takes its morphed positions once, when captured;
  *  - rigid triangle shapes under the skeleton (weapons, shields, quivers): one "bone", the shape itself.
- * Alpha-tested parts (hair, fur trims) only with Alpha-tested casters on (traced with their
- * cut-out); otherwise they keep their shadow-map shadow. Physics parts -- HDT-SMP / HDT-PE shapes
- * (their 3D carries the HDT extra data) and hair -- only with the Physics parts switch.
+ * Hair goes by the Hair switch, the other physics parts (HDT-SMP / HDT-PE: their 3D carries the HDT extra data) by Physics parts; cut-out parts are traced
+ * with their cut-out while the driver can.
  *
  * Bone matrices (bone world * skin-to-bone) are read every frame (SEH-guarded, every bone held by
  * an NiPointer) and the backend skins and refits each shape on the GPU. (54j) The stored bone indices
@@ -39,12 +38,11 @@ namespace RayTracingScene
  *
  * Lifetime: an actor that leaves (area, unload, new 3D, disabled) is not traced from that frame on. A shape that changes (equip,
  * dismember, new skin) is "retiring": traced once more, at this frame's pose, while its replacement is made. Both are released in
- * EndFrame() after the trace was submitted. Loading screens, interiors and switch changes drop
+ * EndFrame() after the trace was submitted. Loading screens and changes of the characters' switches drop
  * everything; the GPU resources go with the backend's fences (no CPU wait).
  *
  * Caster filter: a shape leaves the sun cascades once its BLAS is built (and, for an alpha part,
- * its texture is ready) unless "Keep Characters in the Shadow Map" is on; a shape that could not
- * be captured keeps its shadow-map shadow.
+ * its texture is ready); a shape that could not be captured keeps its shadow-map shadow.
  *
  * (46m) CPU: the per-actor reads (scene graph, bone matrices) run on up to 1 + RtJobs::WorkerCount() lanes (S1.4a: RtJobs; was kReadLanes = 4) (this thread
  * and a few workers that only read the engine's nodes; joined before anything uses them, at the same point
@@ -303,7 +301,7 @@ namespace RayTracingCharacters
 		/// (50p) D1: "name (form id)" of the actor whose merged BLAS key (serial) this is, "" when no tracked / retiring actor has it.
 		[[nodiscard]] std::string DescribeSerial(std::uint32_t a_serial) const;
 		/// (53p) The per-shape list (Diagnostics > Details > Characters > Per Shape): one line per shape of the tracked actors, traced or not and why.
-		[[nodiscard]] std::vector<std::string> ShapeReport(const RayTracingRT::Backend& a_backend) const;
+		[[nodiscard]] std::vector<std::string> ShapeReport() const;
 		/// (S1.1b) Diagnostics > Shape Records: the character records held, those whose data class differs from the legacy decision (S11.7), the
 		/// capture-time hair twin pairs, (S1.1 review SF7) the shapes the legacy rules left out (no record: hair / physics / cut-outs off, tiny face
 		/// parts) and (SF1) the record work. Call CompleteRecords first.

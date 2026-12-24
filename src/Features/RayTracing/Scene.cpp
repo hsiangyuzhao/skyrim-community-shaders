@@ -593,9 +593,10 @@ namespace RayTracingScene
 		a_cell.blas.clear();
 		a_cell.chunkGeometries.clear();
 		a_cell.chunkTwoSided.clear();
-		for (const auto& geometry : a_cell.geometries) {
+		for (std::size_t g = 0; g < a_cell.geometries.size(); ++g) {
+			const auto& geometry = a_cell.geometries[g];
 			auto& roll = RayTracingSceneTable::TheRoll();
-			if (a_cell.filterRegistered)
+			if (a_cell.geometryTraced[g])
 				roll.Untrace(geometry.get(), RayTracingSceneTable::Why::NotSeen);
 			roll.Drop(geometry.get());
 		}
@@ -612,6 +613,8 @@ namespace RayTracingScene
 		a_cell.ownShapes.clear();
 		Bury(a_cell);
 		a_cell.geometries.clear();
+		a_cell.geometryOwner.clear();
+		a_cell.geometryTraced.clear();
 		a_cell.tracked.clear();
 		a_cell.pending.clear();
 		for (int side = 0; side < 2; ++side) {  // (46n)
@@ -664,7 +667,7 @@ namespace RayTracingScene
 		const auto maxGather = stats_.maxGatherMs;
 		const auto logged = stats_.placementLogged;
 		const auto missedDescribed = stats_.missedDescribed, missedCapturable = stats_.missedCapturable, missedRejected = stats_.missedRejected;
-		const auto missedPending = stats_.missedPending, missedRecaptures = stats_.missedRecaptures;
+		const auto missedPending = stats_.missedPending;
 		const auto alphaFailedMesh = stats_.alpha.failedMesh, alphaFailedTexture = stats_.alpha.failedTexture, alphaFailedRecord = stats_.alpha.failedRecord;
 		stats_ = {};
 		stats_.alpha.failedMesh = alphaFailedMesh;
@@ -677,12 +680,14 @@ namespace RayTracingScene
 		stats_.missedCapturable = missedCapturable;
 		stats_.missedRejected = missedRejected;
 		stats_.missedPending = missedPending;
-		stats_.missedRecaptures = missedRecaptures;
 		// A new area: its misses are counted afresh (the log's dedup and cap stay for the session).
 		RayTracingCasterFilter::ResetMissed();
 		missedJudged_.clear();
 		ownStatics_.clear();
 		missAsked_.clear();
+		for (auto& [frame, geometry] : missAgain_)
+			geometryGrave_.push_back(std::move(geometry));
+		missAgain_.clear();
 	}
 
 	bool Scene::Validate(const Cell& a_cell) const
@@ -953,6 +958,8 @@ namespace RayTracingScene
 		lap.reset();
 		lap.emplace(Laps::Commit);
 		a_cell.geometries.emplace_back(a_shape);
+		a_cell.geometryOwner.push_back(a_landscape ? UINT32_MAX : static_cast<std::uint32_t>(a_cell.tracked.size()) - 1u);  // the reference the gather is at
+		a_cell.geometryTraced.push_back(0);
 		IndexGeometry(a_shape, true);
 		AddRecord(a_shape, std::move(record));  // (S1.1b)
 		a_cell.triangles += mesh.triangleCount;
@@ -1401,8 +1408,6 @@ namespace RayTracingScene
 
 	namespace
 	{
-		using RayTracingSceneWalk::ShownBySwitches;
-
 		/// A static that needs instances of its own: a part the physics moves (a node below the root with its own collision object: hinged signs), or one
 		/// a switch node shows and hides.
 		bool PartsMove(RE::NiAVObject* a_object, int a_depth = 0)
@@ -1440,15 +1445,15 @@ namespace RayTracingScene
 	}
 
 	RayTracingSceneTable::Answer Scene::Meet(const RayTracingSceneWalk::Met& a_met, const RayTracingSceneTable::Kind& a_kind, std::vector<RE::NiPointer<RE::BSGeometry>>& io_left,
-		std::vector<RE::NiPointer<RE::NiAVObject>>& io_hidden)
+		std::vector<HiddenNode>& io_hidden, const RE::NiAVObject* a_root, const RE::TESObjectREFR* a_ref)
 	{
 		// The table's answer for a shape the walk met, and its entry in the roll when it is not taken here.
 		using RayTracingSceneTable::Why;
 		auto answer = Judge(a_met.geometry, a_kind, TableState());
 		Count(answer);
 		if (a_met.hiddenBy) {
-			if (io_hidden.empty() || io_hidden.back().get() != a_met.hiddenBy)
-				io_hidden.emplace_back(a_met.hiddenBy);
+			if (io_hidden.empty() || io_hidden.back().node.get() != a_met.hiddenBy)
+				io_hidden.push_back({ RE::NiPointer<RE::NiAVObject>(a_met.hiddenBy), a_root, a_ref });
 			++stats_.skipped.hidden;
 			answer.why = RayTracingSceneTable::NotDrawn(true, false);  // taken when it shows (Unhidden)
 		}
@@ -1488,7 +1493,7 @@ namespace RayTracingScene
 		}
 		using RayTracingSceneTable::Follow;
 		auto* const a_geometry = a_met.geometry;
-		const auto answer = Meet(a_met, { Follow::Baked }, a_cell.left, a_cell.hidden);
+		const auto answer = Meet(a_met, { Follow::Baked }, a_cell.left, a_cell.hidden, gatherRoot_, gatherRef_);
 		if (OnSkinPath(answer) && (a_cell.skinned.empty() || a_cell.skinned.back().root.get() != gatherRoot_))
 			a_cell.skinned.push_back({ RE::NiPointer<RE::TESObjectREFR>(const_cast<RE::TESObjectREFR*>(gatherRef_)), RE::NiPointer<RE::NiAVObject>(const_cast<RE::NiAVObject*>(gatherRoot_)),
 				{ Follow::Baked } });
@@ -1684,6 +1689,7 @@ RE::BSGeometry* a_geometry)
 				AddRecord(a_shape, std::move(record));
 				o_shape.foliage = a_answer.plant;
 				o_shape.also = a_answer.also;
+				o_shape.root = a_root;
 				RayTracingSceneTable::TheRoll().Hold(a_shape, cls, Why::Building);
 				return true;
 			}
@@ -1718,6 +1724,7 @@ RE::BSGeometry* a_geometry)
 		o_shape = ObjectShape{};
 		o_shape.geometry = RE::NiPointer<RE::BSGeometry>(a_shape);
 		o_shape.also = also;
+		o_shape.root = a_root;
 		o_shape.key = key;
 		o_shape.blas = it->second.blas;
 		o_shape.twoSided = IsTwoSided(a_shape);  // (46g)
@@ -1741,14 +1748,13 @@ RE::BSGeometry* a_geometry)
 		const auto category = a_kind == ObjectKind::Item ? RayTracingRT::kCategoryItem : (a_kind == ObjectKind::Tree ? RayTracingRT::kCategoryTree : RayTracingRT::kCategoryMovable);
 		RayTracingSceneWalk::Walk(a_root, false, [&](const RayTracingSceneWalk::Met& a_met) {
 			using RayTracingSceneTable::Why;
-			const auto answer = Meet(a_met, kind, entry->left, entry->hidden);
+			const auto answer = Meet(a_met, kind, entry->left, entry->hidden, a_root, a_ref.get());
 			entry->skinned = entry->skinned || OnSkinPath(answer);
 			if (!answer.Traced() || OnSkinPath(answer))
 				return true;
 			auto why = Why::GeometryUnread;
 			ObjectShape own;
 			if (auto* shape = a_met.geometry->AsTriShape(); shape && CaptureOwn(a_backend, shape, answer, kind, category, a_ref.get(), a_root, a_allowNewMeshes, own, why)) {
-				own.switched = a_met.switched;
 				entry->shapes.push_back(std::move(own));
 				return true;
 			}
@@ -1798,9 +1804,18 @@ RE::BSGeometry* a_geometry)
 		g_loaded.clear();
 	}
 
-	bool Scene::Unhidden(const std::vector<RE::NiPointer<RE::NiAVObject>>& a_hidden)
+	bool Scene::Unhidden(const std::vector<HiddenNode>& a_hidden, std::vector<std::pair<const RE::TESObjectREFR*, const RE::NiAVObject*>>* o_shown)
 	{
-		return std::any_of(a_hidden.begin(), a_hidden.end(), [](const auto& a_node) { return a_node->parent && !a_node->GetFlags().any(RE::NiAVObject::Flag::kHidden); });
+		bool any = false;
+		RayTracingSceneWalk::Drawn drawn;
+		for (const auto& entry : a_hidden) {
+			if (drawn.Ask(entry.node.get(), entry.root) == RayTracingSceneTable::Why::Hidden)
+				continue;
+			any = true;
+			if (o_shown)
+				o_shown->emplace_back(entry.ref, entry.root);
+		}
+		return any;
 	}
 
 	bool Scene::CaptureRef(RayTracingRT::Backend& a_backend, const RE::NiPointer<RE::TESObjectREFR>& a_ref, bool a_allowNewMeshes)
@@ -1818,13 +1833,11 @@ RE::BSGeometry* a_geometry)
 		if (!cell || cell->gathering)
 			return false;  // the cell's own list has it when the cell completes
 		if (follow == Follow::Baked) {
-			// In the cell's chunks as it is now, or (its 3D came after them) with instances of its own until the cell is captured anew.
-			if (const auto own = ownStatics_.find(ref); own == ownStatics_.end() || own->second != root) {
-				const auto tracked = trackedRefs_.find(ref);
-				if (tracked != trackedRefs_.end() && tracked->second.root == root && tracked->second.baked)
-					return false;
-				ownStatics_[ref] = root;
-			}
+			// In the cell's chunks as it is now (until the cell is captured anew, also when it is to have instances of its own then), or with instances of its own.
+			const auto tracked = trackedRefs_.find(ref);
+			if (tracked != trackedRefs_.end() && tracked->second.root == root && tracked->second.baked)
+				return false;
+			ownStatics_[ref] = root;
 		}
 		const std::int64_t captureStart = Qpc();
 		CaptureObjectRef(a_backend, a_ref, root, ToObjectKind(follow), follow == Follow::Baked, a_allowNewMeshes);
@@ -1836,28 +1849,53 @@ RE::BSGeometry* a_geometry)
 		return true;
 	}
 
-	void Scene::Settle(const RayTracingRT::Backend& a_backend, ObjectShape& a_shape)
+	void Scene::Settle(const RayTracingRT::Backend& a_backend, ObjectShape& a_shape, RayTracingSceneTable::Why a_away)
 	{
 		using RayTracingSceneTable::Why;
-		auto& roll = RayTracingSceneTable::TheRoll();
-		const auto* geometry = a_shape.geometry.get();
 		if (!a_shape.ready && a_backend.IsBlasBuilt(a_shape.blas) && (!a_shape.alpha || a_backend.IsAlphaTextureReady(a_shape.texture)))
 			a_shape.ready = true;
 		if (a_shape.ready && !a_shape.shown && !hold_)
 			a_shape.shown = true;  // (46g) else at HandOff
-		// Not drawn by the game now: no instance.
-		a_shape.away = !geometry->parent || geometry->GetFlags().any(RE::NiAVObject::Flag::kHidden) ? Why::Hidden :
-		               a_shape.switched && !ShownBySwitches(geometry)                               ? Why::InactiveBranch :
-		                                                                                              Why::None;
-		const bool traced = a_shape.shown && a_shape.away == Why::None;
-		if (traced && !a_shape.registered) {
-			roll.Trace(geometry, a_shape.also);
-			a_shape.registered = true;
-		} else if (!traced && a_shape.registered) {
-			roll.Untrace(geometry, a_shape.away);
-			a_shape.registered = false;
-		} else if (!traced)
-			roll.Set(geometry, a_shape.away != Why::None ? a_shape.away : a_shape.ready ? Why::HeldBack : Why::Building);
+		a_shape.away = a_away;     // not drawn by the game now: no instance
+		RayTracingSceneTable::Keep(RayTracingSceneTable::TheRoll(), a_shape.geometry.get(), a_shape.also, a_away,
+			a_shape.shown ? Why::None : a_shape.ready ? Why::HeldBack : Why::Building, a_shape.registered);
+	}
+
+	void Scene::SettleAll(const RayTracingRT::Backend& a_backend, const std::vector<ObjectShape*>& a_shapes)
+	{
+		static thread_local std::vector<RayTracingSceneTable::Why> away;
+		away.resize(a_shapes.size());
+		const std::int64_t start = Qpc();
+		RayTracingSceneWalk::AskDrawn(
+			a_shapes.size(), [&](std::size_t i) { return std::pair<const RE::NiAVObject*, const RE::NiAVObject*>(a_shapes[i]->geometry.get(), a_shapes[i]->root); },
+			[&](std::size_t i, RayTracingSceneTable::Why a_why) { away[i] = a_why; });
+		times_.drawn += static_cast<float>(static_cast<double>(Qpc() - start) * QpcMs());
+		for (std::size_t i = 0; i < a_shapes.size(); ++i)
+			Settle(a_backend, *a_shapes[i], away[i]);
+	}
+
+	void Scene::SettleBaked(Cell& a_cell, bool a_traced)
+	{
+		using RayTracingSceneTable::Why;
+		const std::int64_t start = Qpc();
+		const auto also = RayTracingSceneTable::AlsoOf({ Follow::Baked }, false, false);
+		auto& roll = RayTracingSceneTable::TheRoll();
+		const auto rootOf = [&](std::size_t g) { return a_cell.geometryOwner[g] < a_cell.tracked.size() ? a_cell.tracked[a_cell.geometryOwner[g]].root : nullptr; };
+		RayTracingSceneWalk::AskDrawn(
+			a_cell.geometries.size(), [&](std::size_t g) { return std::pair<const RE::NiAVObject*, const RE::NiAVObject*>(a_cell.geometries[g].get(), rootOf(g)); },
+			[&](std::size_t g, Why a_why) {
+				if (a_why != Why::None) {
+					a_why = a_traced ? Why::HiddenInChunk : a_why;
+					if (const auto owner = a_cell.geometryOwner[g]; owner < a_cell.tracked.size()) {
+						ownStatics_[a_cell.tracked[owner].ref.get()] = a_cell.tracked[owner].root;
+						a_cell.dirty = true;
+					}
+				}
+				bool traced = a_cell.geometryTraced[g] != 0;
+				RayTracingSceneTable::Keep(roll, a_cell.geometries[g].get(), also, a_why, a_traced ? Why::None : hold_ ? Why::HeldBack : Why::Building, traced);
+				a_cell.geometryTraced[g] = traced ? 1 : 0;
+			});
+		times_.drawn += static_cast<float>(static_cast<double>(Qpc() - start) * QpcMs());
 	}
 
 	void Scene::UpdateObjects(
@@ -1931,13 +1969,13 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 		//    frame's TLAS and in every one until EndFrame releases it).
 		//    (45h) An alpha shape also waits for its texture (the 256x256 copy is made on D3D11 first).
 		stats_.objects.registeredShapes = 0;
-		for (auto& object : objects_) {
-			for (auto& shape : object->shapes) {
-				Settle(a_backend, shape);
-				if (shape.registered)
-					++stats_.objects.registeredShapes;
-			}
-		}
+		settling_.clear();
+		for (auto& object : objects_)
+			for (auto& shape : object->shapes)
+				settling_.push_back(&shape);
+		SettleAll(a_backend, settling_);
+		for (const auto* shape : settling_)
+			stats_.objects.registeredShapes += shape->registered ? 1u : 0u;
 		std::uint32_t alphaMeshes = 0;
 		for (const auto& [key, mesh] : meshes_)
 			alphaMeshes += key.kind != 0 ? 1 : 0;
@@ -2056,7 +2094,7 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 		a_cell.pending.shrink_to_fit();
 		a_cell.gathering = false;
 		a_cell.completedFrame = currentFrame_;
-		std::sort(a_cell.hidden.begin(), a_cell.hidden.end(), [](const auto& a, const auto& b) { return a.get() < b.get(); });  // a resumed reference is walked again
+		std::sort(a_cell.hidden.begin(), a_cell.hidden.end(), [](const auto& a, const auto& b) { return a.node.get() < b.node.get(); });  // a resumed reference is walked again
 		a_cell.hidden.erase(std::unique(a_cell.hidden.begin(), a_cell.hidden.end()), a_cell.hidden.end());
 		{
 			std::vector<RE::NiPointer<RE::TESObjectREFR>> refs;
@@ -2074,7 +2112,7 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 		times_.objectCapture = 0.0f;
 		times_.objectsCaptured = 0;
 		times_.recaptures = 0;
-		times_.gridDiff = times_.gather = times_.registration = times_.objects = 0.0f;
+		times_.gridDiff = times_.gather = times_.registration = times_.objects = times_.drawn = 0.0f;
 		times_.gatherRead = times_.gatherProcess = times_.gatherCommit = 0.0f;  // (S1.4a C3)
 		currentFrame_ = a_frame;
 		if (flushRequested_.exchange(false)) {
@@ -2150,8 +2188,11 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 				total += cell->tracked.size();
 				if (LandscapeCaptured() && !cell->gathering && LandSignature(cell->cell) != cell->landSignature)
 					cell->dirty = true;
-				if (!cell->gathering && Unhidden(cell->hidden))
+				if (std::vector<std::pair<const RE::TESObjectREFR*, const RE::NiAVObject*>> shown; !cell->gathering && Unhidden(cell->hidden, &shown)) {
+					for (const auto& [ref, root] : shown)
+						ownStatics_[ref] = root;  // as SettleBaked: what comes and goes has instances of its own
 					cell->dirty = true;
+				}
 			}
 			if (total > 0) {
 				validationCursor_ %= total;
@@ -2316,19 +2357,18 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 			                   std::all_of(cell->blas.begin(), cell->blas.end(), [&](auto a_handle) { return a_backend.IsBlasBuilt(a_handle); });
 			if (built && !cell->shown && !hold_)
 				cell->shown = true;  // (46g) else at HandOff
-			if (built && cell->shown && !cell->filterRegistered) {
-				for (const auto& geometry : cell->geometries)
-					RayTracingSceneTable::TheRoll().Trace(geometry.get(), RayTracingSceneTable::AlsoOf({ Follow::Baked }, false, false));
-				cell->filterRegistered = true;
-			}
+			cell->filterRegistered = cell->filterRegistered || (built && cell->shown);
+			if (!cell->gathering)
+				SettleBaked(*cell, cell->filterRegistered);
 			if (built && cell->replaces) {
 				cell->replaces = false;
 				replaced.push_back(cell->cell);
 			}
 			// (45h) The cell's alpha shapes, each once its BLAS and texture are ready (then traced).
-			for (auto& shape : cell->ownShapes) {
-				Settle(a_backend, shape);
-			}
+			settling_.clear();
+			for (auto& shape : cell->ownShapes)
+				settling_.push_back(&shape);
+			SettleAll(a_backend, settling_);
 		}
 		if (!replaced.empty()) {
 			RetireIf([&](const Cell& a_cell) {
@@ -2580,6 +2620,10 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 			}
 		};
 
+		for (; !missAgain_.empty() && missAgain_.front().first <= currentFrame_; missAgain_.pop_front()) {
+			RayTracingCasterFilter::ForgetMissed(missAgain_.front().second.get());
+			geometryGrave_.push_back(std::move(missAgain_.front().second));
+		}
 		auto missed = RayTracingCasterFilter::TakeMissed();
 		if (missed.empty()) {
 			flushLog();
@@ -2625,25 +2669,28 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 			MissReason bucket = actor ? MissReason::Character : BucketOf(standing.cls);
 			std::string verdict = RayTracingSceneTable::Text(standing.why);
 			bool pending = false;
-			if (!ref) {
+			if (!ref && standing.why == Why::NotSeen) {
 				bucket = MissReason::NoOwner;
 				verdict = "no owning reference found (not part of a placed object)";
 			} else if (standing.why == Why::NotSeen && !square) {
 				bucket = persistentCell ? MissReason::PersistentUnmatched : MissReason::NeverCaptured;
 				verdict = persistentCell ? "persistent reference whose square has no captured cell" : "its cell is not captured";
 			} else {
-				// THE check by the result (VerdictOf). Changing: its structure is being built (it goes on being asked), its cell is being captured, or it was
-				// noted a moment ago (the walks and scans have their turn; one the scene never met is taken once more meanwhile).
-				constexpr std::uint32_t kMissSettles = 120;
-				const bool building = standing.Traced() || standing.why == Why::Building || standing.why == Why::HeldBack;
-				const auto [asked, first] = missAsked_.try_emplace(geometry, currentFrame_);
-				const bool changing = building || currentFrame_ - asked->second < kMissSettles || (square && (square->gathering || square->replacing)) || !cellRefs_.empty();
+				// THE check by the result (VerdictOf). Changing: its cell is being captured, or it was noted a moment ago with this standing (the walks and scans
+				// have their turn; one the scene never met is taken once more meanwhile). What is being built may take half a minute, not for ever.
+				constexpr std::uint32_t kMissSettles = 120, kBuildSettles = 1800;
+				const bool building = standing.why == Why::Building || standing.why == Why::HeldBack;
+				const auto [asked, first] = missAsked_.try_emplace(geometry, Asked{ currentFrame_, standing.why });
+				if (asked->second.why != standing.why)
+					asked->second = { currentFrame_, standing.why };
+				const bool changing = currentFrame_ - asked->second.frame < (building ? kBuildSettles : kMissSettles) ||
+				                      (square && (square->gathering || square->replacing)) || !cellRefs_.empty();
 				const auto found = standing.Traced() ? Verdict::Pending : RayTracingSceneTable::VerdictOf(standing, changing);  // (traced: since the game drew it)
 				pending = found == Verdict::Pending;
-				if (pending && first && standing.why == Why::NotSeen && !actor && !square->gathering && !objectIndex_.contains(ref))
+				if (pending && first && standing.why == Why::NotSeen && ref && !actor && !square->gathering && !objectIndex_.contains(ref))
 					loaded_.push_back(RE::NiPointer<RE::TESObjectREFR>(ref));
 				if (found == Verdict::Unanswered) {
-					const bool other3D = root != ref->Get3D();
+					const bool other3D = ref && root != ref->Get3D();
 					bucket = other3D && !actor ? MissReason::RootMismatch : MissReason::NoAnswer;
 					verdict = other3D ? "it hangs under other 3D than its reference's" : std::format("no answer: '{}', and the game draws it", verdict);
 				} else if (!actor && standing.why == Why::KindOff) {
@@ -2654,7 +2701,7 @@ RayTracingRT::Backend& a_backend, std::int64_t a_deadline, bool a_allowNewMeshes
 			}
 
 			if (pending) {
-				RayTracingCasterFilter::ForgetMissed(geometry);
+				missAgain_.emplace_back(currentFrame_ + 60, RE::NiPointer<RE::BSGeometry>(geometry));  // not at once: the others have their turn
 				++stats_.missedPending;
 				continue;
 			}
