@@ -1230,7 +1230,11 @@ namespace
 			game.lights = { MakeLight(0, 0), MakeLight(1, 2) };
 			for (int i = 0; i < 80; ++i)
 				game.CheckFrame("1 before a late write");
-			auto* buffer = Get<Buffer*>(Get<void*>(world.AnyShape(), 0x138), 0);
+			std::vector<const void*> still;
+			for (const auto& shape : game.flow.Find(IdOf(game.lights[0]))->cache.record.Shapes())
+				if (shape.kind == Lights::Rec::Kind::kStill && shape.reached && shape.casts == Lights::Rec::Casts::kYes)
+					still.push_back(shape.object);
+			auto* buffer = Get<Buffer*>(Get<void*>(still[static_cast<std::size_t>(world.I(static_cast<int>(still.size())))], 0x138), 0);
 			auto* const late = buffer;
 			const auto write = [&] {
 				if (std::exchange(buffer, nullptr))
@@ -1245,7 +1249,7 @@ namespace
 			seen += game.flow.total.parts != parts;
 			RewrittenResources::Forget();
 		}
-		Check(seen > 15, "1 late writes that show");
+		Check(seen > 15, "1 late writes that show: " + std::to_string(seen));
 	}
 
 	// ---- 2. random sequences ------------------------------------------------------------------------------------------------------------------
@@ -1316,7 +1320,7 @@ namespace
 	/// One placed thing arrives: ten shapes that stand still, and one part that never does.
 	void MixedThing()
 	{
-		for (int mode = 0; mode < 5; ++mode) {
+		for (int mode = 0; mode < 6; ++mode) {
 			World world(5);
 			world.Build(20);
 			g_preprocess = false;
@@ -1329,8 +1333,10 @@ namespace
 			for (int i = 0; i < 10; ++i)
 				world.Attach(thing, world.Shape(3, static_cast<float>(i * 4 - 20), 10.0f, 30.0f, thing));
 			auto* spinner = world.Shape(3, 0, -10, 30, thing);
-			auto* holder = world.Node(mode == 3 ? g_strange : mode == 4 ? g_switch : g_node);
+			auto* holder = world.Node(mode == 3 ? g_strange : mode >= 4 ? g_switch : g_node);
 			world.Attach(holder, spinner);
+			if (mode == 5)
+				world.Attach(holder, world.Shape(3, 8, -10, 30, thing));
 			world.Attach(thing, holder);
 			world.Attach(world.homes[1], thing);
 			world.Bounds(world.root);
@@ -1341,6 +1347,10 @@ namespace
 					Put(holder, 0xF0, Get<float>(spinner, 0xF0) + static_cast<float>(i % 3) * 0.01f);
 				if (mode == 4)
 					Put(holder, 0x12C, i % 2 - 1);
+				if (mode == 5 && i % 60 == 59) {  // the children of a switch node trade places
+					std::swap(world.lists[holder][0], world.lists[holder][1]);
+					world.Relist(holder);
+				}
 				game.CheckFrame("2 a thing with a part that never stops, " + std::to_string(mode));
 			}
 			const auto after = game.flow.Look();
@@ -1422,6 +1432,9 @@ namespace
 				}
 				Check(std::sqrt(square) <= space.r, "3 every vertex is in the space");
 			}
+			const Sphere bound = Get<Sphere>(shape, 0xE4);
+			const float d[3] = { bound.x - space.x, bound.y - space.y, bound.z - space.z };
+			Check(std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) + bound.r <= space.r * 1.0001f, "3 so is the engine's bound");
 		}
 		// What cannot be measured: no copy, a copy that cannot be read, another layout, numbers that are none.
 		for (int how = 0; how < 4; ++how) {
@@ -1770,6 +1783,43 @@ namespace
 				given += Voided(s.Total()), passed += s.Total().rounds;
 			}
 			Check(wrong == 0 && given > 0 && passed > 0, "4 a change by another thread is no failure: " + std::to_string(wrong) + ", " + std::to_string(given) + ", " + std::to_string(passed));
+		}
+		{
+			// The same just when objects are drawn for the comparison: the round is void, with the reason, and nothing else is said.
+			for (int how = 0; how < 4; ++how) {
+				Scene s(static_cast<unsigned>(how) + 80, { MakeLight(0, 0) });
+				s.Run(60);
+				std::uint32_t met = 0;
+				for (int i = 0; i < 2000; ++i) {
+					bool there = false;
+					const auto change = [&] {
+						for (auto* node : s.world.nodes)
+							if (Get<const void*>(node, 0) != &g_fade)
+								continue;
+							else if (how == 0)  // hidden
+								Put(node, 0xF4, Get<std::uint32_t>(node, 0xF4) ^ 1u);
+							else if (how < 3)
+								Put(node, how == 1 ? 0x130 : 0x100, there ? 1.0f : how == 1 ? 0.3f : 0.0f);
+						for (auto* shape : s.world.shapes)
+							if (how == 3)
+								Put(shape, 0xF4, Get<std::uint32_t>(shape, 0xF4) ^ 1u);
+						there = !there;
+					};
+					s.game.beforeWalk = [&] {
+						const auto& shapes = s.Of(0).cache.record.Shapes();
+						if (std::any_of(shapes.begin(), shapes.end(), [&](const auto& a_shape) { return a_shape.kind == Lights::Rec::Kind::kStill && a_shape.probeFrame == s.game.flow.Frame(); }))
+							change(), ++met;
+					};
+					s.game.Frame();
+					s.game.beforeWalk = nullptr;
+					if (there)
+						change();
+				}
+				Check(met > 3 && s.game.errors.empty() && s.Total().voided[static_cast<std::size_t>(Void::kObjectChanged)] + s.Total().voided[static_cast<std::size_t>(Void::kMapChanged)] >= met,
+					"4 a change while objects are drawn for the comparison, " + std::to_string(how) + ": " + std::to_string(met) + ", " + std::to_string(s.game.errors.size()));
+				Check(!s.game.flow.lastVoid.empty(), "4 ... and what changed is told, " + std::to_string(how) + ": " + std::to_string(Voided(s.Total())));
+				s.game.CheckFrame("4 after such changes");
+			}
 		}
 		{
 			Scene c(65, { MakeLight(0, 0) });  // a node the walk turned back at when the light was recorded, and does not any more

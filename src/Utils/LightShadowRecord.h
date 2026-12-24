@@ -565,7 +565,7 @@ namespace LightShadow
 		{
 			for (auto& node : nodes_)
 				node.gone = touched_ && node.kind != Kind::kDead && ((node.parent != kNone && nodes_[node.parent].gone) || (node.boundFrame == frame_ && node.enteredFrame != frame_));
-			LookAtStrays(0);
+			LookAtStrays();
 			for (auto& shape : shapes_) {
 				if (shape.kind != Kind::kStill || !shape.reached)
 					continue;
@@ -582,15 +582,15 @@ namespace LightShadow
 		[[nodiscard]] const std::vector<Sphere>& Lost() const { return lost_; }
 		/// Shapes selected in this frame, by whatever.
 		[[nodiscard]] std::size_t Selected() const { return forwarded_.size(); }
-		/// Right after a walk, for the shapes selected for it: whatever is looked into is still held by the scene.
-		void LookAtStrays(std::size_t a_from)
+		/// Right after a walk, for the shapes selected in this frame: whatever is looked into is still held by the scene.
+		void LookAtStrays()
 		{
-			for (std::size_t i = a_from; i < forwarded_.size(); ++i) {
-				auto& shape = shapes_[forwarded_[i]];
+			for (const std::uint32_t index : forwarded_) {
+				auto& shape = shapes_[index];
 				if (Handed(shape) != (shape.probeFrame != frame_ || shape.expected))
-					shape.strayed = !scene.Same(shape.object, shape.state) || !PathSame(shape.parent);
+					shape.strayed |= !scene.Same(shape.object, shape.state) || !PathSame(shape.parent);
 				else
-					shape.strayed = shape.attempt && !AboveSame(shape.parent);  // handed over by a walk that went another way than it does
+					shape.strayed |= shape.attempt && !AboveSame(shape.parent);  // handed over by a walk that went another way than it does
 			}
 		}
 
@@ -799,7 +799,7 @@ namespace LightShadow
 			if (shape.forwardFrame == frame_)
 				return;
 			shape.forwardFrame = frame_;
-			shape.whole = false;
+			shape.whole = shape.strayed = false;
 			forwarded_.push_back(a_shape);
 			for (std::uint32_t node = shape.parent; node != kNone && nodes_[node].forwardFrame != frame_; node = nodes_[node].parent)
 				nodes_[node].forwardFrame = frame_;
@@ -1390,15 +1390,15 @@ namespace LightShadow
 			if (record.Lost().empty() || plan_.paintAll)
 				return Next::kDone;
 			record.ReleaseProbes();
-			selected_ = record.Selected();
+			const std::size_t selected = record.Selected();
 			Clear(record.Lost());
-			if (record.Selected() == selected_)
+			if (record.Selected() == selected)
 				return Next::kDone;
 			record.BeginSecondWalk();
 			return Next::kMore;
 		}
 		/// After the walk kMore asked for.
-		void AfterSecondWalk() { record.LookAtStrays(selected_); }
+		void AfterSecondWalk() { record.LookAtStrays(); }
 
 		/// This light begins something in this frame that one light at a time does.
 		[[nodiscard]] bool Begins() const { return (plan_.walk == Walk::kRecord && sinceFrame_ == lastFrame) || first_; }
@@ -1475,7 +1475,6 @@ namespace LightShadow
 		Object root_{};
 		Map map_{};
 		std::uint32_t mapSerial_ = 1;
-		std::size_t selected_ = 0;
 		double since_ = 0.0;
 		std::uint32_t sinceFrame_ = 0;
 	};

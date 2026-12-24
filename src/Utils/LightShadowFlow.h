@@ -377,6 +377,10 @@ namespace LightShadow
 			const bool drawing = check.light == draw.id && check.phase == Phase::kDrawing;
 			if (drawing && (!finish.odd.empty() || finish.overlooked))
 				Odd(draw.id, light, finish);  // whatever else happened in this frame
+			if (drawing && !finish.changed.empty()) {
+				lastVoid = finish.changed;
+				VoidRound(Void::kObjectChanged);
+			}
 			if (draw.paints) {
 				if (check.light == draw.id && check.phase != Phase::kReading)
 					VoidRound(Void::kMapChanged);
@@ -387,12 +391,7 @@ namespace LightShadow
 			}
 			if (check.light != draw.id || !cache.ThisFrame().kept)
 				return;
-			if (!finish.changed.empty() && drawing) {
-				lastVoid = finish.changed;
-				VoidRound(Void::kObjectChanged);
-			} else {
-				AdvanceRound(light);
-			}
+			AdvanceRound(light);
 		}
 
 		// ---- looking at it ---------------------------------------------------------------------------------------------------------------------

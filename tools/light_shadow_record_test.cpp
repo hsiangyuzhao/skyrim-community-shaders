@@ -309,7 +309,7 @@ namespace
 		std::unordered_set<const Thing*> live;        // drawn into this frame's own map
 		Totals totals;
 		std::uint64_t rooms = 0;
-		std::function<void()> beforeWalk, beforeDraws;  // another thread of the game
+		std::function<void()> beforeWalk, betweenWalks, beforeDraws;  // another thread of the game
 		bool mayBegin = true;
 
 		/// Returns the light's map of this frame.
@@ -340,6 +340,8 @@ namespace
 			if (const auto next = recorded ? cache.AfterWalk() : Cache::Next::kDone; next != Cache::Next::kDone) {
 				// Walked again; what the first walk handed over stays, and is not handed over twice.
 				const std::set<const Thing*> handed(shapes.begin(), shapes.end());
+				if (betweenWalks)
+					betweenWalks();
 				Walk(a_root, a_light, next == Cache::Next::kMore ? &rec : nullptr, shapes, &handed);
 				if (next == Cache::Next::kMore)
 					cache.AfterSecondWalk();
@@ -1123,7 +1125,7 @@ namespace
 	{
 		for (int kind = 0; kind < 3; ++kind)
 			for (const double step : { 0.02, 0.06 })
-				for (int what = 0; what < 9; ++what) {
+				for (int what = 0; what < 13; ++what) {
 					World world(static_cast<std::uint32_t>(kind + 10 * what));
 					world.Build(12);
 					auto* room = world.rooms[0];
@@ -1136,11 +1138,26 @@ namespace
 						World::Attach(node, shapes[i]);
 					}
 					shapes[0]->skinned = what == 1 || what == 2;
-					node->active = what == 0 ? 1 : what == 5 ? 0 : -1;
+					node->active = what == 0 ? 1 : what == 5 || what == 10 ? 0 : -1;
 					auto* inner = world.New(false);
 					World::Attach(node, inner);
+					inner->hidden = what == 1;
 					World::Attach(inner, world.NewShape(0.0f, 10.0f, 30.0f));
 					auto* stranger = world.NewShape(5.0f, -10.0f, 35.0f);  // hangs nowhere
+					auto* other = world.New(false);
+					if (what == 10 || what == 12) {
+						World::Attach(world.rooms[1], other);
+						for (int i = 0; i < 2; ++i) {  // one over the other
+							auto* shape = world.NewShape(55.0f, 0.0f, 60.0f);
+							shape->skinned = false, shape->casts = true;
+							World::Attach(i ? other : world.rooms[1], shape);
+						}
+					}
+					if (what == 11)
+						shapes[0]->material = 0.5f;
+					if (what == 12)
+						shapes[0]->skinned = true;  // so that the walk always comes to the node
+					int met = 0;
 					World::Bounds(world.root);
 					Rig rig;
 					rig.probesOn = true;
@@ -1160,16 +1177,66 @@ namespace
 							if (frame % 50 == 0)
 								World::Move(node, frame % 100 ? 900.0f : -900.0f, 0.0f, 0.0f);
 						}
-						if (what == 7 && frame % 45 == 0)  // the bound alone goes and comes back, and with it all below
+						const bool turn = (what == 7 || what == 9) && frame % 45 == 0;
+						if (turn)  // the bound alone goes and comes back, and with it all below
 							node->away = node->away == 0.0f ? 9000.0f : 0.0f;
+						if ((what == 10 || what == 12) && frame % 40 == 0)
+							other->away = other->away == 0.0f ? 9000.0f : 0.0f;
+						if (what == 11 && frame % 45 == 0)
+							shapes[0]->uv += 0.125f;
 						if (what == 8) {  // for a moment the walk hands over what is not among the children
 							node->ownWalk = frame >= 100 && frame < 103, node->known = false;
 							node->effects = { shapes[0], shapes[1], shapes[2], inner, stranger };
 							node->kindFlags = frame == 100;  // so that the walk comes to it
 						}
 						World::Bounds(world.root);
-						if (what == 7)
-							room->bound = { 0.0f, 0.0f, 0.0f, 1000.0f }, world.root->bound = room->bound;
+						if (what == 7 || what >= 9)
+							room->bound = world.rooms[1]->bound = world.root->bound = { 0.0f, 0.0f, 0.0f, 1000.0f };
+						const auto race = [&] {  // whatever the frame itself looks like, the next one is right
+							rig.Frame(world.root, light, frame, now);
+							rig.beforeWalk = rig.betweenWalks = rig.beforeDraws = nullptr;
+							g_quiet[&rig].Touch();
+						};
+						if (what == 9 && turn && node->away == 0.0f) {  // it is back, and faded for the length of the one walk that looks at it
+							rig.beforeWalk = [&] { node->fade = 0.0f; };
+							rig.beforeDraws = [&] { node->fade = 1.0f; };
+							race();
+							rig.odd = 0;
+							++met;
+							continue;
+						}
+						if (what == 10 && frame > 100 && frame % 40 == 0) {  // a switch node's place changes between the first walk and the second
+							rig.betweenWalks = [&] { node->active = 1, ++met; };
+							race();
+							node->active = 0;
+							Check(rig.odd == 0, "F a change between two walks explains what the second one found");
+							continue;
+						}
+						if (what == 12 && frame > 100 && frame % 40 == 0) {  // passed by in the first walk, gone into in the second, and changed there
+							rig.beforeWalk = [&] { node->fade = 0.0f; };
+							rig.betweenWalks = [&] { node->fade = 1.0f, shapes[1]->uv += 0.125f, ++met; };
+							rig.beforeDraws = [&] { node->fade = 1.0f; };
+							race();
+							rig.odd = 0;
+							continue;
+						}
+						if (what == 11) {  // it casts nothing, but for the moment in which it is tried for the third time
+							const auto tried = [&] {
+								for (const auto& entry : rig.cache.record.Shapes())
+									if (entry.object == shapes[0] && entry.kind == Rec::Kind::kLive && entry.attempt && entry.tries == 2)
+										return true;
+								return false;
+							};
+							rig.beforeWalk = [&] {
+								if (tried())
+									shapes[0]->material = 1.0f, ++met;
+							};
+							rig.beforeDraws = [&] { shapes[0]->material = 0.5f; };
+							rig.Frame(world.root, light, frame, now);
+							rig.beforeWalk = rig.beforeDraws = nullptr;
+							Check(rig.odd == 0, "F drawn once by accident is not taken for what it does");
+							continue;
+						}
 						if (what == 5 && frame > 100 && frame % 5 == 0) {  // a switch node's place, changed for the length of a walk
 							rig.beforeWalk = [&] { node->active = 1; };
 							rig.beforeDraws = [&] { node->active = 0; };
@@ -1191,6 +1258,7 @@ namespace
 						}
 						CheckFrame(world, rig, light, frame, now, ("F what was wrong before, " + std::to_string(what)).c_str());
 					}
+					Check(what < 9 || met > 2, ("F it came to that, " + std::to_string(what) + ": " + std::to_string(met)).c_str());
 				}
 	}
 
