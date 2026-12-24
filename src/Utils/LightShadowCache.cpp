@@ -583,9 +583,9 @@ namespace LightShadowCache
 		}
 		/// Of a light: whether its kept map is used, or why not (a_effect); how much of what it reaches is in it; what its walk started from; what
 		/// the comparison took; how many rounds of the self-check its present record passed.
-		std::string PerLight(const char* a_between, const std::string& a_name, const std::string& a_effect, const Lights::Objects& a_objects, const Lights::Starts& a_starts, std::uint32_t a_rounds)
+		std::string PerLight(const char* a_between, const std::string& a_name, const std::string& a_effect, const std::string& a_objects, const Lights::Starts& a_starts, std::uint32_t a_rounds)
 		{
-			return std::format("{}{}: {}; {}; {} roots, {} listed again, {} nested; check {:.2f} ms; {} rounds passed", a_between, a_name, a_effect, Lights::Holds(a_objects), a_starts.roots, a_starts.again,
+			return std::format("{}{}: {}; {}; {} roots, {} listed again, {} nested; check {:.2f} ms; {} rounds passed", a_between, a_name, a_effect, a_objects, a_starts.roots, a_starts.again,
 				a_starts.nested, a_starts.checkMs, a_rounds);
 		}
 		template <class Names, class Numbers>
@@ -608,7 +608,7 @@ namespace LightShadowCache
 		const auto lights = g_flow.TakeTallies();
 		std::string perLight;
 		for (const auto& light : lights)
-			perLight += PerLight(" | ", light.name, Lights::Effect(light.shares), light.objects, light.starts, light.rounds);
+			perLight += PerLight(" | ", light.name, Lights::Effect(light.shares), Lights::Holds(light.objects, light.shares.kept != 0), light.starts, light.rounds);
 		return std::format("kept maps {}{}; at this moment {}; {} still objects ({} of unknown size), {} moving or just moved, never kept:{}; {} maps drawn whole, {} parts drawn again, "
 						   "{} still draws, {} second walks; self-check in this session: {}; since the last line: {} rounds passed, {} inconsistencies, rounds that say nothing:{}{}; {} draws; {:.0f} MB",
 			Lights::Effect(lights), perLight, Lights::Effect(now), now.still, now.unmeasured, now.moving, List(EngineScene::kWhyNames, now.unkept),
@@ -626,7 +626,7 @@ namespace LightShadowCache
 		std::string text = std::format("Kept light shadow maps: {}", Lights::Effect(now));
 		for (const auto& [id, light] : g_flow.Lights())
 			if (light->walk + 1 >= g_flow.Frame())
-				text += PerLight("\n    ", NameOf(light->user), light->why == Reason::kCount ? "in effect" : std::format("not in effect: {}", kReasonNames[static_cast<std::size_t>(light->why)]), light->objects,
+				text += PerLight("\n    ", NameOf(light->user), light->why == Reason::kCount ? "in effect" : std::format("not in effect: {}", kReasonNames[static_cast<std::size_t>(light->why)]), Lights::Holds(light->objects, light->why == Reason::kCount),
 					light->starts, light->Rounds());
 		text += std::format("\n  {} still objects, {} moving or just moved, drawn every frame:{}", now.still, now.moving, List(EngineScene::kWhyNames, now.unkept));
 		text += std::format("\n  lights drawn the game's way:{}", List(kReasonNames, now.plain));
@@ -647,11 +647,12 @@ namespace LightShadowCache
 			if (light->walk + 1 < g_flow.Frame())
 				continue;
 			pinned += light->user.pinned;
+			const auto held = light->why == Reason::kCount ? light->objects : Lights::Objects{};  // else there is no kept map now
 			lights.push_back({ { "light", std::format("{:X}", static_cast<std::uintptr_t>(id)) }, { "reference", std::format("{:08X}", light->user.reference) }, { "spot", light->user.spot },
 				{ "kept", light->why == Reason::kCount }, { "why_not", light->why == Reason::kCount ? "" : kReasonNames[static_cast<std::size_t>(light->why)] },
 				{ "since_the_last_log_line", Lights::Effect(light->shares) }, { "roots", light->starts.roots }, { "roots_listed_again", light->starts.again },
-				{ "nested_roots", light->starts.nested }, { "check_ms", light->starts.checkMs }, { "self_check_rounds", light->Rounds() }, { "objects_in_the_kept_map", light->objects.still },
-				{ "objects_moving_or_just_moved", light->objects.moving }, { "objects_never_kept", light->objects.never }, { "objects_below_nested_roots", light->objects.nested }, { "foreign_fade_objects", light->named } });
+				{ "nested_roots", light->starts.nested }, { "check_ms", light->starts.checkMs }, { "self_check_rounds", light->Rounds() }, { "objects_cast_from_the_kept_map", held.casting }, { "objects_still_that_cast_nothing", held.idle },
+				{ "objects_moving_or_just_moved", held.moving }, { "objects_never_kept", held.never }, { "objects_below_nested_roots", held.nested }, { "foreign_fade_objects", light->named } });
 		}
 		return {
 			{ "installed", Installed() },

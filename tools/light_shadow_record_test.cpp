@@ -1141,6 +1141,111 @@ namespace
 		Check(!rig.cache.ThisFrame().kept && rig.cache.Why() == Reason::kContradicted, "L a walk that comes to none of the roots is said");
 	}
 
+	/// A record does not grow by what goes and comes back. a_every: the frames between two changes.
+	void NoGrowth()
+	{
+		const auto live = [](const Rec& a_record) {
+			std::size_t nodes = 0, kids = 0;
+			for (const auto& node : a_record.Nodes())
+				if (node.kind != Rec::Kind::kDead)
+					++nodes, kids += node.kidCount;
+			return std::pair{ nodes, kids };
+		};
+		for (int how = 0; how < 3; ++how) {
+			World world(44u + static_cast<std::uint32_t>(how));
+			world.Build(150);
+			Cell cell(world);
+			cell.always.clear();
+			Rig rig;
+			const Light light = AnyLight(2);
+			std::uint32_t frame = 1;
+			const auto run = [&](int a_frames) {
+				for (int i = 0; i < a_frames; ++i, ++frame) {
+					World::Bounds(world.root);
+					cell.Write();
+					CheckFrame(world, rig, light, frame, 1.0 + frame * 0.02, "L a record that does not grow");
+				}
+			};
+			run(80);
+			const auto& record = rig.cache.record;
+			std::size_t nodes = 0, space = 0;
+			const auto [first, firstKids] = live(record);
+			const auto restarts = rig.cache.restarts;
+			for (int round = 0; round < 600; ++round) {
+				cell.seen[static_cast<std::size_t>(round / 2 % 3)] ^= 1;  // one room after the other goes and comes back
+				for (int n = 0; n < 3 && how == 1; ++n)  // and things go from one node to another
+					cell.Change(7);
+				if (how == 2) {  // and lists of children get longer and longer
+					auto& kids = world.rooms[static_cast<std::size_t>(round % 3)]->kids;
+					kids.insert(kids.end(), 20, nullptr);
+				}
+				run(2);
+				if (round == 31)
+					nodes = record.Nodes().size(), space = record.KidSpace();
+			}
+			Check(rig.cache.restarts == restarts && rig.cache.ThisFrame().kept, "L the record is the same one");
+			if (how == 0) {
+				Check(record.Nodes().size() == nodes && record.KidSpace() == space, "L rooms that go and come back take the places they had");
+				Check(nodes <= first + 8, "L and no others");
+			}
+			// A list has room for a quarter more than it needs, and what longer ones had that were in its place; as much again may be given up.
+			Check(record.Nodes().size() <= first * 2 && record.KidSpace() <= (std::max(firstKids, live(record).second) * 5 / 4 + 12 * first) * 2 + 4096, "L what goes to and fro makes a record no larger than it has to be");
+			std::printf("L 300 times a room goes and comes back, %d: %zu nodes at first, %zu places in the end; %zu children, room for %zu\n", how, first, record.Nodes().size(), live(record).second, record.KidSpace());
+		}
+		World world(47);  // for a long time, in every frame
+		world.Build(60);
+		Cell cell(world);
+		cell.always.clear();
+		Rig rig;
+		const Light light = AnyLight(2);
+		bool large = false;
+		for (std::uint32_t frame = 1; frame < 15000; ++frame) {
+			cell.seen[0] = frame % 2, cell.seen[2] = !cell.seen[0];
+			cell.Write();
+			rig.Frame(world.root, light, frame, 1.0 + frame * 0.02);
+			large |= rig.cache.Why() == Reason::kTooLarge;
+		}
+		Check(!large && rig.cache.ThisFrame().kept, "L rooms that trade places in every frame do not make a record too large");
+	}
+
+	/// Much is moved together only in a frame in which the light's map is drawn as a whole anyway.
+	void MuchToMove()
+	{
+		World world(48);
+		world.Build(150);
+		Rig rig;
+		const Light light = AnyLight(2);
+		std::uint32_t frame = 1;
+		const auto run = [&](int a_frames) {
+			for (int i = 0; i < a_frames; ++i, ++frame) {
+				World::Bounds(world.root);
+				CheckFrame(world, rig, light, frame, 1.0 + frame * 0.02, "L long lists of children");
+			}
+		};
+		run(80);
+		const auto& record = rig.cache.record;
+		const auto restarts = rig.cache.restarts;
+		std::size_t before = 0;
+		for (std::size_t length = 1000; length < 27000; length = length * 13 / 10) {
+			for (auto* room : world.rooms)
+				room->kids.resize(std::max(room->kids.size(), length), nullptr);
+			const int whole = rig.totals.paintAll;
+			run(1);
+			if (length > 22000)
+				Check(rig.totals.paintAll == whole && record.KidSpace() >= before, "L in a frame like any other they stay where they are");
+			before = record.KidSpace();
+		}
+		run(80);
+		Check(record.KidSpace() == before && before > 200000, "L and go on staying there");
+		const int whole = rig.totals.paintAll;
+		for (auto* ref : world.refs)
+			World::Move(ref, 3.0f, 0.0f, 0.0f);
+		run(1);
+		Check(rig.totals.paintAll == whole + 1 && record.KidSpace() < before / 2 && rig.cache.restarts == restarts, "L until all of the map is drawn again");
+		std::printf("L long lists: room for %zu, then %zu\n", before, record.KidSpace());
+		run(80);
+	}
+
 	/// A shape that is a root below another root: drawn in every frame, and its entry stays the same one.
 	void NestedStays()
 	{
@@ -1876,6 +1981,8 @@ int main()
 	Starts();
 	FirstEntries();
 	NestedStays();
+	NoGrowth();
+	MuchToMove();
 	RoomsAtRest();
 	Rooms();
 	Races();

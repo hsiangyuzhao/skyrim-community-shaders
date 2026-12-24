@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -336,6 +337,7 @@ namespace LightShadow
 		struct Counts
 		{
 			std::uint32_t nodes = 0, still = 0;
+			std::uint32_t casting = 0;                         ///< of the still ones: with an image in the kept map
 			std::uint32_t moving = 0;                          ///< shapes drawn in the last walk that may become still
 			std::uint32_t unmeasured = 0;                      ///< still shapes whose space is not known
 			std::array<std::uint32_t, kUnkeptCodes> unkept{};  ///< shapes handed over in the last walk that never will, by reason
@@ -354,8 +356,9 @@ namespace LightShadow
 			table_.clear();
 			dirty_.clear();
 			pending_.clear();
-			freeNodes_.clear();
+			holes_.clear();
 			freeShapes_.clear();
+			kidWaste_ = 0;
 			unkept_.fill(0);
 			disagrees_ = false;
 			nestedRoots_ = 0;
@@ -368,6 +371,32 @@ namespace LightShadow
 		/// More than this is not kept.
 		static constexpr std::size_t kMostEntries = 60000;
 		[[nodiscard]] bool TooLarge() const { return nodes_.size() + shapes_.size() > kMostEntries || kidObjects_.size() > kMostEntries * 8; }
+		/// The room for lists of children, whoever has it.
+		[[nodiscard]] std::size_t KidSpace() const { return kidObjects_.size(); }
+		/// Between the comparison and the walk: moves the lists of children together once more than half of their room is given up (a list that
+		/// outgrows its room gets another one). a_repaints: the light has much to do in this frame anyway; else only if it takes next to no time.
+		void Tidy(bool a_repaints)
+		{
+			const std::size_t kept = kidObjects_.size() - kidWaste_;
+			if (kidWaste_ < kLeastWaste || kidWaste_ < kept || (!a_repaints && kept > kMostMoved))
+				return;
+			static std::vector<Object> objects;  // stays as large as it was needed: no new memory in the middle of a frame
+			static std::vector<std::uint32_t> refs;
+			objects.reserve(kidObjects_.capacity());
+			refs.reserve(kidRefs_.capacity());
+			objects.resize(kept);
+			refs.resize(kept);
+			std::uint32_t to = 0;
+			for (auto& node : nodes_) {  // the places without a node keep their room for the next one
+				std::copy_n(kidObjects_.begin() + node.kids, node.kidCount, objects.begin() + to);
+				std::copy_n(kidRefs_.begin() + node.kids, node.kidCount, refs.begin() + to);
+				node.kids = to;
+				to += node.kidRoom;
+			}
+			kidObjects_.swap(objects);
+			kidRefs_.swap(refs);
+			kidWaste_ = 0;
+		}
 
 		/// Before the first walk of a new record, which starts from a_roots.
 		void Begin(const Roots<Object>& a_roots, std::uint32_t a_frame, double a_now)
@@ -799,6 +828,7 @@ namespace LightShadow
 			for (const auto& shape : shapes_) {
 				if (shape.kind == Kind::kStill && shape.reached) {
 					++counts.still;
+					counts.casting += shape.casts == Casts::kYes;
 					counts.unmeasured += !scene.Measured(shape.state);
 				} else if (shape.kind == Kind::kLive && !shape.always && shape.passFrame == frame_) {
 					++counts.moving;
@@ -826,6 +856,7 @@ namespace LightShadow
 	private:
 		static constexpr std::uint32_t kAhead = 12, kAheadNew = 6;
 		static constexpr std::size_t kMostReserved = 8192;   ///< entries; more than that is made room for as it comes
+		static constexpr std::size_t kLeastWaste = 4096, kMostMoved = 65536;  ///< Tidy
 		static constexpr std::uint8_t kRevisits = 3;         ///< a change by another thread during one of them is made good by the next
 		static constexpr std::uint8_t kTries = 3;            ///< the same for a shape that is not drawn
 		static constexpr std::uint32_t kReconsider = 4;      ///< frames between two looks at whether a shape may be still now
@@ -979,7 +1010,9 @@ namespace LightShadow
 				AddLive(index, -1);
 			nodes_[index].kind = Kind::kDead;
 			nodes_[index].state = {};
-			freeNodes_.push_back(index);
+			if (holes_.size() * 64 <= index)
+				holes_.resize(nodes_.size() / 64 + 1);
+			holes_[index / 64] |= 1ull << index % 64;
 		}
 		/// An entry that does not fit its object any more goes; the walk makes another one. a_hidden: when the object is shown again.
 		void Drop(std::uint32_t a_ref, bool a_hidden)
@@ -1039,17 +1072,18 @@ namespace LightShadow
 			}
 			return RefShape(index);
 		}
-		/// A new node in a hole or at the end; its index is above its parent's (Verify's order).
+		/// A new node in a hole or at the end; its index is above its parent's (Verify's order). The first hole there is: a walk comes to parents
+		/// first, so what comes back below a node is put where it was, one after the other.
 		std::uint32_t NodeHole(Object a_object, std::uint32_t a_parent)
 		{
 			std::uint32_t index = static_cast<std::uint32_t>(nodes_.size());
-			for (std::size_t tried = 0; tried < std::min<std::size_t>(freeNodes_.size(), 16); ++tried) {
-				auto& free = freeNodes_[freeNodes_.size() - 1 - tried];
-				if (a_parent != kNone && free <= a_parent)
+			const std::uint32_t from = a_parent + 1;
+			for (std::size_t word = from / 64; word < holes_.size(); ++word) {
+				const std::uint64_t free = holes_[word] & (word == from / 64 ? ~0ull << from % 64 : ~0ull);
+				if (!free)
 					continue;
-				index = free;
-				free = freeNodes_.back();
-				freeNodes_.pop_back();
+				index = static_cast<std::uint32_t>(word * 64) + static_cast<std::uint32_t>(std::countr_zero(free));
+				holes_[word] &= ~(1ull << index % 64);
 				break;
 			}
 			if (index == nodes_.size())
@@ -1083,6 +1117,7 @@ namespace LightShadow
 			if (a_count <= node.kidRoom)
 				return node.kids;
 			const std::uint32_t kids = static_cast<std::uint32_t>(kidObjects_.size());
+			kidWaste_ += node.kidRoom;
 			node.kidRoom = a_count + a_count / 4 + 4;
 			kidObjects_.resize(kidObjects_.size() + node.kidRoom);
 			kidRefs_.resize(kidObjects_.size());
@@ -1346,7 +1381,9 @@ namespace LightShadow
 		std::vector<std::uint32_t> forwarded_;        // shapes the walk goes to for a map of ours in this frame
 		std::vector<std::uint32_t> table_;            // those handed over, by object, open addressing
 		std::vector<Found> moved_, came_;             // came_: ref is the place in the list
-		std::vector<std::uint32_t> freeNodes_, freeShapes_;
+		std::vector<std::uint64_t> holes_;  // a bit for each place in nodes_ that has no node
+		std::vector<std::uint32_t> freeShapes_;
+		std::size_t kidWaste_ = 0;          // room for children that belongs to no place any more
 		std::array<std::uint32_t, kUnkeptCodes> unkept_{};
 		std::uint32_t frame_ = 0, mark_ = 0;
 		double now_ = 0.0;
@@ -1492,6 +1529,7 @@ namespace LightShadow
 			record.BeginWalk(full);
 			if (full) {
 				plan_.walk = Walk::kRecord;
+				record.Tidy(true);
 				return plan_;
 			}
 			if (first_) {
@@ -1500,6 +1538,7 @@ namespace LightShadow
 			} else {
 				Clear(record.Dirty());
 			}
+			record.Tidy(plan_.paintAll);
 			state_ = State::kKept;
 			plan_.kept = true;
 			plan_.walk = Walk::kPruned;

@@ -109,7 +109,8 @@ namespace LightShadow
 		/// What the walk hands to a light with a kept map: what the map holds of it and what is drawn in every frame all the same.
 		struct Objects
 		{
-			std::uint32_t still = 0;
+			std::uint32_t casting = 0;  ///< in the map, with an image
+			std::uint32_t idle = 0;     ///< still, and casting nothing
 			std::uint32_t moving = 0;  ///< or just moved
 			std::uint32_t never = 0;   ///< for one of Scene::Unkept's reasons
 			std::uint32_t nested = 0;  ///< of these: below a root that hangs below another one
@@ -137,7 +138,7 @@ namespace LightShadow
 			Reason noMap = Reason::kCount; ///< why it could not be given a kept map in its last walk; else kCount
 			Starts starts;                 ///< of its last walk
 			Shares shares;                 ///< since TakeTallies()
-			Objects objects;               ///< looked at once in a second
+			Objects objects;               ///< looked at once in a second while its kept map is in use; since TakeTallies() at the earliest
 			double objectsAt = -1.0e9;
 			std::map<std::string, std::uint32_t> named;  ///< those drawn for Scene::kNamed, and how many of each
 			// the self-check
@@ -261,8 +262,6 @@ namespace LightShadow
 		void Renew(Light& a_light)
 		{
 			TakeTally(a_light, departed);
-			a_light.objects = {};
-			a_light.objectsAt = -1.0e9;
 			a_light.named.clear();
 			a_light.cache.Restart(now, frame, Reason::kNewLight);
 			a_light.unpainted = false;
@@ -574,11 +573,14 @@ namespace LightShadow
 			return std::format("in effect for {} of {} lights with a shadow map, in more than half of their frames", kept, all);
 		}
 		/// That a light has a kept map does not say that it is of much use: how much of what it reaches is in it.
-		[[nodiscard]] static std::string Holds(const Objects& a_objects)
+		/// a_kept: it had one in the time that is told of.
+		[[nodiscard]] static std::string Holds(const Objects& a_objects, bool a_kept)
 		{
+			if (!a_kept)
+				return "no kept map";
 			const std::uint32_t drawn = a_objects.moving + a_objects.never;
-			return std::format("{} objects in the kept map, {} drawn every frame ({} moving or just moved, {} nested_root){}", a_objects.still, drawn, a_objects.moving, a_objects.nested,
-				drawn > a_objects.still ? ", MOST ARE DRAWN EVERY FRAME" : "");
+			return std::format("{} objects cast from the kept map ({} more cast nothing), {} drawn every frame ({} moving or just moved, {} nested_root){}", a_objects.casting, a_objects.idle, drawn,
+				a_objects.moving, a_objects.nested, drawn > a_objects.casting ? ", MOST ARE DRAWN EVERY FRAME" : "");
 		}
 		/// In how many frames, with every reason and its share. A reason with more than half is said to be so: then the kept maps do not do here
 		/// what they are for.
@@ -705,7 +707,7 @@ namespace LightShadow
 			const auto counts = a_light.cache.record.Count();
 			const std::uint32_t before = std::accumulate(a_light.named.begin(), a_light.named.end(), 0u, [](std::uint32_t a_sum, const auto& a_pair) { return a_sum + a_pair.second; });
 			a_light.objectsAt = now;
-			a_light.objects = { counts.still, counts.moving, std::accumulate(counts.unkept.begin(), counts.unkept.end(), 0u), counts.unkept[kNested] };
+			a_light.objects = { counts.casting, counts.still - counts.casting, counts.moving, std::accumulate(counts.unkept.begin(), counts.unkept.end(), 0u), counts.unkept[kNested] };
 			if (counts.unkept[Scene::kNamed] == before)
 				return;
 			a_light.named.clear();
@@ -718,6 +720,8 @@ namespace LightShadow
 			if (a_light.shares.All())
 				o_tallies.push_back({ nameOf ? nameOf(a_light.user) : std::string(), a_light.shares, a_light.starts, a_light.objects, a_light.Rounds() });
 			a_light.shares = {};
+			a_light.objects = {};
+			a_light.objectsAt = -1.0e9;
 		}
 		void FreeMap(Light& a_light)
 		{

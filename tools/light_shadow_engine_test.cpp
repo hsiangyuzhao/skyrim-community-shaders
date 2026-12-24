@@ -1380,6 +1380,7 @@ namespace
 			{ "fade node gone", [=](World&, Memory* s) { Put(fade(s), 0x130, 0.0f); return true; } },
 			{ "fade amount", [=](World&, Memory* s) { Put(fade(s), 0x100, 0.0f); return true; } },
 			{ "level of detail", [=](World&, Memory* s) { Put(fade(s), 0x152, static_cast<std::uint8_t>(Get<std::uint8_t>(fade(s), 0x152) ^ 3)); return true; } },
+			{ "nothing of its level of detail", [=](World&, Memory* s) { if (const int t = Get<std::uint8_t>(s, 0x150); t != 5 && t != 6) return false; Put(fade(s), 0x152, static_cast<std::uint8_t>(0)); Put(fade(s), 0x153, static_cast<std::uint8_t>(0x20)); return true; } },
 			{ "fade node hidden", [=](World&, Memory* s) { flip(fade(s), 0xF4, 1); return true; } },
 			{ "node always drawn", [=](World&, Memory* s) { flip(fade(s), 0xF4, 1u << 11); return true; } },
 			{ "detached", [=](World& w, Memory* s) { w.Detach(fade(s)); w.Bounds(w.root); return true; } },
@@ -2571,6 +2572,9 @@ namespace
 		{
 			Scene s(80, four);  // twelve rooms, fifteen doors, four lights
 			Cell cell(s.world, 12, 0);
+			for (std::size_t i = 0; i < s.world.shapes.size(); i += 9)  // some cast nothing
+				if (auto* property = Get<Memory*>(s.world.shapes[i], 0x128))
+					Put(property, 0x38, Get<std::uint64_t>(property, 0x38) | 4);
 			cell.twice = true;
 			run(s, cell, 1, "the list is written twice for a light that has just come");
 			Check(s.Of(0).starts.roots == 12 + cell.doors.size() + 1 && s.Of(0).starts.again == s.Of(0).starts.roots + cell.doors.size() * 2, "7 what the walk started from is counted");
@@ -2588,12 +2592,24 @@ namespace
 						drawn += Casts(shape), Check(!StillHash(s.world, shape), "7 at rest only what is never still is drawn");
 				}
 			}
+			std::uint32_t cast = 0;
+			for (std::size_t l = 0; l < four.size(); ++l) {
+				std::vector<const void*> shapes;
+				s.game.FromScratch(four[l], shapes);
+				std::set<const void*> kept(shapes.begin(), shapes.end());
+				std::erase_if(kept, [&](const void* a_shape) { return !Casts(a_shape) || std::find(s.game.live[l].begin(), s.game.live[l].end(), a_shape) != s.game.live[l].end(); });
+				const auto& objects = s.Of(static_cast<int>(l)).objects;
+				Check(objects.casting == kept.size() && objects.idle > 0, "7 what is said to be cast from the kept map is what the game casts and what is not drawn: " + Lights::Holds(objects, true) + ", " + std::to_string(kept.size()));
+				cast += objects.casting;
+			}
 			const auto tallies = s.game.flow.TakeTallies();
 			Check(tallies.size() == 4 && Lights::Effect(tallies) == "in effect for 4 of 4 lights with a shadow map, in more than half of their frames", "7 for every light: " + Lights::Effect(tallies));
 			for (const auto& tally : tallies) {
 				Check(Lights::Effect(tally.shares) == "in effect in 200 of 200 frames (100.0%)", "7 in every frame");
-				Check(tally.objects.still > 100 && tally.objects.still > tally.objects.never && !tally.objects.moving && !tally.objects.nested && tally.starts.roots && tally.starts.checkMs == 0.25f, "7 and what its map holds: " + Lights::Holds(tally.objects));
+				cast -= tally.objects.casting;
+				Check(tally.objects.casting > 100 && tally.objects.casting > tally.objects.never && !tally.objects.moving && !tally.objects.nested && tally.starts.roots && tally.starts.checkMs == 0.25f, "7 and what its map holds: " + Lights::Holds(tally.objects, true));
 			}
+			Check(cast == 0, "7 the same as at the moment");
 			Check(s.game.flow.Look().nodes > 0 && s.Of(0).starts.again == cell.doors.size() && drawn * 2 < engine, "7 most is not drawn any more");
 			std::printf("7 twelve rooms, %zu doors, four lights at rest: %zu draws in a frame, the game's way %zu\n", cell.doors.size(), drawn / 200, engine / 200);
 			const auto restarts = s.Of(0).cache.restarts;
@@ -2632,9 +2648,32 @@ namespace
 					if (i % 3)
 						Cell::Flip(thing);
 				run(s, cell, 1, "what is always drawn is hidden now and then");
+				for (const auto& node : s.Of(0).cache.record.Nodes())
+					if (std::find(cell.always.begin(), cell.always.end(), node.object) != cell.always.end())
+						Check(!node.revisits, "7 nor walked again");
 			}
 			Check(painted() == before && s.Of(0).cache.record.Nodes()[0].known, "7 nothing is drawn again or looked for because of that");
 			all(s, "after that");
+		}
+		for (unsigned seed = 70; seed < 74; ++seed) {  // a node that only looks at its first two places
+			Scene s(seed, { MakeLight(0, 0), MakeLight(1, 2) });
+			Cell cell(s.world, 5, 0);
+			auto* const node = s.world.Node(g_bsp);
+			s.world.Attach(cell.rooms[1], node);
+			for (int i = 0; i < 4; ++i)
+				s.world.Attach(node, s.world.Thing());
+			run(s, cell, 80, "before its children trade places");
+			for (int i = 0; i < 200; ++i) {
+				auto& list = s.world.lists[node];
+				if (i % 8 < 3)
+					std::swap(list[static_cast<std::size_t>(s.world.I(4))], list[static_cast<std::size_t>(s.world.I(4))]);
+				s.world.Relist(node);
+				if (i % 50 == 40)  // for good
+					for (int n = 0; n < 60; ++n)
+						run(s, cell, 1, "its children stay");
+				run(s, cell, 1, "its children trade places");
+			}
+			all(s, "after that trade");
 		}
 		for (unsigned seed = 81; seed < 87; ++seed) {  // roots below other roots
 			Scene s(seed, { MakeLight(0, 0), MakeLight(1, 2) });
@@ -2794,6 +2833,8 @@ namespace
 			told = s.game.flow.TakeTallies();
 			Check(told.size() == 2 && told[0].shares.plain[static_cast<std::size_t>(Reason::kOff)] == 30 && told[0].shares.plain[static_cast<std::size_t>(Reason::kUnreadable)] == 5 && told[0].shares.kept == 0 &&
 					  told[1].shares.plain[static_cast<std::size_t>(Reason::kUnreadable)] == 5 && told[1].shares.kept == 30, "5 the reasons of each light");
+			Check(told[0].objects.casting + told[0].objects.idle + told[0].objects.never == 0 && told[1].objects.casting > 0, "5 what a map held before that is not told of a light that had none since");
+			Check(s.Of(1).objects.casting == 0 && Lights::Holds(told[0].objects, told[0].shares.kept != 0) == "no kept map", "5 but that there is none");
 			Check(Lights::Effect(told) == "in effect for 1 of 2 lights with a shadow map, in more than half of their frames", "5 how many: " + Lights::Effect(told));
 			s.Run(100);
 			const auto one = s.game.lights[1];
@@ -2804,11 +2845,17 @@ namespace
 			Check(told.size() == 2 && Lights::Effect(told).starts_with("in effect for 2 of 2"), "5 a light that is gone is told of all the same: " + Lights::Effect(told));
 			s.Run(10);
 			s.game.flow.Renew(s.Of(0));
-			Check(s.Of(0).shares.All() == 0 && s.Of(0).objects.still == 0 && s.game.flow.TakeTallies().size() == 1, "5 so is one another light has the address of");
-			Lights::Objects objects{ 10, 1, 12, 3 };
-			Check(Lights::Holds(objects) == "10 objects in the kept map, 13 drawn every frame (1 moving or just moved, 3 nested_root), MOST ARE DRAWN EVERY FRAME", "5 a kept map that is not of much use: " + Lights::Holds(objects));
+			Check(s.Of(0).shares.All() == 0 && s.Of(0).objects.casting == 0 && s.Of(0).objects.idle == 0 && s.game.flow.TakeTallies().size() == 1, "5 so is one another light has the address of");
+			Lights::Objects objects{ 10, 90, 1, 12, 3 };
+			Check(Lights::Holds(objects, true) == "10 objects cast from the kept map (90 more cast nothing), 13 drawn every frame (1 moving or just moved, 3 nested_root), MOST ARE DRAWN EVERY FRAME", "5 a kept map that is not of much use: " + Lights::Holds(objects, true));
 			objects.never = 9;
-			Check(Lights::Holds(objects) == "10 objects in the kept map, 10 drawn every frame (1 moving or just moved, 3 nested_root)", "5 one that is: " + Lights::Holds(objects));
+			Check(Lights::Holds(objects, true) == "10 objects cast from the kept map (90 more cast nothing), 10 drawn every frame (1 moving or just moved, 3 nested_root)", "5 one that is: " + Lights::Holds(objects, true));
+			for (const std::uint32_t kept : { 1u, 10u, 15u, 16u }) {  // of 30 frames
+				std::vector<Lights::Tally> tally(1);
+				tally[0].shares.kept = kept;
+				tally[0].shares.plain[static_cast<std::size_t>(Reason::kRoomsChange)] = 30 - kept;
+				Check(Lights::Effect(tally).starts_with(kept == 16 ? "in effect for 1 of 1" : "in effect for 0 of 1"), "5 now and then is not in effect: " + Lights::Effect(tally));
+			}
 		}
 		{
 			Scene s(68, { MakeLight(0, 2) });  // shapes whose fade node is not above them are named
