@@ -25,7 +25,6 @@
 #include "Utils/GpuTimers.h"
 #include "Utils/LatencyPacer.h"
 #include "Utils/LightRegistry.h"
-#include "Utils/Batch39Engine.h"
 #include "Utils/OnScreenMessage.h"
 #include "Utils/HistoryRegistry.h"  // (stage C, C4)
 #include "Utils/ViewHistory.h"  // (stage C, C1)
@@ -520,7 +519,6 @@ namespace Util::FrameTrace
 			int64_t grassDrawn = -1;
 			bool shadowValid = false;
 			Util::GpuPhaseTimeline::ShadowInfo shadow{};
-			Batch39Engine::LightCasterCounts lightCasters{};
 		};
 
 		/// A name or text inside a CSV cell.
@@ -625,9 +623,6 @@ namespace Util::FrameTrace
 					out += std::format("{}{:.0f}-{:.0f}/{:.2f}", out.empty() ? "" : ";", s.startSplit[i], s.endSplit[i], s.unitsPerTexel[i]);
 				return out;
 			}());
-			a_emit([] { return std::string("shadow_light_casters_drawn"); }, shadow(a_d.lightCasters.drawn));
-			a_emit([] { return std::string("shadow_light_casters_culled"); }, shadow(a_d.lightCasters.culled));
-			a_emit([] { return std::string("shadow_light_casters_kept_character"); }, shadow(a_d.lightCasters.keptCharacter));
 		}
 
 		struct Row
@@ -950,7 +945,6 @@ namespace Util::FrameTrace
 					for (const auto& row : Util::kOpaquePhaseRows)
 						o_d.opaquePixels += std::format("{}{}={:.0f}", o_d.opaquePixels.empty() ? "" : ";", row.shortName, rep.lastPsInvocations[static_cast<size_t>(row.phase)]);
 				o_d.shadow = rep.shadow;
-				o_d.lightCasters = Batch39Engine::LightCastersLastFrame();
 				o_d.shadowValid = true;
 			}
 			// State::Reset has counted the frame already when this runs.
@@ -1443,8 +1437,6 @@ namespace Util::FrameTrace
 				out << "#   dn_passes = denoiser passes (name=GPU ms/calls); grass_path 0 = engine, 1 = optimized, 2 = waiting for shaders; shadow_cascade_ranges =\n";
 				out << "#   start-end/units per texel. gp_* is the GPU time of the row's own frame; ph_* / opq_* GPU, dn_*, opq_pixels and grass_instances_drawn are the\n";
 				out << "#   newest result on that row, a few frames old. The first rows (timers not delivered yet) and gp_* of the last ones are -1.\n";
-				out << "#   shadow_light_casters_* (54y) = draws into the game's light shadow maps: made, culled (their shadow cannot reach the view), kept_character = made only\n";
-				out << "#   because the object belongs to a character or has no reference.\n";
 				out << "#   GPU gap / idle of a frame = gpu_elapsed_ms - gpu_work_ms; untracked GPU = gpu_work_ms - gp_total_gpu_ms.\n";
 				out << "# (R6) r6_enter / r6_leave = lights that entered / left the New Rules: Light Selection table, r6_fade_dropped = fading lights dropped for a\n";
 				out << "#   stronger new one, summed since the previous row; r6_cap_lights = valid lights beyond the table and its group records (mean per selection); -1 = not running.\n";

@@ -32,7 +32,6 @@
 #include "Utils/GpuTimers.h"
 #include "Utils/OcclusionOwners.h"
 #include "Utils/PerfOptions.h"
-#include "Utils/ShadowCasterCull.h"
 #include "Utils/UI.h"
 #include "Utils/WaterReflections.h"
 
@@ -114,150 +113,40 @@ namespace Batch39Engine
 		bool g_depthHookInstalled = false;
 		bool g_samplerHookInstalled = false;
 
-		// Shadow casters left out of the shadow map being drawn (ShadowCasterCull.h). The brackets (SetSunCascade, BeginLightShadow) choose the rule.
-		ShadowCasterCull::Context g_cullRule{};
-		bool g_testCasters = false;     // inside a bracket whose casters CullCaster tests or counts
-		bool g_inLightShadow = false;   // that bracket is a light's
-		// The light's own map, when the light also draws character maps (from another camera); its slice is assigned as the map is begun.
-		const RE::BSShadowLight::ShadowmapDescriptor* g_ownMapOnly = nullptr;
+		// (47p, A) Small far casters in the sun's far cascade(s).
+		bool g_smallCullOn = false;  // latched at the cascade bracket
+		RE::NiPoint3 g_cullEye{};
 		uint32_t g_smallCulled = 0, g_smallCulledLast = 0;
-		LightCasterCounts g_lightCasters{}, g_lightCastersLast{};
-		// The camera the light rule used this frame, for the comparison with the one the depth prepass draws with.
-		ShadowCasterCull::Camera g_cullCamera{};
-		uint32_t g_cullCameraFrame = UINT32_MAX;
-		CullCameraCheck g_cullCameraCheck{};
 
-		/// Whose part a geometry is. Each node's own reference (CommonLib's GetUserData() falls back to the parents and stops at the first one,
-		/// so a reference held under an actor's 3D would hide the actor). o_billboard: a parent turns towards the camera of the moment.
-		ShadowCasterCull::Owner OwnerOf(const RE::BSGeometry* a_geometry, bool* o_billboard = nullptr)
-		{
-			static const std::uintptr_t billboard = RE::VTABLE_NiBillboardNode[0].address();
-			return ShadowCasterCull::FindOwner(static_cast<const RE::NiAVObject*>(a_geometry),
-				[](const RE::NiAVObject* a_node) { return static_cast<const RE::NiAVObject*>(a_node->parent); },
-				[o_billboard](const RE::NiAVObject* a_node) {
-					if (o_billboard && *reinterpret_cast<const std::uintptr_t*>(a_node) == billboard)
-						*o_billboard = true;
-					const auto* ref = REL::RelocateMember<RE::TESObjectREFR*>(a_node, 0x0F8, 0x110);
-					return !ref ? 0 : ref->Is(RE::FormType::ActorCharacter) ? 2 : 1;
-				});
-		}
-
-		/// A character's part: skinned, or anything under an actor's 3D (weapons, shields, torches, hair, worn items).
+		/// A character's part: skinned, or anything under an actor's 3D (weapons, shields, torches, hair, worn items). Reads each node's own
+		/// reference up to the root: CommonLib's GetUserData() falls back to the parents and stops at the first one, so a reference held under
+		/// an actor's 3D would hide the actor.
 		bool IsCharacterPart(const RE::BSGeometry* a_geometry)
 		{
-			return a_geometry->GetGeometryRuntimeData().skinInstance || OwnerOf(a_geometry) == ShadowCasterCull::Owner::kCharacter;
+			if (a_geometry->GetGeometryRuntimeData().skinInstance)
+				return true;
+			constexpr int kMaxParents = 64;  // more than any real chain: stops a loop
+			const RE::NiAVObject* node = a_geometry;
+			for (int i = 0; node && i < kMaxParents; ++i, node = node->parent) {
+				const auto* ref = REL::RelocateMember<RE::TESObjectREFR*>(node, 0x0F8, 0x110);
+				if (ref && ref->Is(RE::FormType::ActorCharacter))
+					return true;
+			}
+			return false;
 		}
 
-		ShadowCasterCull::Vec3 ToVec3(const RE::NiPoint3& a_point) { return { a_point.x, a_point.y, a_point.z }; }
-
-		/// Why a caster the geometry would leave out is drawn all the same (asked only for those).
-		ShadowCasterCull::Keep KeepCaster(const RE::BSRenderPass* a_pass)
+		bool CullSmallCaster(const RE::BSRenderPass* a_pass)
 		{
-			using namespace ShadowCasterCull;
-			const auto* geometry = a_pass->geometry;
-			if (geometry->GetGeometryRuntimeData().skinInstance)
-				return Keep::kCharacter;
-			// The far sun cascades: what has no reference anywhere counts as nobody's.
-			if (g_cullRule.rule == Rule::kSmallFar)
-				return OwnerOf(geometry) == Owner::kCharacter ? Keep::kCharacter : Keep::kNone;
-			// Only plain triangle shapes whose vertices stay where the bound was made; wind-animated trees move theirs in the shader.
-			using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-			const auto* property = a_pass->shaderProperty;
-			if (geometry->GetType() != RE::BSGeometry::Type::kTriShape || !property ||
-				property->flags.any(Flag::kSkinned, Flag::kTreeAnim, Flag::kBillboard, Flag::kLODLandscape, Flag::kLODObjects, Flag::kHDLODObjects))
-				return Keep::kUncertain;
-			if (g_ownMapOnly) {
-				auto* shadowState = globals::game::shadowState;
-				if (!shadowState)
-					return Keep::kUncertain;
-				GET_INSTANCE_MEMBER(depthStencilSlice, shadowState)
-				if (static_cast<uint32_t>(depthStencilSlice) != g_ownMapOnly->shadowmapIndex)
-					return Keep::kUncertain;
-			}
-			bool billboard = false;
-			if (OwnerOf(geometry, &billboard) != Owner::kOther)
-				return Keep::kCharacter;  // an actor's, or no telling whose
-			return billboard ? Keep::kUncertain : Keep::kNone;
-		}
-
-		/// True: this pass is left out of the shadow map being drawn. The one decision, for the sun's far cascades and for lights.
-		bool CullCaster(const RE::BSRenderPass* a_pass)
-		{
-			using namespace ShadowCasterCull;
-			auto verdict = Verdict::kDraw;
-			if (a_pass && a_pass->geometry && g_cullRule.rule != Rule::kOff) {
-				const auto& bound = a_pass->geometry->worldBound;
-				verdict = Judge(g_cullRule, ToVec3(bound.center), bound.radius, [a_pass] { return KeepCaster(a_pass); });
-			}
-			const bool cull = verdict == Verdict::kCull;
-			if (g_inLightShadow) {
-				++(cull ? g_lightCasters.culled : g_lightCasters.drawn);
-				g_lightCasters.keptCharacter += verdict == Verdict::kDrawCharacter;
-			} else {
-				g_smallCulled += cull;
-			}
-			return cull;
-		}
-
-		/// (left, right, top, bottom as tangents: how the engine keeps a perspective NiFrustum)
-		ShadowCasterCull::Camera ToCullCamera(const RE::NiCamera& a_camera)
-		{
-			const auto& r = a_camera.world.rotate.entry;
-			const auto& f = a_camera.GetRuntimeData2().viewFrustum;
-			return { ToVec3(a_camera.world.translate), { r[0][0], r[1][0], r[2][0] }, { r[0][1], r[1][1], r[2][1] }, { r[0][2], r[1][2], r[2][2] }, f.fLeft,
-				f.fRight, f.fTop, f.fBottom };
-		}
-
-		/// Reads what the rule needs of a light about to draw its shadow maps. Not usable: everything is drawn.
-		ShadowCasterCull::Light ReadLight(RE::BSShadowLight& a_light, bool a_paraboloid)
-		{
-			static RE::Setting* const poisson = RE::GetINISetting("fPoissonRadiusScale:Display");
-			const auto& descriptors = a_light.GetRuntimeData().shadowmapDescriptors;
-			const uint32_t maps = a_light.shadowMapCount;
-			// Every light's maps are slices of this one array; its size is what the mask's filter radius was divided by.
-			auto* texture = globals::game::renderer ? globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS].texture : nullptr;
-			if (!poisson || !texture || maps < 1 || maps > (a_paraboloid ? 2u : 1u) || descriptors.size() < maps || !descriptors[0].camera)
-				return {};
-			D3D11_TEXTURE2D_DESC desc{};
-			reinterpret_cast<ID3D11Texture2D*>(texture)->GetDesc(&desc);
-			const float size = static_cast<float>(std::min(desc.Width, desc.Height));
-			const auto& world = descriptors[0].camera->world;
-			const auto position = ToVec3(world.translate), axis = ToVec3(world.rotate.GetVectorX());
-			if (!a_paraboloid) {
-				const auto& f = descriptors[0].camera->GetRuntimeData2().viewFrustum;
-				const float falloff = REL::RelocateMember<float>(&a_light, 0x568, 0x5C8);  // BSShadowFrustumLight::falloff
-				return ShadowCasterCull::SpotLight(position, axis, f.fLeft, f.fRight, f.fTop, f.fBottom, falloff, size, poisson->data.f);
-			}
-			// An omni light's second half is drawn from the same place along the same axis (the vertex shader turns it round).
-			if (maps == 2 && (!descriptors[1].camera || !(descriptors[1].camera->world.translate.GetDistance(world.translate) < 0.01f) ||
-								 !(descriptors[1].camera->world.rotate.GetVectorX().GetDistance(world.rotate.GetVectorX()) < 0.001f)))
-				return {};
-			return ShadowCasterCull::ParaboloidLight(position, axis, maps == 2, size, poisson->data.f);
-		}
-
-		/// After the depth prepass: is the camera the light rule used this frame the one the prepass drew with? If it ever is not, the rule stays
-		/// off for the rest of the session (BeginLightShadow).
-		void CheckCullCamera()
-		{
-			if (!globals::state || g_cullCameraFrame != globals::state->frameCount)
-				return;
-			const auto depthCamera = UpscalingCamera::GetDepthCamera();
-			if (!depthCamera.fromPrepass)
-				return;
-			g_cullCameraFrame = UINT32_MAX;  // once per frame
-			const auto& v = depthCamera.frameBuffer->GetCameraView(0);
-			const auto& p = depthCamera.frameBuffer->GetCameraProjUnjittered(0);
-			const auto& eye = depthCamera.frameBuffer->GetCameraPosAdjust(0);
-			const ShadowCasterCull::Camera drawn{ { eye.x, eye.y, eye.z }, { v._31, v._32, v._33 }, { v._21, v._22, v._23 }, { v._11, v._12, v._13 },
-				(-1.0f - p._13) / p._11, (1.0f - p._13) / p._11, (1.0f - p._23) / p._22, (-1.0f - p._23) / p._22 };
-			++g_cullCameraCheck.compared;
-			if (ShadowCasterCull::CamerasDiffer(g_cullCamera, drawn)) {
-				g_cullCameraCheck.stopped = true;
-				logger::warn("[Engine] Light shadow culling stopped for this session: its camera ({:.1f} {:.1f} {:.1f}, forward {:.4f} {:.4f} {:.4f}) is not the "
-							 "one the depth prepass drew with ({:.1f} {:.1f} {:.1f}, forward {:.4f} {:.4f} {:.4f}), after {} matching frames",
-					g_cullCamera.eye.x, g_cullCamera.eye.y, g_cullCamera.eye.z, g_cullCamera.forward.x, g_cullCamera.forward.y, g_cullCamera.forward.z, drawn.eye.x,
-					drawn.eye.y, drawn.eye.z, drawn.forward.x, drawn.forward.y, drawn.forward.z, g_cullCameraCheck.compared - 1);
-			}
+			if (!g_smallCullOn || !a_pass || !a_pass->geometry)
+				return false;
+			const auto& b = a_pass->geometry->worldBound;
+			if (!(b.radius > 0.0f))
+				return false;
+			const float distance = b.center.GetDistance(g_cullEye);
+			if (!(b.radius < kSmallCasterSlope * distance) || IsCharacterPart(a_pass->geometry))
+				return false;
+			++g_smallCulled;
+			return true;
 		}
 
 		struct BSBatchRenderer_RenderPassImmediately
@@ -269,8 +158,8 @@ namespace Batch39Engine
 				const auto decision = RayTracingCasterFilter::Decide(a_pass);
 				if (decision == RayTracingCasterFilter::Decision::kSkip)
 					return;
-				// A caster whose shadow is not seen (one branch outside the brackets).
-				if (g_testCasters && CullCaster(a_pass))
+				// (47p, A) Small far objects cast no sun shadow in the far cascade (one branch while off).
+				if (g_smallCullOn && CullSmallCaster(a_pass))
 					return;
 				// (47z) Keep Buildings in the Game's Sun Shadow Map: drawn into the forward cascades instead (skipped as in 47y when
 				// that is not possible).
@@ -304,7 +193,6 @@ namespace Batch39Engine
 				func(a1, a2);
 				g_inDepthPrepass = previous;
 				UpscalingCamera::NotePrepassEnd();  // (54s F5 fix) this frame's depth camera (DepthCameraSelect::Resolve)
-				CheckCullCamera();
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
@@ -561,51 +449,14 @@ namespace Batch39Engine
 
 	void SetSunCascade(int a_index)
 	{
-		g_cullRule = {};
-		if (a_index >= 1 && PerfOptions::settings.SmallCasterCull)
+		g_smallCullOn = a_index >= 1 && PerfOptions::settings.SmallCasterCull;
+		if (g_smallCullOn) {
 			if (const auto worldCamera = UpscalingCamera::GetWorldCamera(); worldCamera.rootCamera)  // (54o) the world camera (off: the root node, as before)
-				g_cullRule = ShadowCasterCull::SmallFar(ToVec3(worldCamera.rootPosition), kSmallCasterSlope);
-		g_testCasters = g_cullRule.rule != ShadowCasterCull::Rule::kOff;
-	}
-
-	void BeginLightShadow(RE::BSShadowLight* a_light, bool a_paraboloid)
-	{
-		using namespace ShadowCasterCull;
-		g_cullRule = {};
-		g_testCasters = g_inLightShadow = true;
-		g_ownMapOnly = nullptr;
-		++g_lightCasters.lights;
-		if (!lightCasterCull || g_cullCameraCheck.stopped || !a_light || !globals::state)
-			return;
-		// What the rule relies on (the mask pass, its cleared channels, the light's fields) was read off SkyrimSE.exe 1.5.97 only.
-		static const bool verified = !REL::Module::IsVR() && REL::Module::get().version() == SKSE::RUNTIME_SSE_1_5_97;
-		if (!verified)
-			return;
-		// The root camera object itself: this early in the frame nothing has been uploaded for it yet (UpscalingCamera::GetWorldCamera).
-		const auto* camera = UpscalingCamera::GetWorldCamera().rootCamera;
-		if (camera && !camera->GetRuntimeData2().viewFrustum.bOrtho) {
-			const Camera view = ToCullCamera(*camera);
-			g_cullRule = ShadowVolume(view, ReadLight(*a_light, a_paraboloid));
-			if (g_cullRule.rule != Rule::kOff) {
-				g_cullCamera = view;
-				g_cullCameraFrame = globals::state->frameCount;
-				const auto& data = a_light->GetRuntimeData();
-				if (!a_paraboloid && data.drawFocusShadows)
-					g_ownMapOnly = &data.shadowmapDescriptors[0];
-			}
+				g_cullEye = worldCamera.rootPosition;
+			else
+				g_smallCullOn = false;
 		}
-		g_lightCasters.lightsNotTested += g_cullRule.rule == Rule::kOff;
 	}
-
-	void EndLightShadow()
-	{
-		g_cullRule = {};
-		g_ownMapOnly = nullptr;
-		g_testCasters = g_inLightShadow = false;
-	}
-
-	const LightCasterCounts& LightCastersLastFrame() { return g_lightCastersLast; }
-	const CullCameraCheck& CullCameraChecks() { return g_cullCameraCheck; }
 
 	uint32_t SmallCastersCulledLastFrame() { return g_smallCulledLast; }
 
@@ -715,11 +566,9 @@ namespace Batch39Engine
 			RebindPixelSamplers(aniso);
 		}
 
-		// Shadow caster count roll-over.
+		// (47p) Small-caster cull count roll-over.
 		g_smallCulledLast = g_smallCulled;
 		g_smallCulled = 0;
-		g_lightCastersLast = g_lightCasters;
-		g_lightCasters = {};
 
 		// Reflection cubemap statistics.
 		constexpr float kOld = 0.95f, kNew = 0.05f;
@@ -843,9 +692,6 @@ namespace Batch39Engine
 		};
 		j["hooks"] = { { "render_pass", g_passHookInstalled }, { "depth_prepass", g_depthHookInstalled }, { "ps_samplers", g_samplerHookInstalled } };
 		j["small_caster_cull"] = { { "culled_last_frame", g_smallCulledLast }, { "slope", kSmallCasterSlope } };  // (47p)
-		j["light_caster_cull"] = { { "on", lightCasterCull }, { "lights", g_lightCastersLast.lights }, { "lights_not_tested", g_lightCastersLast.lightsNotTested },
-			{ "drawn", g_lightCastersLast.drawn }, { "culled", g_lightCastersLast.culled }, { "kept_character", g_lightCastersLast.keptCharacter },
-			{ "camera_frames_compared", g_cullCameraCheck.compared }, { "stopped_camera_mismatch", g_cullCameraCheck.stopped } };
 
 		j["engine_ini"] = {
 			{ "fCubeMapRefreshRate:Water_seconds", ReadEngineFloat("fCubeMapRefreshRate:Water", -1.0f) },

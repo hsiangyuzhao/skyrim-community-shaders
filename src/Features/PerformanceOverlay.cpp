@@ -807,8 +807,7 @@ void PerformanceOverlay::DrawOverlay()
 					"The whole GPU frame split into the game's rendering stages (shadows, scene, water, sky, post-processing...)."))
 				DrawEngineGpuTable();
 			if (Section("Details: Shadow maps##PerfSecShadows", this->settings.SectionShadows,
-					"How the sun shadow is set up this frame: cascade count and distances, character and light shadow maps, "
-					"and how many draws the light shadow maps left out. "
+					"How the sun shadow is set up this frame: cascade count and distances, character and light shadow maps. "
 					"Their cost is in the Shadows rows of \"GPU time per engine stage\"."))
 				DrawShadowInfo();
 			if (Section("Details: SSRT denoiser per pass (ms)##PerfSecDenoiser", this->settings.SectionDenoiser,
@@ -4820,10 +4819,9 @@ void PerformanceOverlay::DrawViewOptions()
 				settings.DriverWaitTiming = d.DriverWaitTiming;
 				settings.EngineTimingProbes = d.EngineTimingProbes;
 				settings.StallSampler = d.StallSampler;
-				Batch39Engine::lightCasterCull = true;
 			}
 			if (auto _tt = Util::HoverTooltipWrapper())
-				ImGui::TextUnformatted("Driver wait timing on, Engine timing probes on, Stall sampler off, Light shadows: skip casters out of view on.");
+				ImGui::TextUnformatted("Driver wait timing on, Engine timing probes on, Stall sampler off.");
 			ImGui::Checkbox("Driver wait timing", &settings.DriverWaitTiming);
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::TextUnformatted("Times every D3D11 draw, map and copy (two clock reads each) while the overlay is shown,\n"
@@ -4842,12 +4840,6 @@ void PerformanceOverlay::DrawViewOptions()
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::TextUnformatted("While a trace records: when the game's main thread is stuck 8 ms or more in one place, a helper thread pauses it for a few\n"
 									   "microseconds, notes where it is (the stall_stack column) and lets it go at once. Diagnostics only.");
-			// TEMPORARY (54y): removed once the culling is accepted.
-			ImGui::Checkbox("Light shadows: skip casters out of view (temporary)", &Batch39Engine::lightCasterCull);
-			if (auto _tt = Util::HoverTooltipWrapper())
-				ImGui::TextUnformatted("On (default): objects whose shadow cannot reach the picture are not drawn into the game's shadow maps of candles, torches,\n"
-									   "fireplaces, window light and spells. Characters and what they carry are always drawn. Off: everything is drawn, as in 54x.\n"
-									   "Takes effect at once and is not saved. The picture must look the same either way. For testing; it will be removed.");
 			ImGui::TreePop();
 		}
 		if (const auto f = Util::FrameTrace::LastFile(); !f.empty())
@@ -5235,27 +5227,6 @@ void PerformanceOverlay::ResolveFreezeKeyConflict()
 	view.messageUntil = NowSeconds() + 30.0;
 }
 
-namespace
-{
-	/// The casters of the lights' shadow maps in the last frame (Batch39Engine), and whether the camera they were tested against was right.
-	void DrawLightCasterLine()
-	{
-		const auto& c = Batch39Engine::LightCastersLastFrame();
-		const auto& check = Batch39Engine::CullCameraChecks();
-		ImGui::Text("Light shadow draws: %u made / %u left out / %u made only for characters%s", c.drawn, c.culled, c.keptCharacter,
-			check.stopped ? " (leaving out: stopped)" : Batch39Engine::lightCasterCull ? "" : " (leaving out: off)");
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextUnformatted("Draws into the game's shadow maps of its lights: made, left out because their shadow cannot reach the picture, and made only\n"
-								   "because the object belongs to a character (or nothing tells whose it is). An object can take several draws.");
-		if (c.lightsNotTested > 0)
-			ImGui::Text("  %u of %u lights could not be tested: everything is drawn", c.lightsNotTested, c.lights);
-		if (Batch39Engine::lightCasterCull && c.lights > 0)
-			ImGui::Text("  Camera check: %llu frames compared, %u different", static_cast<unsigned long long>(check.compared), check.stopped ? 1u : 0u);
-		if (check.stopped)
-			ImGui::Text("  Stopped until the game restarts: the camera used for it was not the one the picture was drawn with (see the log)");
-	}
-}
-
 void PerformanceOverlay::DrawShadowInfo()
 {
 	const auto& report = Util::GpuPhaseTimeline::GetSingleton()->Get();
@@ -5267,12 +5238,10 @@ void PerformanceOverlay::DrawShadowInfo()
 	if (!s.valid) {
 		ImGui::TextDisabled("No sun shadow this frame.");
 		ImGui::Text("Lights with shadow maps: %u", s.localShadowMaps);
-		DrawLightCasterLine();
 		return;
 	}
 	ImGui::Text("Sun cascades: %u   Character shadow maps: %u%s   Lights with shadow maps: %u", s.sunCascades, s.focusShadows,
 		s.drawFocusShadows ? "" : " (off)", s.localShadowMaps);
-	DrawLightCasterLine();
 	for (uint32_t i = 0; i < std::min(s.sunCascades, 3u); ++i) {
 		ImGui::Text("  %s: %.0f - %.0f units, %.1f units per shadow texel", CascadeName(s.sunCascades, i), s.startSplit[i], s.endSplit[i],
 			s.unitsPerTexel[i]);
