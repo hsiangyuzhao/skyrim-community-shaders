@@ -351,6 +351,8 @@ foreach(
     _cs_dbg_variant
     "TracePointLightsDebug;POINT;-DPL_DEBUG=1"
     "TracePointLightsDebugAlpha;POINT;-DPL_DEBUG=1;-DRT_ALPHA=1"
+    "TracePointLightsR6Debug;POINT;-DPL_DEBUG=1;-DPL_R6=1"
+    "TracePointLightsR6DebugAlpha;POINT;-DPL_DEBUG=1;-DPL_R6=1;-DRT_ALPHA=1"
     "TraceShadowsDebug;SUN;-DSUN_DEBUG=1"
     "TraceShadowsDebugAlpha;SUN;-DSUN_DEBUG=1;-DRT_ALPHA=1"
     "TraceShadowsDebugChar;SUN;-DSUN_DEBUG=1;-DRT_CHARACTERS=1"
@@ -402,10 +404,11 @@ foreach(_cs_rules_variant "Rules;" "AlphaRules;-DRT_ALPHA=1" "MatRules;-DRT_MATE
     )
     list(APPEND CS_RT_RULES_SHADER_HEADERS "${_cs_rules_header}")
 endforeach()
-# The production variants of the sun, RTAO and point-light kernels.
+# The production variants of the sun, RTAO and point-light kernels (PL_R6: the point kernel for New Rules: Light Selection).
 foreach(_cs_rules_variant "ShadowsRules;Shadows;" "ShadowsAlphaRules;Shadows;-DRT_ALPHA=1" "ShadowsCharRules;Shadows;-DRT_CHARACTERS=1"
         "ShadowsCharAlphaRules;Shadows;-DRT_CHARACTERS=1;-DRT_ALPHA=1" "AORules;AO;" "AOAlphaRules;AO;-DRT_ALPHA=1"
-        "PointLightsRules;Point;" "PointLightsAlphaRules;Point;-DRT_ALPHA=1")
+        "PointLightsRules;Point;" "PointLightsAlphaRules;Point;-DRT_ALPHA=1"
+        "PointLightsR6;Point;-DPL_R6=1" "PointLightsR6Alpha;Point;-DPL_R6=1;-DRT_ALPHA=1")
     list(GET _cs_rules_variant 0 _cs_rules_name)
     list(GET _cs_rules_variant 1 _cs_rules_kernel)
     list(SUBLIST _cs_rules_variant 2 -1 _cs_rules_defines)
@@ -455,6 +458,8 @@ endforeach()
 foreach(_cs_count_variant
     "TracePointLightsCountCS;POINT;"
     "TracePointLightsAlphaCountCS;POINT;-DRT_ALPHA=1"
+    "TracePointLightsR6CountCS;POINT;-DPL_R6=1"
+    "TracePointLightsR6AlphaCountCS;POINT;-DPL_R6=1;-DRT_ALPHA=1"
     "TraceHairCountCS;HAIR;-DRT_ALPHA=1"
     "TraceReflectMatRulesCountCS;REFLECT;-DRT_MATERIAL=1"
     "TraceReflectMatAlphaRulesCountCS;REFLECT;-DRT_MATERIAL=1;-DRT_ALPHA=1")

@@ -96,7 +96,7 @@ Texture2D<float> DepthPrev : register(t11);
 // (50n) Remainder Ray (kFlagRemainder): the remainder sample per pixel (see kFlagRemainder). Not touched (a null view) without the flag.
 RWTexture2D<unorm float4> PLRem : register(u5);
 // (R6, spec-r6-r8 2.3 / 2.4) New Rules: Light Selection: each slot's band weight w (6 x 5 bits: round(w x 31) at bits 5k), read by PointResolveCS
-// (V = w V_slot + (1 - w) R). Written only while the header record carries kFamLightSelection (a null view otherwise).
+// (V = w V_slot + (1 - w) R). Written only by the PL_R6 variant.
 RWTexture2D<uint> PLBand : register(u9);
 // (53v) The merged characters' surface records (SkinSurfaceCS) and
 // this frame's table (uint2 entries: [0] = first character TLAS instance, character instances; then per character instance (first member
@@ -241,13 +241,23 @@ static const uint kFlagMemoryless = 536870912u;
 // The slots' Soft Hand-Off is off with it: a light under the cut is no longer "no shadow" but part of R (the hand-over is mean-preserving).
 // Where sum_R C is under the absolute minimum / the sun gate (the whole group invisible by the per-light rule) no sample is taken (y = 0).
 static const uint kFlagRemainder = 1073741824u;
+static const uint kRemainderTurn = 6u;  // the ray loop's last turn (main): the remainder's ray, after the slots 0 - 5
 static const float kSoftCutRange = 1.5;
+// (R6, spec-r6-r8 2.3) PL_R6: the kernel's variant for New Rules: Light Selection (R6); Backend::RecordPointTrace takes it while the header record
+// carries kFamLightSelection (the R6 producer's table is in Sources). Per pixel: the top K by contribution, no stickiness, no body-first rank, no share
+// cut; one floor (the absolute minimum, raised by the sun gate as a ray budget); every light that holds no slot (engine-map lights, spots and window
+// beams included) joins the ratio group, a slotted light with its band remainder (p - w) C; the band weights go to PLBand for PointResolveCS.
+#if defined(PL_R6)
+static const bool kR6 = true;
+#else
+static const bool kR6 = false;
+#endif
 // (49m) Encoding with kFlagSoftCut (PointDenoiseCS kPLFlagFractional): 255 = lit; 128..254 = partly lit, (b - 128) / 126 the
 // lit fraction (no blocker distance); 0..127 = blocked, b / 127 = sqrt(blocker distance / light distance). Without them: as before.
 // Body pixels (with kFlagSoftCut): the receiving surface is an opaque character's (BodyRecvOpaque, in main). Their rays' start and hits follow the one
 // rule of every receiver; their choice of lights is their own. The ranking, the remainder and the coverage count take bodyN (the mean of the 1- / 2- /
 // 4- / 8-pixel depth fits) with a facing wrap of 1 (kBodyRankWrap: every light Lighting lights skin with, the transmission reaching N.L = -1), and
-// except with the ratio group (kFamLightSelection) the engine shadow-map lights and spots (no remainder fallback) rank first in a pixel-independent
+// except in the PL_R6 variant the engine shadow-map lights and spots (no remainder fallback) rank first in a pixel-independent
 // order (their intensity) and skip the cuts, so a body's slots for them are the same on every pixel (no RT / shadow-map seam); the rest is ranked as
 // on any pixel and covered by the remainder.
 static const float kBodyRankWrap = 1.0;
@@ -584,7 +594,6 @@ float ShadingFromContribution(PLSource src, float3 P, float a_contribution, floa
 
 // (S3.1a) The kernel's light-visibility entry (RayLibLight.inl): the point rows.
 #define RL_LV_POINT_SLOT
-#define RL_LV_POINT_REMAINDER
 #define RL_LV_POINT_WATER
 #include "RayLibLight.inl"
 
@@ -863,7 +872,7 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 	const float3 start = RaySegmentOf(water, RayTargetToward(N, 1.0)).origin;  // the segments' start (the emitter disc faces it)
 	const bool characters = (flags & kFlagCharacters) != 0u;  // (R2) water is a world surface
 	const float footprint = waterDist * 2.0 * C.RenderSize.w;
-	[unroll] for (uint k = 0u; k < 4u; ++k)
+	[loop] for (uint k = 0u; k < 4u; ++k)
 	{
 		const uint id = idx[k] & 0x7Fu;
 		if (id == 0u)
@@ -1035,13 +1044,199 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	return code | (cutout ? 512u : 0u);
 }
 
+/// The remainder turn's light (kRemainderTurn), picked from the pixel's ratio group with p_j = its weight / the group's sum (Heitz, Hill, McGuire 2018).
+struct RatioPick
+{
+	uint id;    // the light's record + 1; 0 = no sample here
+	float sum;  // the group's weight
+	float z;    // PLRem.z (0 without a sample)
+};
+
+/// An 8-bit value from the xor of the set's PcgHash words (order-free).
+float SetHashByte(uint a_hash)
+{
+	return float((a_hash ^ (a_hash >> 8u) ^ (a_hash >> 16u) ^ (a_hash >> 24u)) & 0xFFu) / 255.0;
+}
+
+#if !defined(PL_R6)
+/// (50n) Remainder Ray (Ratio Estimator; see kFlagRemainder): the group = the sources of the tile that light P and hold no slot here (engine shadow-map
+/// lights and spots excluded). Pass 1 sums their contributions, pass 2 walks the CDF to the light j with sum_{i<=j} C_i >= u x sum C.
+RatioPick PickRatioLight(int2 p, uint2 a_mask, uint a_slots[6], float3 P, float3 a_rankN, float a_rankW, float a_floor, uint a_flags)
+{
+	RatioPick r = (RatioPick)0;
+	[loop] for (uint rw = 0u; rw < 2u; ++rw)
+	{
+		uint rbits = a_mask[rw];
+		[loop] while (rbits != 0u)
+		{
+			const uint rbit = firstbitlow(rbits);
+			rbits &= rbits - 1u;
+			const uint ri = rw * 32u + rbit;
+			const PLSource rsrc = Sources[ri];
+			if ((rsrc.Info.x & (kSourceNative | kSourceSpot)) != 0u)
+				continue;
+			const uint rid = ri + 1u;
+			if (a_slots[0] == rid || a_slots[1] == rid || a_slots[2] == rid || a_slots[3] == rid || a_slots[4] == rid || a_slots[5] == rid)
+				continue;
+			r.sum += max(Contribution(rsrc, P, a_rankN, a_rankW), 0.0);  // (53r) the ranking's normal and wrap (the body's on a body pixel)
+		}
+	}
+	// The whole group under the absolute minimum / the sun gate: invisible by the per-light rule, no sample (Lighting keeps the old path).
+	[branch] if (r.sum > a_floor)
+	{
+		const float target = RemainderPick(uint2(p), PLFrame(), (a_flags & kFlagBlueNoise) != 0u) * r.sum;
+		float acc = 0.0;
+		[loop] for (uint pw = 0u; pw < 2u; ++pw)
+		{
+			uint pbits = a_mask[pw];
+			[loop] while (pbits != 0u)
+			{
+				const uint pbit = firstbitlow(pbits);
+				pbits &= pbits - 1u;
+				const uint pIndex = pw * 32u + pbit;
+				const PLSource psrc = Sources[pIndex];
+				if ((psrc.Info.x & (kSourceNative | kSourceSpot)) != 0u)
+					continue;
+				const uint pid = pIndex + 1u;
+				if (a_slots[0] == pid || a_slots[1] == pid || a_slots[2] == pid || a_slots[3] == pid || a_slots[4] == pid || a_slots[5] == pid)
+					continue;
+				const float pc = Contribution(psrc, P, a_rankN, a_rankW);
+				if (pc <= 0.0)
+					continue;
+				acc += pc;
+				r.id = pid;  // the last light with a contribution, should rounding leave acc just under the target
+				if (acc >= target)
+					pbits = 0u;
+			}
+			if (acc >= target)
+				break;
+		}
+		// z: an 8-bit hash of the pixel's traced set: the remainder group's composition changes only where it changes, and the remainder denoiser
+		// filters only across pixels of the same group (the ratio jumps where the group changes).
+		uint setHash = 0u;
+		[unroll] for (uint hs = 0u; hs < 6u; ++hs)
+		{
+			if (a_slots[hs] != 0u)
+				setHash ^= PcgHash(a_slots[hs] * 0x9E3779B9u);
+		}
+		r.z = SetHashByte(setHash);
+	}
+	return r;
+}
+#else
+/// (R6) What the ranking knows of the pixel when the remainder turn starts.
+struct R6Pixel
+{
+	float sumPC;      // sum of p C over the table's and the group-only lights
+	float topV[4];    // the four largest p C, and their lights (record + 1)
+	uint topI[4];
+	uint band;        // the planned slots' quantized band weights (5 bits each)
+	bool shade;       // Shading Weights on this pixel
+	float leastC;     // the floor: the absolute minimum, raised by the sun gate
+};
+
+/// (R6, spec-r6-r8 2.3) The group: every source of the tile that lights P (Contribution > 0) -- engine shadow-map lights, spots and window beams
+/// included (ARCH G1, U = 1) -- with weight g = p C without a slot here and g = (p - w) C with one, w = the slot's band weight
+/// p x smoothstep(C_x, 1.5 C_x, C) (FamBandWeight; C_x = the strongest contribution without a slot, at least the floor). Shown light
+/// sum(w C V_slot) + R sum(g) has the expectation sum(C V) for every w (with all p = 1): the band blends two unbiased estimators. p = the
+/// source's presence (keep byte, Info.x bits 16 - 23, written by the R6 producer). Under the floor no sample. Group-only sources (records
+/// kFamGroupRecord.., the lights past the table) join the group and the pick: every valid light is in the table or the ratio (P5).
+/// z hashes only the lights holding more than 25 % of the group (it changes smoothly with the band). The band weights go to PLBand.
+RatioPick PickRatioLight(int2 p, uint2 a_mask, uint2 a_maskG, uint a_slots[6], float a_slotC[6], R6Pixel a_px, float3 P, float3 N, float3 a_rankN, float a_rankW,
+	uint a_famBits, uint a_flags)
+{
+	RatioPick r = (RatioPick)0;
+	// The group's weight: sum(p C) over the tile's lights (the ranking's pass) and the group-only sources, minus each slot's band share w C,
+	// so the slotted lights count (p - w) C and the others p C (2.3), w = the quantized band weight (also what the resolve reads).
+	// A planned slot left without a ray (band 0, or the slot turn's own skips) is unslotted: w = 0.
+	float gSlot[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+	r.sum = a_px.sumPC;
+	uint band = 0u;
+	[unroll] for (uint bk = 0u; bk < 6u; ++bk)
+	{
+		[branch] if (a_slots[bk] != 0u)
+		{
+			const uint code = (a_px.band >> (5u * bk)) & 31u;
+			const float wq = float(code) * (1.0 / 31.0);
+			const PLSource ssrc = Sources[a_slots[bk] - 1u];
+			const float pk = float((ssrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0);
+			const float sk = a_px.shade ? ShadingFromContribution(ssrc, P, a_slotC[bk], a_rankN, a_rankW, N) : a_slotC[bk];  // (54m) Shading Weights
+			gSlot[bk] = FamGroupWeight(sk, pk, wq);
+			r.sum -= wq * sk;
+			band |= code << (5u * bk);
+		}
+	}
+	r.sum = max(r.sum, 0.0);
+	PLBand[p] = band;
+	// (54m) Shared Estimate off (kFamNoShared, A/B): no sample; the lights without a slot show unshadowed (Lighting: U = 1 without an answer).
+	[branch] if (r.sum > a_px.leastC && (a_famBits & kFamNoShared) == 0u)
+	{
+		// The CDF walk: the table's lights in mask order (slotted: their g; others: p C), then the group-only sources (p C). Source id = record + 1.
+		const float target = RemainderPick(uint2(p), PLFrame(), (a_flags & kFlagBlueNoise) != 0u) * r.sum;
+		float acc = 0.0;
+		[loop] for (uint pw = 0u; pw < 4u; ++pw)
+		{
+			uint pbits = pw < 2u ? a_mask[pw] : a_maskG[pw - 2u];
+			[loop] while (pbits != 0u)
+			{
+				const uint pbit = firstbitlow(pbits);
+				pbits &= pbits - 1u;
+				const uint pIndex = pw < 2u ? pw * 32u + pbit : kFamGroupRecord + (pw - 2u) * 32u + pbit;
+				const uint pid = pIndex + 1u;
+				float pg = -1.0;
+				[unroll] for (uint sk = 0u; sk < 6u; ++sk)
+					pg = a_slots[sk] == pid ? gSlot[sk] : pg;
+				[branch] if (pg < 0.0)
+				{
+					const PLSource psrc = Sources[pIndex];
+					const float pc = max(Contribution(psrc, P, a_rankN, a_rankW), 0.0);
+					pg = float((psrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * (a_px.shade ? ShadingFromContribution(psrc, P, pc, a_rankN, a_rankW, N) : pc);
+				}
+				if (pg <= 0.0)
+					continue;
+				acc += pg;
+				r.id = pid;
+				if (acc >= target)
+					pbits = 0u;
+			}
+			if (acc >= target)
+				break;
+		}
+		// The set hash: the lights holding more than 25 % of the group (at most three). Slotted: their g; the others from the four largest
+		// p C (a light past those four can exceed 25 % only when four slotted lights with larger p C keep little g: not hashed, by design).
+		uint setHash = 0u;
+		[unroll] for (uint hk = 0u; hk < 6u; ++hk)
+		{
+			if (a_slots[hk] != 0u && gSlot[hk] > 0.25 * r.sum)
+				setHash ^= PcgHash(a_slots[hk] * 0x9E3779B9u);
+		}
+		[unroll] for (uint hs = 0u; hs < 4u; ++hs)
+		{
+			const uint hid = a_px.topI[hs];
+			const bool slotted = hid != 0u && (a_slots[0] == hid || a_slots[1] == hid || a_slots[2] == hid || a_slots[3] == hid || a_slots[4] == hid || a_slots[5] == hid);
+			if (hid != 0u && !slotted && a_px.topV[hs] > 0.25 * r.sum)
+				setHash ^= PcgHash(hid * 0x9E3779B9u);
+		}
+		r.z = SetHashByte(setHash);
+		// (54m) Stable Shared Estimate (kFamStableShared): z = the group weight sum g (log2, RemEncodeWeight) in place of the set hash:
+		// PointRemainderCS filters the shadowed sum (g V) and the unshadowed sum (g) with the same weights and takes their ratio (Heitz,
+		// Hill & McGuire 2018), so neighbours of another group composition need not be cut off.
+		[branch] if ((a_famBits & kFamStableShared) != 0u)
+		{
+			r.z = saturate((log2(max(r.sum, 1e-30)) + kRemWeightLog2Bias) * (1.0 / kRemWeightLog2Range));
+		}
+	}
+	return r;
+}
+#endif
+
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint gi : SV_GroupIndex)
 {
-	// (R6) Under the family bit the wall-test area holds the group-only sources (kFamGroupRecord): no wall test.
+	// (R6) In the kR6 variant the wall-test area holds the group-only sources (kFamGroupRecord): no wall test.
 	const uint famBits = PointFamilyBits();
-	const uint groupScan = (famBits & kFamLightSelection) != 0u ? min(asuint(Sources[kFamHeaderRecord].PosRadius.x), kFamGroupRecords) : 0u;
+	const uint groupScan = kR6 ? min(asuint(Sources[kFamHeaderRecord].PosRadius.x), kFamGroupRecords) : 0u;
 	// (53s) Merge Far Lights: Not Through Walls: the first group answers this frame's wall tests (kPairRecordBase), one per thread.
-	if (dtid.x < 8u && dtid.y < 8u && gi < kPairRecords && (famBits & kFamLightSelection) == 0u) {
+	if (dtid.x < 8u && dtid.y < 8u && gi < kPairRecords && !kR6) {
 		const PLSource pr = Sources[kPairRecordBase + gi];
 		if (pr.Info.x != 0u) {
 			const float3 pd = pr.Atten.xyz - pr.PosRadius.xyz;
@@ -1190,17 +1385,12 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	}
 	// (50n) Memoryless Per-Pixel Choice: last frame's sources are read only for the churn count, never for the choice.
 	const bool memoryless = (flags & kFlagMemoryless) != 0u;
-	const bool remainder = (flags & kFlagRemainder) != 0u;  // (50n)
-	// (R6, spec-r6-r8 2.3) New Rules: Light Selection: the header record's family bit (set by the producer only while its table is in Sources). It
-	// needs the remainder ratio (fixed on). Per pixel: the top K by contribution, no stickiness, no body-first rank, no share cut; one floor
-	// (the absolute minimum, raised by the sun gate as a ray budget); every light that holds no slot (engine-map lights, spots and window beams
-	// included) joins the ratio group, a slotted light with its band remainder (p - w) C; the band weights go to PLBand for PointResolveCS.
-	const bool r6 = remainder && (famBits & kFamLightSelection) != 0u;
+	const bool remainder = kR6 || (flags & kFlagRemainder) != 0u;  // (50n) the R6 producer runs only with the remainder's texture
 	// (R6, D9-55) the extra ranks past K keep the crowding test (their light holds kExtraShare of the pixel's point light, no memory) unless
 	// New Rules: Extra Ranks Without Crowding Test (kFamExtraNoCrowd, A/B, default off). Without it the extra ranks were traced 5 x as often.
-	const bool r6Crowd = r6 && (famBits & kFamExtraNoCrowd) == 0u;
-	const uint2 maskG = r6 ? uint2(gsMask[2], gsMask[3]) : uint2(0u, 0u);  // (R6) group-only sources of the tile
-	const bool sticky = (flags & kFlagSticky) != 0u && !memoryless && !r6;
+	const bool r6Crowd = kR6 && (famBits & kFamExtraNoCrowd) == 0u;
+	const uint2 maskG = kR6 ? uint2(gsMask[2], gsMask[3]) : uint2(0u, 0u);  // (R6) group-only sources of the tile
+	const bool sticky = (flags & kFlagSticky) != 0u && !memoryless && !kR6;
 	const uint2 mask = uint2(gsMask[0], gsMask[1]);
 #if defined(PL_DEBUG)
 	// (53z) The diagnostics' mode (DebugTools.hlsli table header): which output this frame wants.
@@ -1244,7 +1434,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			PLWide[p] = float4(0.0, 0.0, 1.0, 1.0);
 		[branch] if (remainder)
 			PLRem[p] = float4(1.0, 0.0, 0.0, 1.0);  // (50n) no remainder sample
-		[branch] if (r6)
+		[branch] if (kR6)
 			PLBand[p] = 0u;  // (R6) no slot
 		const uint emptied = WaveActiveCountBits(any(prevIdx != 0u) || any(prevIdx2 != 0u));
 		if (WaveIsFirstLane() && emptied > 0u) {
@@ -1337,7 +1527,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			PLWide[p] = float4(0.0, 0.0, 1.0, 1.0);
 		[branch] if (remainder)
 			PLRem[p] = float4(1.0, 0.0, 1.0, 1.0);  // no remainder sample, without an answer
-		[branch] if (r6)
+		[branch] if (kR6)
 			PLBand[p] = 0u;  // no slot
 		const uint unanswered = WaveActiveCountBits(true);
 		const uint emptiedNow = WaveActiveCountBits(any(prevIdx != 0u) || any(prevIdx2 != 0u));
@@ -1367,7 +1557,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const float rankW = bodyPixel ? kBodyRankWrap : rankWrap;
 	// (R6 fix 54m) New Rules: Light Selection: Shading Weights (kFamShadingWeights): the ratio group's weights are the shading term (N.L, no wrap)
 	// on world pixels; a body pixel keeps its ranking terms (its own wrap stands in for the skin's wrapped lighting).
-	const bool r6Shade = r6 && (famBits & kFamShadingWeights) != 0u && !bodyPixel;
+	const bool r6Shade = kR6 && (famBits & kFamShadingWeights) != 0u && !bodyPixel;
 
 	// Top K by contribution. (48a) Up to 6 (K <= 4 leaves entries 4 - 5 empty: their insertion steps are behind a uniform branch).
 	float best[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };   // ranking value (x kStickyBonus for last frame's sources)
@@ -1395,7 +1585,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			const float contribution = Contribution(src, P, rankN, rankW);  // (47w) the same terms as before, in a function; (47x) NRank / wrap
 			if (contribution <= 0.0)
 				continue;
-			[branch] if (r6)
+			[branch] if (kR6)
 			{
 				// (54m) Shading Weights: the group weight is p x the shading term (ShadingFromContribution), else p x C.
 				const float gw = r6Shade ? ShadingFromContribution(src, P, contribution, rankN, rankW, N) : contribution;
@@ -1419,7 +1609,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				total += contribution;
 			count += 1u;
 			// (53r) On a body pixel an engine shadow-map light / spot ranks first, by its intensity alone (no sticky bonus).
-			const bool first = !r6 && bodyPixel && (src.Info.x & (kSourceNative | kSourceSpot)) != 0u;  // (R6) no body-first rank
+			const bool first = !kR6 && bodyPixel && (src.Info.x & (kSourceNative | kSourceSpot)) != 0u;  // (R6) no body-first rank
 			// Insert into the sorted top K. (46g) Last frame's sources of the pixel rank higher (stable selection).
 			const bool wasThere = !first && sticky && (any(prevIdx == (i + 1u)) || any(prevIdx2 == (i + 1u)));
 			float v = first ? kBodyFirst * (1.0 + min(src.Atten.w, 1000.0) * 0.001) : contribution * (wasThere ? kStickyBonus : 1.0);
@@ -1483,20 +1673,20 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		stickyThreshold = max(stickyThreshold, sunGate);
 	}
 	// (R6) No share cut: the floor alone (the absolute minimum; the sun gate only as a ray budget). It is also the band's least C_x (2.3).
-	[branch] if (r6)
+	[branch] if (kR6)
 	{
 		threshold = max(C.Extra.y, sunGate);
 		stickyThreshold = threshold;
 	}
 	// (R6, spec-r6-r8 2.3) C_x and the band weights before any slot ray. The slots-to-be: ranked, at the floor, slots 4 - 5 only with PLWide (the
-	// slot loop's own rules in the new arm). C_x = the strongest contribution without a slot (outC: the best that fell out of the ranking; a
+	// slot turns' own rules). C_x = the strongest contribution without a slot (outC: the best that fell out of the ranking; a
 	// ranked entry under the floor; a group-only source), at least the floor. A slot whose quantized band weight is 0 shows R alone (the resolve
 	// reads w = code / 31), so its own ray has no value in the picture: it is not traced and joins the group with g = p C (cost, step 5 item 4).
 	// The group weights use the quantized w, so the resolve's w and the group's (p - w) C match exactly (the 2.3 expectation identity).
 	float r6Cx = 0.0;
 	float r6SumGO = 0.0;  // the group-only sources' sum of p C
 	uint r6Band = 0u;     // 6 x 5-bit quantized w of the planned slots
-	[branch] if (r6)
+	[branch] if (kR6)
 	{
 		float cxr = outC;
 		[unroll] for (uint ck = 0u; ck < 6u; ++ck)
@@ -1589,71 +1779,118 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	float dbgBestC = -1.0;
 	uint2 dbgRec = uint2(0x80000000u, 0u);
 #endif
-	[unroll] for (uint k = 0u; k < 6u; ++k)
-	{
-		// (53r) On a body pixel a first-ranked light (engine shadow-map light / spot) skips the cuts (traced wherever it lights the skin).
-		bool firstK = false;
-		[branch] if (!r6 && bodyPixel && bestIdx[k] != 0u)  // (R6) no body-first rank
-		{
-			firstK = (Sources[bestIdx[k] - 1u].Info.x & (kSourceNative | kSourceSpot)) != 0u;
-		}
-#if defined(PL_DEBUG)
-		g_dbgLight = g_dbgProbePx ? k : 0xFFFFFFFFu;
-		if (g_dbgProbePx && bestIdx[k] != 0u) {
-			const PLSource ds = Sources[bestIdx[k] - 1u];
-			DbgLightStore(0u, bestIdx[k]);
-			DbgLightStore(1u, kPLStatusCut | (firstK ? kPLStatusFirst : 0u));
-			DbgLightStore(35u, asuint(bestC[k]));
-			DbgLightStore(36u, asuint(threshold));
-			DbgLightStore(43u, ds.Info.x);
-			DbgLightStore(44u, ds.Info.w);
-			DbgLightStore3(45u, ds.PosRadius.xyz);
-			DbgLightStore(48u, asuint(ds.PosRadius.w));
-			DbgLightStore(49u, k);
-			DbgLightStore(32u, 0u);
-			DbgLightStore(33u, 0u);
-			DbgLightStore(34u, 0u);
-			DbgLightStore(39u, 255u);
-		}
-		g_dbgLight = 0xFFFFFFFFu;
+	// The pixel's rays, one loop: turns 0 - 5 its slots, then kRemainderTurn the one light picked from its ratio group (the slots are settled by then).
+	// A turn picks its light its own way, then every light takes the same geometry, disc sample and ray (SlotRaySeg), and the turn writes its result.
+	float4 rem = float4(1.0, 0.0, 0.0, 1.0);  // PLRem: no remainder sample
+#if defined(RL_UNANSWERED_ON)
+	bool lvRemSampled = false;
 #endif
-		if (bestIdx[k] == 0u || (!firstK && bestC[k] < ((sticky && (any(prevIdx == bestIdx[k]) || any(prevIdx2 == bestIdx[k]))) ? stickyThreshold : threshold)))
-			continue;
-		float softStart = threshold;  // (49m) Soft Hand-Off: the cut this light passed (the non-sticky one)
-		// (48c) Extra Lights Where Crowded: a rank past K only with kExtraShare of the pixel's point light (half where it was traced here last
-		// frame); its slot is its rank, slots 4 - 5 only with PLWide. (Without kFlagExtra bestIdx is 0 past K: never reached.)
-		[branch] if (k >= K)
+	[loop] for (uint k = 0u; k <= kRemainderTurn; ++k)
+	{
+		const bool slotTurn = k < kRemainderTurn;
+		uint id = 0u;                    // this turn's light: its record + 1
+		bool firstK = false;             // slot: a first-ranked light of a body pixel
+		float softStart = threshold;     // slot: (49m) Soft Hand-Off: the cut this light passed (the non-sticky one)
+		RatioPick pick = (RatioPick)0;   // the remainder turn's pick
+		[branch] if (slotTurn)
 		{
-			const bool wasHere = !memoryless && (any(prevIdx == bestIdx[k]) || any(prevIdx2 == bestIdx[k]));  // (50n) never with Memoryless
-			if (!firstK && (r6 ? (r6Crowd && bestC[k] < total * kExtraShare) : bestC[k] < total * (wasHere ? kExtraShare * 0.5 : kExtraShare)))  // (R6) crowding test unless kFamExtraNoCrowd
-				continue;
-			if (k >= 4u) {
-				extraWideWant = true;
-				if (!wide)
-					continue;
+			// (53r) On a body pixel a first-ranked light (engine shadow-map light / spot) skips the cuts (traced wherever it lights the skin).
+			[branch] if (!kR6 && bodyPixel && bestIdx[k] != 0u)  // (R6) no body-first rank
+			{
+				firstK = (Sources[bestIdx[k] - 1u].Info.x & (kSourceNative | kSourceSpot)) != 0u;
 			}
-			extraUsed = true;
-			softStart = max(softStart, total * kExtraShare);
-		}
-		// (R6) Band weight 0: the picture shows R alone for this light, so no ray (it joins the ratio group unslotted).
-		if (r6 && ((r6Band >> (5u * k)) & 31u) == 0u)
-			continue;
 #if defined(PL_DEBUG)
-		g_dbgLight = g_dbgProbePx ? k : 0xFFFFFFFFu;
-		DbgLightStore(1u, firstK ? kPLStatusFirst : 0u);
+			g_dbgLight = g_dbgProbePx ? k : 0xFFFFFFFFu;
+			if (g_dbgProbePx && bestIdx[k] != 0u) {
+				const PLSource ds = Sources[bestIdx[k] - 1u];
+				DbgLightStore(0u, bestIdx[k]);
+				DbgLightStore(1u, kPLStatusCut | (firstK ? kPLStatusFirst : 0u));
+				DbgLightStore(35u, asuint(bestC[k]));
+				DbgLightStore(36u, asuint(threshold));
+				DbgLightStore(43u, ds.Info.x);
+				DbgLightStore(44u, ds.Info.w);
+				DbgLightStore3(45u, ds.PosRadius.xyz);
+				DbgLightStore(48u, asuint(ds.PosRadius.w));
+				DbgLightStore(49u, k);
+				DbgLightStore(32u, 0u);
+				DbgLightStore(33u, 0u);
+				DbgLightStore(34u, 0u);
+				DbgLightStore(39u, 255u);
+			}
+			g_dbgLight = 0xFFFFFFFFu;
+#endif
+			if (bestIdx[k] == 0u || (!firstK && bestC[k] < ((sticky && (any(prevIdx == bestIdx[k]) || any(prevIdx2 == bestIdx[k]))) ? stickyThreshold : threshold)))
+				continue;
+			// (48c) Extra Lights Where Crowded: a rank past K only with kExtraShare of the pixel's point light (half where it was traced here last
+			// frame); its slot is its rank, slots 4 - 5 only with PLWide. (Without kFlagExtra bestIdx is 0 past K: never reached.)
+			[branch] if (k >= K)
+			{
+				const bool wasHere = !memoryless && (any(prevIdx == bestIdx[k]) || any(prevIdx2 == bestIdx[k]));  // (50n) never with Memoryless
+				if (!firstK && (kR6 ? (r6Crowd && bestC[k] < total * kExtraShare) : bestC[k] < total * (wasHere ? kExtraShare * 0.5 : kExtraShare)))  // (R6) crowding test unless kFamExtraNoCrowd
+					continue;
+				if (k >= 4u) {
+					extraWideWant = true;
+					if (!wide)
+						continue;
+				}
+				extraUsed = true;
+				softStart = max(softStart, total * kExtraShare);
+			}
+			// (R6) Band weight 0: the picture shows R alone for this light, so no ray (it joins the ratio group unslotted).
+			if (kR6 && ((r6Band >> (5u * k)) & 31u) == 0u)
+				continue;
+			id = bestIdx[k];
+		}
+		else
+		{
+			if (!remainder)
+				continue;
+#if defined(PL_R6)
+			R6Pixel px;
+			px.sumPC = r6SumPC + r6SumGO;
+			px.topV = r6TopV;
+			px.topI = r6TopI;
+			px.band = r6Band;
+			px.shade = r6Shade;
+			px.leastC = threshold;
+			pick = PickRatioLight(p, mask, maskG, idxA, bestC, px, P, N, rankN, rankW, famBits, flags);
+#else
+			pick = PickRatioLight(p, mask, idxA, P, rankN, rankW, max(C.Extra.y, sunGate), flags);
+#endif
+			if (pick.id == 0u)
+				continue;
+#if defined(RL_UNANSWERED_ON)
+			lvRemSampled = true;
+#endif
+			id = pick.id;
+		}
+		const PLSource src = Sources[id - 1u];
+#if defined(PL_DEBUG)
+		g_dbgLight = (g_dbgProbePx && (slotTurn || !kR6)) ? k : 0xFFFFFFFFu;  // the probe has no record for the R6 pick
 		g_dbgCount = 0u;
 		g_dbgListed = 0u;
 		g_dbgLost = 0u;
-		DbgPixelReset();
-		g_dbgPix = dbgPixelOut && (dbgLightSel == kDbgLightStrongest || dbgLightSel - 1u == k);
+		if (slotTurn) {
+			DbgLightStore(1u, firstK ? kPLStatusFirst : 0u);
+			DbgPixelReset();
+			g_dbgPix = dbgPixelOut && (dbgLightSel == kDbgLightStrongest || dbgLightSel - 1u == k);
+		} else {
+			DbgLightStore(0u, id);
+			DbgLightStore(1u, 0u);
+			DbgLightStore(43u, src.Info.x);
+			DbgLightStore(44u, src.Info.w);
+			DbgLightStore3(45u, src.PosRadius.xyz);
+			DbgLightStore(48u, asuint(src.PosRadius.w));
+			DbgLightStore(49u, k);
+			DbgLightStore(36u, asuint(pick.sum));
+		}
 #endif
-		const PLSource src = Sources[bestIdx[k] - 1u];
-		const SlotGeom g = MakeSlotGeom(src, bestIdx[k] - 1u, P, N, flags);
+		const SlotGeom g = MakeSlotGeom(src, id - 1u, P, N, flags);
 		// A point on the emitter's disc (R2 step per slot: the slots decorrelate).
 		float2 u = float2(frac(n0 + float(k) * 0.7548776662), frac(n1 + float(k) * 0.5698402910));
 		// (48a) Window Beams: Smooth Edges: the beam's disc sample from its own static pattern stepped along R2 per frame.
-		// (48k) Decorrelated Sampling: every slot takes the beam pattern.
-		[branch] if ((beamSmooth && g.softBeam) || noiseDecorrelate)
+		// (48k) Decorrelated Sampling: every slot takes the beam pattern. The remainder's sample always does (its index is no slot's).
+		[branch] if ((beamSmooth && g.softBeam) || noiseDecorrelate || !slotTurn)
 		{
 			u = BeamSample(float2(p), PLFrame(), k);
 		}
@@ -1663,9 +1900,52 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		}
 		[branch] if (flags & kFlagWhiteNoise)
 		{
-			u = WhiteNoiseSample(uint2(p), PLFrame(), k, bestIdx[k]);  // (50e) the DLSS RR route
+			u = WhiteNoiseSample(uint2(p), PLFrame(), k, id);  // (50e) the DLSS RR route
 		}
-		idxA[k] = bestIdx[k];
+		float tHit, len;
+		bool skip;
+		float shadowAmount;  // 1, or less: the partial shadow of coverage candidates alone (SlotRaySeg o_shadow)
+		const bool blocked = LightVisibilityB(kLvPointSlot)(src, g, u, P, N, dist, flags, characters, beamSmooth, recv, rays, tHit, len, skip, shadowAmount);
+#if defined(PL_DEBUG)
+		DbgLightStore(32u, g_dbgCount);
+		DbgLightStore(33u, g_dbgListed);
+		DbgLightStore(34u, g_dbgLost);
+		if (g_dbgPix) {
+			const uint2 dr = DbgPixelRecord(skip ? 3u : (blocked ? 2u : 1u), k, blocked ? shadowAmount : 0.0);
+			if (dbgLightSel != kDbgLightStrongest || bestC[min(k, 5u)] > dbgBestC) {
+				dbgRec = dr;
+				dbgBestC = bestC[min(k, 5u)];
+			}
+		}
+		g_dbgPix = false;
+		g_dbgLight = 0xFFFFFFFFu;
+#endif
+		// (U2-3) No valid segment: this light has no ray-traced sample here (an empty slot: its own shadow; no remainder sample).
+		[branch] if (g_roSegVoid)
+		{
+			g_roSegVoid = false;
+			continue;
+		}
+		// The blocker's distance as a share of the light's (a soft beam: of kBeamBlockerRange), its square root.
+		const float hitRatio =
+			min(sqrt(saturate(((flags & kFlagBeamOpening) && g.softBeam ? tHit * g.encScale : tHit) / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0);
+		[branch] if (!slotTurn)
+		{
+			const bool shadowed = blocked && !skip;
+			// (53q) 0 at full strength. The partial shadow of coverage candidates alone scales it (shadowAmount).
+			rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) * shadowAmount : 1.0;
+			// (54m) Fade at the Floor (kFamFadeFloor): the estimate fades to lit over sum g in [floor, 2 x floor] (the pixels under the floor take
+			// no sample and show lit): no hard step at the floor's iso-line (fade, never cut: CoD MW 2019 / HDRP light and shadow fades).
+			[branch] if (kR6 && (famBits & kFamFadeFloor) != 0u)
+			{
+				rem.x = lerp(1.0, rem.x, saturate(pick.sum / max(threshold, 1e-12) - 1.0));
+			}
+			rem.y = 1.0;
+			rem.z = pick.z;
+			rem.w = shadowed ? hitRatio : 1.0;
+			continue;
+		}
+		idxA[k] = id;
 		// (49m) Soft Hand-Off for Weak Lights: no shadow at the cut, the full shadow from kSoftCutRange x the cut.
 		[branch] if (softCut)
 		{
@@ -1687,34 +1967,10 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			else
 				fadeHi = (fadeHi & ~(0xFFu << (8u * (k - 4u)))) | (fade << (8u * (k - 4u)));
 		}
-		float tHit, len;
-		bool skip;
-		float shadowAmount;  // 1, or less: the partial shadow of coverage candidates alone (SlotRaySeg o_shadow)
-		const bool blocked = LightVisibilityB(kLvPointSlot)(src, g, u, P, N, dist, flags, characters, beamSmooth, recv, rays, tHit, len, skip, shadowAmount);
-#if defined(PL_DEBUG)
-		DbgLightStore(32u, g_dbgCount);
-		DbgLightStore(33u, g_dbgListed);
-		DbgLightStore(34u, g_dbgLost);
-		if (g_dbgPix) {
-			const uint2 dr = DbgPixelRecord(skip ? 3u : (blocked ? 2u : 1u), k, blocked ? shadowAmount : 0.0);
-			if (dbgLightSel != kDbgLightStrongest || bestC[k] > dbgBestC) {
-				dbgRec = dr;
-				dbgBestC = bestC[k];
-			}
-		}
-		g_dbgPix = false;
-		g_dbgLight = 0xFFFFFFFFu;
-#endif
-		[branch] if (g_roSegVoid)  // (U2-3) no valid segment: this light has no ray-traced sample here (an empty slot: its own shadow)
-		{
-			g_roSegVoid = false;
-			idxA[k] = 0u;
-			continue;
-		}
 		if (skip)
 			continue;  // the surface is inside the clearance: lit
 		if (blocked) {
-			visA[k] = min(sqrt(saturate(((flags & kFlagBeamOpening) && g.softBeam ? tHit * g.encScale : tHit) / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) * (254.0 / 255.0);
+			visA[k] = hitRatio * (254.0 / 255.0);
 			hitBits |= 1u << (3u * k);
 		}
 		// (53q) Steady Light Shadows: the source's strength scales its shadow (the fractional encoding below; Soft Hand-Off is fixed on).
@@ -1731,7 +1987,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			}
 		}
 		if (g.isBeam && beamSample) {
-			const uint word = kBeamWordBase + (bestIdx[k] - 1u) * 2u;
+			const uint word = kBeamWordBase + (id - 1u) * 2u;
 			uint previousBeam;
 			RayCounter.InterlockedAdd(word * 4u, 1u, previousBeam);
 			if (blocked)
@@ -1778,266 +2034,10 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	[unroll] for (uint us = 0u; us < 6u; ++us)
 		lvSlotted += idxA[us] != 0u ? 1u : 0u;
 	RL_UNANSWERED_ADD(1u, count > lvSlotted ? count - lvSlotted : 0u);
-	bool lvRemSampled = false;
 	const uint lvCount = count;  // (count is clamped to 3 bits further down)
 #endif
-	// (50n) Remainder Ray (Ratio Estimator, Heitz et al. 2018; see kFlagRemainder): R = the sources of the tile that light P and hold no slot here
-	// (engine shadow-map lights and spots excluded). Pass 1 sums their contributions, pass 2 walks the CDF to the light j with
-	// sum_{i<=j} C_i >= u x sum_R C (p_j = C_j / sum_R C), whose ray (the slot rays' geometry, disc sample of its own) gives V_j.
-	// (R6, spec-r6-r8 2.3) The new arm's group: every source of the tile that lights P (Contribution > 0) -- engine shadow-map lights, spots and
-	// window beams included (ARCH G1, U = 1) -- with weight g = p C without a slot here and g = (p - w) C with one, w = the slot's band weight
-	// p x smoothstep(C_x, 1.5 C_x, C) (FamBandWeight; C_x = the strongest contribution without a slot, at least the floor). Shown light
-	// sum(w C V_slot) + R sum(g) has the expectation sum(C V) for every w (with all p = 1): the band blends two unbiased estimators. p = the
-	// source's presence (keep byte, Info.x bits 16 - 23, written by the R6 producer). One ray, CDF over g (Heitz, Hill, McGuire 2018), as the old
-	// arm. Under the floor (the absolute minimum, or the sun gate as a ray budget) no sample (y = 0). Group-only sources (records kFamGroupRecord.., the lights past the table) join the group and the pick: every valid light is in the table or the ratio (P5).
-	// z hashes only the lights holding more than 25 % of the group (it changes smoothly with the band). The band weights go to PLBand.
-	[branch] if (r6)
+	[branch] if (remainder)
 	{
-		float4 rem = float4(1.0, 0.0, 0.0, 1.0);
-		// The group's weight: sum(p C) over the tile's lights (the ranking's pass) and the group-only sources, minus each slot's band share w C,
-		// so the slotted lights count (p - w) C and the others p C (2.3), w = the quantized band weight (r6Band, also what the resolve reads).
-		// A planned slot left without a ray (band 0, or the slot loop's own skips) is unslotted: w = 0.
-		float gSlot[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-		float sumG = r6SumPC + r6SumGO;
-		uint band = 0u;
-		[unroll] for (uint bk = 0u; bk < 6u; ++bk)
-		{
-			[branch] if (idxA[bk] != 0u)
-			{
-				const uint code = (r6Band >> (5u * bk)) & 31u;
-				const float wq = float(code) * (1.0 / 31.0);
-				const PLSource ssrc = Sources[idxA[bk] - 1u];
-				const float pk = float((ssrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0);
-				const float sk = r6Shade ? ShadingFromContribution(ssrc, P, bestC[bk], rankN, rankW, N) : bestC[bk];  // (54m) Shading Weights
-				gSlot[bk] = FamGroupWeight(sk, pk, wq);
-				sumG -= wq * sk;
-				band |= code << (5u * bk);
-			}
-		}
-		sumG = max(sumG, 0.0);
-		PLBand[p] = band;
-		// (54m) Shared Estimate off (kFamNoShared, A/B): no sample; the lights without a slot show unshadowed (Lighting: U = 1 without an answer).
-		[branch] if (sumG > threshold && (famBits & kFamNoShared) == 0u)
-		{
-			// The CDF walk (Heitz, Hill, McGuire 2018): the table's lights in mask order (slotted: their g; others: p C), then the group-only
-			// sources (p C). Source id = record + 1.
-			const float target = RemainderPick(uint2(p), PLFrame(), (flags & kFlagBlueNoise) != 0u) * sumG;
-			float acc = 0.0;
-			uint pick = 0u;  // record + 1
-			[loop] for (uint pw = 0u; pw < 4u; ++pw)
-			{
-				uint pbits = pw < 2u ? mask[pw] : maskG[pw - 2u];
-				[loop] while (pbits != 0u)
-				{
-					const uint pbit = firstbitlow(pbits);
-					pbits &= pbits - 1u;
-					const uint pIndex = pw < 2u ? pw * 32u + pbit : kFamGroupRecord + (pw - 2u) * 32u + pbit;
-					const uint pid = pIndex + 1u;
-					float pg = -1.0;
-					[unroll] for (uint sk = 0u; sk < 6u; ++sk)
-						pg = idxA[sk] == pid ? gSlot[sk] : pg;
-					[branch] if (pg < 0.0)
-					{
-						const PLSource psrc = Sources[pIndex];
-						const float pc = max(Contribution(psrc, P, rankN, rankW), 0.0);
-						pg = float((psrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * (r6Shade ? ShadingFromContribution(psrc, P, pc, rankN, rankW, N) : pc);
-					}
-					if (pg <= 0.0)
-						continue;
-					acc += pg;
-					pick = pid;
-					if (acc >= target)
-						pbits = 0u;
-				}
-				if (acc >= target)
-					break;
-			}
-			[branch] if (pick != 0u)
-			{
-#if defined(RL_UNANSWERED_ON)
-				lvRemSampled = true;
-#endif
-				const PLSource src = Sources[pick - 1u];
-				const SlotGeom g = MakeSlotGeom(src, pick - 1u, P, N, flags);
-				float2 u = BeamSample(float2(p), PLFrame(), 6u);
-				[branch] if (flags & kFlagBlueNoise)
-				{
-					u = BlueNoiseSample(uint2(p), PLFrame(), 6u);
-				}
-				[branch] if (flags & kFlagWhiteNoise)
-				{
-					u = WhiteNoiseSample(uint2(p), PLFrame(), 6u, pick);
-				}
-				float tHit, len;
-				bool skip;
-				float shadowAmount;
-#if defined(PL_DEBUG)
-				g_dbgLight = 0xFFFFFFFFu;
-#endif
-				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, u, P, N, dist, flags, characters, beamSmooth, recv, rays, tHit, len, skip, shadowAmount);
-				const bool shadowed = blocked && !skip;
-				rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) * shadowAmount : 1.0;
-				// (54m) Fade at the Floor (kFamFadeFloor): the estimate fades to lit over sum g in [floor, 2 x floor] (the pixels under the floor take
-				// no sample and show lit): no hard step at the floor's iso-line (fade, never cut: CoD MW 2019 / HDRP light and shadow fades).
-				[branch] if ((famBits & kFamFadeFloor) != 0u)
-				{
-					rem.x = lerp(1.0, rem.x, saturate(sumG / max(threshold, 1e-12) - 1.0));
-				}
-				rem.y = 1.0;
-				// The set hash: the lights holding more than 25 % of the group (at most three). Slotted: their g; the others from the four largest
-				// p C (a light past those four can exceed 25 % only when four slotted lights with larger p C keep little g: not hashed, by design).
-				uint setHash = 0u;
-				[unroll] for (uint hk = 0u; hk < 6u; ++hk)
-				{
-					if (idxA[hk] != 0u && gSlot[hk] > 0.25 * sumG)
-						setHash ^= PcgHash(idxA[hk] * 0x9E3779B9u);
-				}
-				[unroll] for (uint hs = 0u; hs < 4u; ++hs)
-				{
-					const uint hid = r6TopI[hs];
-					const bool slotted = hid != 0u && (idxA[0] == hid || idxA[1] == hid || idxA[2] == hid || idxA[3] == hid || idxA[4] == hid || idxA[5] == hid);
-					if (hid != 0u && !slotted && r6TopV[hs] > 0.25 * sumG)
-						setHash ^= PcgHash(hid * 0x9E3779B9u);
-				}
-				rem.z = float((setHash ^ (setHash >> 8u) ^ (setHash >> 16u) ^ (setHash >> 24u)) & 0xFFu) / 255.0;
-				// (54m) Stable Shared Estimate (kFamStableShared): z = the group weight sum g (log2, RemEncodeWeight) in place of the set hash:
-				// PointRemainderCS filters the shadowed sum (g V) and the unshadowed sum (g) with the same weights and takes their ratio (Heitz,
-				// Hill & McGuire 2018), so neighbours of another group composition need not be cut off.
-				[branch] if ((famBits & kFamStableShared) != 0u)
-				{
-					rem.z = saturate((log2(max(sumG, 1e-30)) + kRemWeightLog2Bias) * (1.0 / kRemWeightLog2Range));
-				}
-				rem.w = shadowed ? min(sqrt(saturate(((flags & kFlagBeamOpening) && g.softBeam ? tHit * g.encScale : tHit) / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) : 1.0;
-				[branch] if (g_roSegVoid)  // (U2-3) no valid segment: no remainder sample
-				{
-					g_roSegVoid = false;
-					rem = float4(1.0, 0.0, 0.0, 1.0);
-				}
-			}
-		}
-		PLRem[p] = rem;
-#if defined(RL_UNANSWERED_ON)
-		RL_UNANSWERED_ADD(2u, (!lvRemSampled && count > lvSlotted) ? 1u : 0u);  // (S3.1a) N3
-#endif
-#if defined(PL_DEBUG)
-		DbgHeaderStore(70u, asuint(rem.x));
-		DbgHeaderStore(71u, asuint(rem.y));
-#endif
-	}
-	else [branch] if (remainder)
-	{
-		float4 rem = float4(1.0, 0.0, 0.0, 1.0);
-		float sumR = 0.0;
-		[loop] for (uint rw = 0u; rw < 2u; ++rw)
-		{
-			uint rbits = mask[rw];
-			[loop] while (rbits != 0u)
-			{
-				const uint rbit = firstbitlow(rbits);
-				rbits &= rbits - 1u;
-				const uint ri = rw * 32u + rbit;
-				const PLSource rsrc = Sources[ri];
-				if ((rsrc.Info.x & (kSourceNative | kSourceSpot)) != 0u)
-					continue;
-				const uint rid = ri + 1u;
-				if (idxA[0] == rid || idxA[1] == rid || idxA[2] == rid || idxA[3] == rid || idxA[4] == rid || idxA[5] == rid)
-					continue;
-				sumR += max(Contribution(rsrc, P, rankN, rankW), 0.0);  // (53r) the ranking's normal and wrap (the body's on a body pixel)
-			}
-		}
-		// The whole group under the absolute minimum / the sun gate: invisible by the per-light rule, no sample (Lighting keeps the old path).
-		[branch] if (sumR > max(C.Extra.y, sunGate))
-		{
-			const float target = RemainderPick(uint2(p), PLFrame(), (flags & kFlagBlueNoise) != 0u) * sumR;
-			float acc = 0.0;
-			uint pick = 0u;  // source + 1
-			[loop] for (uint pw = 0u; pw < 2u; ++pw)
-			{
-				uint pbits = mask[pw];
-				[loop] while (pbits != 0u)
-				{
-					const uint pbit = firstbitlow(pbits);
-					pbits &= pbits - 1u;
-					const uint pIndex = pw * 32u + pbit;
-					const PLSource psrc = Sources[pIndex];
-					if ((psrc.Info.x & (kSourceNative | kSourceSpot)) != 0u)
-						continue;
-					const uint pid = pIndex + 1u;
-					if (idxA[0] == pid || idxA[1] == pid || idxA[2] == pid || idxA[3] == pid || idxA[4] == pid || idxA[5] == pid)
-						continue;
-					const float pc = Contribution(psrc, P, rankN, rankW);
-					if (pc <= 0.0)
-						continue;
-					acc += pc;
-					pick = pid;  // the last light with a contribution, should rounding leave acc just under the target
-					if (acc >= target)
-						pbits = 0u;
-				}
-				if (acc >= target)
-					break;
-			}
-			[branch] if (pick != 0u)
-			{
-#if defined(RL_UNANSWERED_ON)
-				lvRemSampled = true;
-#endif
-				const PLSource src = Sources[pick - 1u];
-				const SlotGeom g = MakeSlotGeom(src, pick - 1u, P, N, flags);
-				// The disc sample: the slots' rules with its own index (k = 6: never a slot's), so it is decorrelated from them.
-				float2 u = BeamSample(float2(p), PLFrame(), 6u);
-				[branch] if (flags & kFlagBlueNoise)
-				{
-					u = BlueNoiseSample(uint2(p), PLFrame(), 6u);
-				}
-				[branch] if (flags & kFlagWhiteNoise)
-				{
-					u = WhiteNoiseSample(uint2(p), PLFrame(), 6u, pick);
-				}
-				float tHit, len;
-				bool skip;
-				float shadowAmount;
-#if defined(PL_DEBUG)
-				g_dbgLight = g_dbgProbePx ? 6u : 0xFFFFFFFFu;
-				g_dbgCount = 0u;
-				g_dbgListed = 0u;
-				g_dbgLost = 0u;
-				DbgLightStore(0u, pick);
-				DbgLightStore(1u, 0u);
-				DbgLightStore(43u, src.Info.x);
-				DbgLightStore(44u, src.Info.w);
-				DbgLightStore3(45u, src.PosRadius.xyz);
-				DbgLightStore(48u, asuint(src.PosRadius.w));
-				DbgLightStore(49u, 6u);
-				DbgLightStore(36u, asuint(sumR));
-#endif
-				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, u, P, N, dist, flags, characters, beamSmooth, recv, rays, tHit, len, skip, shadowAmount);
-#if defined(PL_DEBUG)
-				DbgLightStore(32u, g_dbgCount);
-				DbgLightStore(33u, g_dbgListed);
-				DbgLightStore(34u, g_dbgLost);
-				g_dbgLight = 0xFFFFFFFFu;
-#endif
-				const bool shadowed = blocked && !skip;
-				// (53q) 0 at full strength, as before. The partial shadow of coverage candidates alone scales it (shadowAmount).
-				rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) * shadowAmount : 1.0;
-				rem.y = 1.0;
-				// z: an 8-bit hash of the pixel's traced set (order-free): the remainder group's composition changes only where it changes,
-				// and the remainder denoiser filters only across pixels of the same group (the ratio jumps where the group changes).
-				uint setHash = 0u;
-				[unroll] for (uint hs = 0u; hs < 6u; ++hs)
-				{
-					if (idxA[hs] != 0u)
-						setHash ^= PcgHash(idxA[hs] * 0x9E3779B9u);
-				}
-				rem.z = float((setHash ^ (setHash >> 8u) ^ (setHash >> 16u) ^ (setHash >> 24u)) & 0xFFu) / 255.0;
-				rem.w = shadowed ? min(sqrt(saturate(((flags & kFlagBeamOpening) && g.softBeam ? tHit * g.encScale : tHit) / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) : 1.0;
-				[branch] if (g_roSegVoid)  // (U2-3) no valid segment: no remainder sample
-				{
-					g_roSegVoid = false;
-					rem = float4(1.0, 0.0, 0.0, 1.0);
-				}
-			}
-		}
 		PLRem[p] = rem;
 #if defined(RL_UNANSWERED_ON)
 		RL_UNANSWERED_ADD(2u, (!lvRemSampled && count > lvSlotted) ? 1u : 0u);  // (S3.1a) N3

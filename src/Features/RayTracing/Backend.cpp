@@ -14,6 +14,8 @@
 #include <iterator>
 #include <span>  // (54r F4)
 
+#include "Features/RayTracing/FamilyBits.h"  // (R6) PointTableIsR6
+
 // Generated at build time from Shaders/TraceShadowsCS.hlsl by the Windows SDK's dxc (CMakeLists.txt).
 #include "RayTracing/TraceShadowsRulesCS.dxil.h"
 // (45h) The same shader with RT_ALPHA: non-opaque (alpha-tested) triangles are tested against their cut-out.
@@ -27,6 +29,11 @@
 #include "RayTracing/TracePointLightsAlphaRulesCS.dxil.h"
 #include "RayTracing/TracePointLightsDebugAlphaCS.dxil.h"     // (53z)
 #include "RayTracing/TracePointLightsDebugCS.dxil.h"          // (53z)
+// (R6) The same four with PL_R6: the point kernel for New Rules: Light Selection.
+#include "RayTracing/TracePointLightsR6AlphaCS.dxil.h"
+#include "RayTracing/TracePointLightsR6CS.dxil.h"
+#include "RayTracing/TracePointLightsR6DebugAlphaCS.dxil.h"
+#include "RayTracing/TracePointLightsR6DebugCS.dxil.h"
 #include "RayTracing/TraceShadowsDebugAlphaCS.dxil.h"         // (53z)
 #include "RayTracing/TraceShadowsDebugCS.dxil.h"              // (53z)
 #include "RayTracing/TraceShadowsDebugCharAlphaCS.dxil.h"     // (53z)
@@ -52,6 +59,8 @@
 #include "RayTracing/TraceHairCountCS.dxil.h"
 #include "RayTracing/TracePointLightsAlphaCountCS.dxil.h"
 #include "RayTracing/TracePointLightsCountCS.dxil.h"
+#include "RayTracing/TracePointLightsR6AlphaCountCS.dxil.h"
+#include "RayTracing/TracePointLightsR6CountCS.dxil.h"
 #include "RayTracing/TraceReflectMatAlphaRulesCountCS.dxil.h"
 #include "RayTracing/TraceReflectMatRulesCountCS.dxil.h"
 
@@ -1571,6 +1580,22 @@ namespace RayTracingRT
 			logger::warn("[RayTracing] The alpha-tested point-light ray query shader was rejected by the driver ({}); window masks unavailable", HrString(hr));
 			pointAlphaPipeline_.Reset();
 		}
+		// (R6) New Rules: Light Selection's variants: part of the start-up set whether or not the switch is on, so turning it on compiles nothing on a
+		// visible frame. Not fatal (without the first the switch does not run: PointR6Available).
+		psoDesc.CS.pShaderBytecode = g_TracePointLightsR6CS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TracePointLightsR6CS);
+		if (FAILED(hr = CreatePso(psoDesc, pointR6Pipeline_, "pointR6Pipeline_"))) {
+			logger::warn("[RayTracing] The point-light ray query shader for Light Selection was rejected by the driver ({}); New Rules: Light Selection unavailable", HrString(hr));
+			pointR6Pipeline_.Reset();
+		}
+		psoDesc.CS.pShaderBytecode = g_TracePointLightsR6AlphaCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TracePointLightsR6AlphaCS);
+		if (FAILED(hr = CreatePso(psoDesc, pointR6AlphaPipeline_, "pointR6AlphaPipeline_"))) {
+			logger::warn("[RayTracing] The alpha-tested point-light ray query shader for Light Selection was rejected by the driver ({}); cut-outs cast no light "
+						 "shadows with it",
+				HrString(hr));
+			pointR6AlphaPipeline_.Reset();
+		}
 		// (53aj) Hair: Own Shadow Rays (TraceHairCS, RT_ALPHA): not fatal (hair then keeps the 53w rule).
 		psoDesc.CS.pShaderBytecode = g_TraceHairRulesCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TraceHairRulesCS);
@@ -1605,6 +1630,8 @@ namespace RayTracingRT
 		const Variant variants[] = {
 			{ &countPointPipeline_[0], pointRootSignature_.Get(), g_TracePointLightsCountCS, sizeof(g_TracePointLightsCountCS), "TracePointLightsCountCS" },
 			{ &countPointPipeline_[1], pointRootSignature_.Get(), g_TracePointLightsAlphaCountCS, sizeof(g_TracePointLightsAlphaCountCS), "TracePointLightsAlphaCountCS" },
+			{ &countPointPipeline_[2], pointRootSignature_.Get(), g_TracePointLightsR6CountCS, sizeof(g_TracePointLightsR6CountCS), "TracePointLightsR6CountCS" },
+			{ &countPointPipeline_[3], pointRootSignature_.Get(), g_TracePointLightsR6AlphaCountCS, sizeof(g_TracePointLightsR6AlphaCountCS), "TracePointLightsR6AlphaCountCS" },
 			{ &countHairPipeline_, pointRootSignature_.Get(), g_TraceHairCountCS, sizeof(g_TraceHairCountCS), "TraceHairCountCS" },
 			{ &countReflectPipeline_[0], reflectRootSignature_.Get(), g_TraceReflectMatRulesCountCS, sizeof(g_TraceReflectMatRulesCountCS), "TraceReflectMatRulesCountCS" },
 			{ &countReflectPipeline_[1], reflectRootSignature_.Get(), g_TraceReflectMatAlphaRulesCountCS, sizeof(g_TraceReflectMatAlphaRulesCountCS),
@@ -1650,6 +1677,8 @@ namespace RayTracingRT
 				text += std::format("{}{}", text.empty() ? "" : "; ", a_effect);
 		};
 		refused(pointPipeline_ != nullptr, pointAlphaPipeline_, "cut-outs cast no light shadows");
+		refused(pointPipeline_ != nullptr, pointR6Pipeline_, "New Rules: Light Selection cannot run");
+		refused(pointR6Pipeline_ != nullptr, pointR6AlphaPipeline_, "cut-outs cast no light shadows with New Rules: Light Selection");
 		refused(pointPipeline_ != nullptr, hairPipeline_, "hair has no shadow rays of its own");
 		refused(aoPipeline_ != nullptr, aoAlphaPipeline_, "ambient occlusion ignores cut-outs");
 		refused(reflectPipeline_ != nullptr, reflectAlphaPipeline_, "reflection rays ignore cut-outs");
@@ -2378,7 +2407,7 @@ namespace RayTracingRT
 			return false;
 		if (!dbgPipelinesMade_) {
 			// (54r F4) The debug variants are tasks of the compile queue (DiagnosticPso), never made on this thread (a first diagnostic view used to
-			// stall the game for the driver's compile). Until all six are in, this frame runs the production variants and the view says "preparing".
+			// stall the game for the driver's compile). Until all are in, this frame runs the production variants and the view says "preparing".
 			struct Variant
 			{
 				ID3D12RootSignature* root;
@@ -2394,6 +2423,8 @@ namespace RayTracingRT
 				{ rootSignature_.Get(), g_TraceShadowsDebugCharAlphaCS, sizeof(g_TraceShadowsDebugCharAlphaCS), &dbgSunCharAlphaPipeline_, "sun (characters, cut-outs)" },
 				{ pointRootSignature_.Get(), g_TracePointLightsDebugCS, sizeof(g_TracePointLightsDebugCS), &dbgPointPipeline_, "point-light" },
 				{ pointRootSignature_.Get(), g_TracePointLightsDebugAlphaCS, sizeof(g_TracePointLightsDebugAlphaCS), &dbgPointAlphaPipeline_, "point-light (cut-outs)" },
+				{ pointRootSignature_.Get(), g_TracePointLightsR6DebugCS, sizeof(g_TracePointLightsR6DebugCS), &dbgPointR6Pipeline_, "point-light (Light Selection)" },
+				{ pointRootSignature_.Get(), g_TracePointLightsR6DebugAlphaCS, sizeof(g_TracePointLightsR6DebugAlphaCS), &dbgPointR6AlphaPipeline_, "point-light (Light Selection, cut-outs)" },
 			};
 			static_assert(std::size(variants) == std::size(dbgJobs_));
 			bool pending = false;
@@ -2482,6 +2513,8 @@ namespace RayTracingRT
 			{ "debug sun characters cut-outs", dbgSunCharAlphaPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugCharAlphaCS, sizeof(g_TraceShadowsDebugCharAlphaCS) },
 			{ "debug point", dbgPointPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsDebugCS, sizeof(g_TracePointLightsDebugCS) },
 			{ "debug point cut-outs", dbgPointAlphaPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsDebugAlphaCS, sizeof(g_TracePointLightsDebugAlphaCS) },
+			{ "debug point R6", dbgPointR6Pipeline_ != nullptr, pointRootSignature_, g_TracePointLightsR6DebugCS, sizeof(g_TracePointLightsR6DebugCS) },
+			{ "debug point R6 cut-outs", dbgPointR6AlphaPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsR6DebugAlphaCS, sizeof(g_TracePointLightsR6DebugAlphaCS) },
 		};
 		// (54o) The automatic run (a loading screen's black frames) makes none of them: diagnostic pipelines are made only when the user turns that
 		// diagnostic on, or runs the self-test (Run Self-Test Again), as tasks of the one compile queue.
@@ -2708,6 +2741,14 @@ namespace RayTracingRT
 		StageNullDebugTools();
 	}
 
+	bool Backend::PointTableIsR6(const PointLightInput& a_input)
+	{
+		std::uint32_t bits = 0;  // the header record's Info.x
+		if (a_input.families)
+			std::memcpy(&bits, static_cast<const std::byte*>(a_input.families) + 48, sizeof(bits));
+		return (bits & RayTracingFamilies::kFamLightSelection) != 0u;
+	}
+
 	void Backend::RecordPointTrace(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, std::size_t a_index, const FrameInput& a_input, bool a_alphaFrame,
 		D3D12_GPU_DESCRIPTOR_HANDLE a_table)
 	{
@@ -2719,13 +2760,17 @@ namespace RayTracingRT
 			a_list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase);
 		// (46c) The alpha-tested variant only when asked (interiors), the frame holds alpha-tested instances and their
 		// records are in this context's copy (a_alphaFrame); every other frame runs exactly the 46b shader (cut-outs culled).
-		const bool alpha = pl.alpha && a_alphaFrame && pointAlphaPipeline_ && alphaUv_ && a_context.alphaInfoBuffer;
+		// (R6) A table of the R6 producer takes the kernel's PL_R6 variant.
+		const bool r6 = PointTableIsR6(pl);
+		const bool alpha = pl.alpha && a_alphaFrame && (r6 ? pointR6AlphaPipeline_ : pointAlphaPipeline_) && alphaUv_ && a_context.alphaInfoBuffer;
 		pointAlphaLastFrame_ = alpha;
 		a_list->SetComputeRootSignature(pointRootSignature_.Get());
 		// (53z) The debug variant of the same shader (PL_DEBUG: the production trace with its output path) while a debug tool runs.
-		ID3D12PipelineState* dbgPoint = dbgFrameNow_ ? (alpha ? dbgPointAlphaPipeline_.Get() : dbgPointPipeline_.Get()) : nullptr;
+		ID3D12PipelineState* dbgPoint = nullptr;
+		if (dbgFrameNow_)
+			dbgPoint = r6 ? (alpha ? dbgPointR6AlphaPipeline_.Get() : dbgPointR6Pipeline_.Get()) : (alpha ? dbgPointAlphaPipeline_.Get() : dbgPointPipeline_.Get());
 		// (S3.1a C5) Count Unanswered Lights: the count variant of the pipeline chosen (not beside a debug tool: the debug variants carry no counters).
-		const std::size_t countVariant = alpha ? 1u : 0u;
+		const std::size_t countVariant = (alpha ? 1u : 0u) + (r6 ? 2u : 0u);
 		const bool count = countWanted_ && !dbgPoint && EnsureCountPipelines() && countPointPipeline_[countVariant];
 		a_context.pointCounted = count;
 		countPointLast_ = count;
@@ -2734,7 +2779,7 @@ namespace RayTracingRT
 		else if (dbgPoint)
 			a_list->SetPipelineState(dbgPoint);
 		else
-			a_list->SetPipelineState(alpha ? pointAlphaPipeline_.Get() : pointPipeline_.Get());
+			a_list->SetPipelineState(r6 ? (alpha ? pointR6AlphaPipeline_.Get() : pointR6Pipeline_.Get()) : (alpha ? pointAlphaPipeline_.Get() : pointPipeline_.Get()));
 		a_list->SetComputeRoot32BitConstants(0, sizeof(PointTraceConstants) / 4, &pl.constants, 0);
 		a_list->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
 		a_list->SetComputeRootDescriptorTable(2, a_table);  // (46f) this context's copy of the point table
@@ -2815,7 +2860,7 @@ namespace RayTracingRT
 			D3D12_RESOURCE_BARRIER remPre = Transition(pointRem_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			a_list->ResourceBarrier(1, &remPre);
 		}
-		// (R6) The band weights (u9): UNORDERED_ACCESS while the texture exists (written only under the header's kFamLightSelection); COMMON after.
+		// (R6) The band weights (u9): UNORDERED_ACCESS while the texture exists (written only by the PL_R6 variant); COMMON after.
 		const bool bandBound = PointBandReady();
 		if (bandBound) {
 			D3D12_RESOURCE_BARRIER bandPre = Transition(pointBand_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -4404,6 +4449,8 @@ namespace RayTracingRT
 		// (53z) The debug tools.
 		dbgPointPipeline_.Reset();
 		dbgPointAlphaPipeline_.Reset();
+		dbgPointR6Pipeline_.Reset();
+		dbgPointR6AlphaPipeline_.Reset();
 		dbgSunPipeline_.Reset();
 		dbgSunAlphaPipeline_.Reset();
 		dbgSunCharPipeline_.Reset();
@@ -4431,6 +4478,8 @@ namespace RayTracingRT
 		pointFault_.clear();
 		pointPipeline_.Reset();
 		pointAlphaPipeline_.Reset();
+		pointR6Pipeline_.Reset();
+		pointR6AlphaPipeline_.Reset();
 		pointAlphaLastFrame_ = false;
 		hairPipeline_.Reset();  // (53aj)
 		for (auto& p : countPointPipeline_)  // (S3.1a C5)
@@ -6641,7 +6690,7 @@ namespace RayTracingRT
 		context.pointCounted = false;  // (S3.1a C5) set again by RecordPointTrace / RecordReflectTrace
 		context.reflectCounted = false;
 		// (46b) Point lights this frame: textures, counter and this context's copy of the sources.
-		const bool pointFrame = a_input.pointLights && a_input.pointLights->scan > 0 && a_input.pointLights->sources && PointAvailable() && pointVis_.resource12 &&
+		const bool pointFrame = a_input.pointLights && a_input.pointLights->scan > 0 && a_input.pointLights->sources && (PointTableIsR6(*a_input.pointLights) ? PointR6Available() : PointAvailable()) && pointVis_.resource12 &&
 		                        pointIdx_.resource12 && pointCounter_ && pointCounterMapped_ &&
 		                        EnsurePointBuffer(context, std::max<std::uint32_t>(a_input.pointLights->sourceBytes, kPointSourceBufferBytes));  // (53s) + the wall tests
 		if (pointFrame) {
@@ -6665,7 +6714,7 @@ namespace RayTracingRT
 				else
 					std::memset(dst, 0, (kPointOpeningProbes + kPointOpenings) * 64);
 			}
-			// (R6 / R7) The family header, spheres and capsules, every frame (zero = no family: the old arm never reads them).
+			// (R6 / R7) The family header, spheres and capsules, every frame (zero = no family).
 			if (a_input.pointLights->sourceBytes <= kPointHeaderRecord * 64) {
 				auto* dst = static_cast<std::byte*>(context.pointMapped) + kPointHeaderRecord * 64;
 				if (a_input.pointLights->families)

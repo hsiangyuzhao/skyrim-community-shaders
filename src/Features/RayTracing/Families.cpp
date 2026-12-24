@@ -60,6 +60,8 @@ const char* RayTracing::FamilyWhyNot(Family a_family) const
 			return settings.PointLights ? "Point Light Shadows switched itself off (see its status)" : "Point Light Shadows is switched off";
 		if (pointRemFailed)
 			return "the remainder ratio (Remainder Ray) failed this session (see the log)";
+		if (backend.PointAvailable() && !backend.PointR6Available())
+			return "its ray query shader was not created (see the log)";
 		if (pointR6Fault)
 			return pointR6Fault;
 	}

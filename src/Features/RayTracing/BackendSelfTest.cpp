@@ -139,6 +139,7 @@ namespace RayTracingRT
 			{ "skinning", skinPipeline_.Get() },
 			{ "skin surface", normals_.pipeline.Get() }, { "skinning merged", skinMergedPipeline_.Get() }, { "skin surface merged", surfaceMergedPipeline_.Get() }, // (S1.4a C4)
 			{ "point", pointPipeline_.Get() }, { "point cut-outs", pointAlphaPipeline_.Get() },
+			{ "point R6", pointR6Pipeline_.Get() }, { "point R6 cut-outs", pointR6AlphaPipeline_.Get() },
 			{ "hair", hairPipeline_.Get() }, { "ao", aoPipeline_.Get() }, { "ao cut-outs", aoAlphaPipeline_.Get() },
 			{ "reflect", reflectPipeline_.Get() },
 			{ "reflect cut-outs", reflectAlphaPipeline_.Get() }, { "reflect materials", reflectMatPipeline_.Get() },

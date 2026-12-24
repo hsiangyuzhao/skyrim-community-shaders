@@ -7200,7 +7200,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	std::memcpy(viewProjF, &viewProj, sizeof(viewProjF));
 	// (R6, specs\spec-r6-r8.md 2) New Rules: Light Selection: the producer (R6Producer.h) makes this frame's table in place of the old Selector, when the
 	// family runs (FamilyWhyNot: switch, Ray Tracing / Point Light Shadows on, the remainder ratio) and this frame's
-	// remainder is bound (the trace's new arm needs it) and the band texture exists. Switching either way clears both selections: the slots mean
+	// remainder is bound (the trace's PL_R6 variant needs it) and the band texture exists. Switching either way clears both selections: the slots mean
 	// other lights now, every slot's denoiser history is dropped (slot motion 255).
 	pointR6ThisFrame = false;
 	const bool r6Wanted = FamilyRuns(Family::kLightSelection) && pointRemThisFrame;

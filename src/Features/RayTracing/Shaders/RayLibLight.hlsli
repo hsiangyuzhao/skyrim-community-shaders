@@ -26,7 +26,7 @@
 // Light rows (each names the S1.3 ray rows of RayLib.hlsli it uses).
 #define kLvSunPrepass 1u      // kSunPrepass_Any / _Closest, CharacterTable          TraceShadowsCS
 #define kLvPointSlot 2u       // kPointSlot (+ character filters)                  TracePointLightsCS
-#define kLvPointRemainder 3u  // kPointSlot                                        TracePointLightsCS
+#define kLvPointRemainder 3u  // kPointSlot (no entry of its own: kLvPointSlot's)  TracePointLightsCS
 #define kLvPointWater 4u      // kPointSlot                                        TracePointLightsCS
 #define kLvHairPoint 5u       // kPointSlot, HAIR_CHAR_BLOCKED / EXT_CHAR_BLOCKED   TraceHairCS
 #define kLvHairSun 6u         // kSunForward                                       TraceHairCS

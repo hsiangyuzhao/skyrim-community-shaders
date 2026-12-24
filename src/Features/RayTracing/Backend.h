@@ -572,8 +572,8 @@ namespace RayTracingRT
 		// source slot; RayTracingBeamOpening::Record), appended at record kPointOpeningProbeRecord (null = zeros: no probe, no opening).
 		const void* openings = nullptr;
 		// (R6 / R7, spec-r6-r8 0.2) The family header (record kPointHeaderRecord), the actor spheres and the stand-in capsules
-		// (RayTracingFamilies::kHeaderRecords records), appended after the opening records. Null = zeros: no family runs (no kernel of the old
-		// arm reads them). Not in the pair recording (a replay without them traces the old arm).
+		// (RayTracingFamilies::kHeaderRecords records), appended after the opening records. Null = zeros: no family runs. Not in the pair
+		// recording.
 		const void* families = nullptr;
 	};
 	/// (53aj) Hair: Own Shadow Rays (TraceHairCS, the point root signature): its own copy of the point constants (TraceHairCS header comment
@@ -600,8 +600,8 @@ namespace RayTracingRT
 	// (R6, spec-r6-r8 2.3 "lights past the table also read R") Under the header's kFamLightSelection the wall-test area (deleted from the new
 	// arm) holds the GROUP-ONLY sources: the valid lights past the table, strongest first, full GpuSource records (keep byte = presence, strength
 	// byte 0), passed in PointLightInput::pairs. They never take a slot (no PLIdx id, no tag source, no denoiser history); they join the ratio
-	// group (weight p C) and its CDF pick. Their count is the header record's PosRadius.x (uint bits, 0 - kPointGroupRecords). The trace skips
-	// the wall test under the family bit. TracePointLightsCS / RayLibFamilies.hlsli kFamGroupRecord / kFamGroupRecords.
+	// group (weight p C) and its CDF pick. Their count is the header record's PosRadius.x (uint bits, 0 - kPointGroupRecords). The trace's
+	// PL_R6 variant has no wall test. TracePointLightsCS / RayLibFamilies.hlsli kFamGroupRecord / kFamGroupRecords.
 	inline constexpr std::uint32_t kPointGroupRecord = kPointPairRecord;  // 65
 	inline constexpr std::uint32_t kPointGroupRecords = kPointPairs;      // 64
 	inline constexpr std::uint32_t kPointOpeningProbeRecord = 129;  // (53am) TracePointLightsCS kOpeningProbeBase (after the wall tests)
@@ -1541,7 +1541,7 @@ namespace RayTracingRT
 			skinKeep_ = a_on;
 		}
 		/// (S3.1a C5, s31-definitions S31.2) Diagnostics > Count Unanswered Lights (not saved, default off): on = the count variants
-		/// (TracePointLights{,Alpha}Count, TraceHairCount, TraceReflectMat{,Alpha}Count; the production shaders plus
+		/// (TracePointLights{,R6}{,Alpha}Count, TraceHairCount, TraceReflectMat{,Alpha}Count; the production shaders plus
 		/// RT_COUNT_UNANSWERED, outputs byte-equal: tools gate (cnt)) replace production, created on first use. Not recorded (the replay sets it
 		/// with --switch countUnanswered).
 		void SetCountUnanswered(bool a_on) { countWanted_ = a_on; }
@@ -1663,6 +1663,10 @@ namespace RayTracingRT
 		[[nodiscard]] bool PointAvailable() const { return ready_ && !failed_ && pointPipeline_ && pointFault_.empty(); }
 		/// (46c) The point-light trace's alpha-tested variant (cut-outs such as Window Shadows Ultimate's window masks) exists.
 		[[nodiscard]] bool PointAlphaAvailable() const { return PointAvailable() && pointAlphaPipeline_ && AlphaAvailable(); }
+		/// (R6) The trace's variant for New Rules: Light Selection exists.
+		[[nodiscard]] bool PointR6Available() const { return PointAvailable() && pointR6Pipeline_; }
+		/// (R6) Whether this input's source table is the R6 producer's (the header record's kFamLightSelection).
+		[[nodiscard]] static bool PointTableIsR6(const PointLightInput& a_input);
 		/// (46c) The last point-light trace used the alpha-tested variant.
 		[[nodiscard]] bool PointAlphaLastFrame() const { return pointAlphaLastFrame_; }
 		/// Shared textures (sized like the shadow mask) for the point-light trace. False = not available
@@ -3311,9 +3315,10 @@ namespace RayTracingRT
 		ComPtr<ID3D12RootSignature> pointRootSignature_;
 		ComPtr<ID3D12PipelineState> pointPipeline_;
 		ComPtr<ID3D12PipelineState> pointAlphaPipeline_;  // (46c) TracePointLightsCS with RT_ALPHA
+		ComPtr<ID3D12PipelineState> pointR6Pipeline_, pointR6AlphaPipeline_;  // (R6) the same two with PL_R6
 		// (53z) Ray-tracing occluder diagnostics (RayProbe.h). The debug variants share the sun / point root signatures (their extra views are
 		// more ranges in the existing tables: no root-signature DWORD added); made on the first debug frame, a failure only disables the tools.
-		ComPtr<ID3D12PipelineState> dbgPointPipeline_, dbgPointAlphaPipeline_;
+		ComPtr<ID3D12PipelineState> dbgPointPipeline_, dbgPointAlphaPipeline_, dbgPointR6Pipeline_, dbgPointR6AlphaPipeline_;
 		ComPtr<ID3D12PipelineState> dbgSunPipeline_, dbgSunAlphaPipeline_, dbgSunCharPipeline_, dbgSunCharAlphaPipeline_;
 		bool dbgPipelinesMade_ = false, dbgFailed_ = false;
 		SharedTexture dbgPixel_;  // R32G32_UINT (or R32G32B32A32_UINT where the first is not shareable); COMMON between frames
@@ -3348,9 +3353,9 @@ namespace RayTracingRT
 		std::uint64_t hairLayerBytes_ = 0;
 		ComPtr<ID3D12PipelineState> hairPipeline_;  // (53aj) TraceHairCS (point root signature)
 		bool sunTransmitRead_ = false;  // (A2) SunTransmitRead
-		// (S3.1a C5) Count Unanswered Lights: the count variants (point: plain, alpha; reflection Mat: plain, alpha),
+		// (S3.1a C5) Count Unanswered Lights: the count variants (point: plain, alpha, the same with PL_R6; reflection Mat: plain, alpha),
 		// created on first use (EnsureCountPipelines); the switch, a creation failure and its reason, the last submissions' state.
-		ComPtr<ID3D12PipelineState> countPointPipeline_[2], countHairPipeline_, countReflectPipeline_[2];
+		ComPtr<ID3D12PipelineState> countPointPipeline_[4], countHairPipeline_, countReflectPipeline_[2];
 		bool countWanted_ = false, countCreated_ = false, countFailed_ = false;
 		std::string countFailReason_;
 		bool countPointLast_ = false, countReflectLast_ = false;
@@ -3377,7 +3382,7 @@ namespace RayTracingRT
 		DiagReady DiagnosticPso(std::shared_ptr<DiagJob>& io_job, ComPtr<ID3D12PipelineState>& io_pso, ID3D12RootSignature* a_root, const void* a_code, std::size_t a_size,
 			const char* a_name);
 		DiagReady DiagnosticRootSig(std::shared_ptr<DiagJob>& io_job, ComPtr<ID3D12RootSignature>& io_root, ID3DBlob* a_blob, const char* a_name);
-		std::shared_ptr<DiagJob> dbgJobs_[6], countJobs_[5], knownAnswerJobs_[2];  // their jobs (null: not asked yet)
+		std::shared_ptr<DiagJob> dbgJobs_[8], countJobs_[7], knownAnswerJobs_[2];  // their jobs (null: not asked yet)
 		ComPtr<ID3D12RootSignature> knownAnswerRoot_;                              // (54r F4) the self-test's known-answer trace
 		ComPtr<ID3D12PipelineState> knownAnswerPso_;
 		bool dbgPreparing_ = false, countPreparing_ = false;                        // the last request found a job still in the queue

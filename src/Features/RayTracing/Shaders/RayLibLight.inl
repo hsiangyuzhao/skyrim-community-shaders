@@ -119,17 +119,11 @@ LightVisResult LightVisibility_kLvHairSun(ReceiverCtx rc, LightSample l)
 }
 #endif
 
-#if defined(RL_LV_POINT_REMAINDER)
-// kLvPointRemainder (E3), form B: the remainder's ratio ray to the CDF-picked light, an alias of SlotRaySeg (kPointSlot's scene ray, its character
-// query), called with its arguments; true = blocked (o_shadow its amount, o_tHit, o_len, o_skip). Form A (a function taking a
-// ReceiverCtx with the receiver's P / N / distance and passing its per-pixel state through) changed TracePointLights{,Alpha}
-// (measured).
-#	define LightVisibility_kLvPointRemainder SlotRaySeg
-#endif
-
 #if defined(RL_LV_POINT_SLOT)
-// kLvPointSlot (E2), form B: a Selector slot's ray, an alias of SlotRaySeg (kPointSlot's scene ray, its character query), called with its
-// arguments; true = blocked. Form A as kLvPointRemainder's changed TracePointLights{,Alpha} (measured).
+// kLvPointSlot (E2) and kLvPointRemainder (E3), form B: the ray of the point kernel's loop (a Selector slot's, on its last turn the remainder's to the
+// CDF-picked light), an alias of SlotRaySeg (kPointSlot's scene ray, its character query), called with its arguments; true = blocked (o_shadow its
+// amount, o_tHit, o_len, o_skip). Form A (a function taking a ReceiverCtx with the receiver's P / N / distance and passing its per-pixel state
+// through) changed TracePointLights{,Alpha} (measured).
 #	define LightVisibility_kLvPointSlot SlotRaySeg
 #endif
 

@@ -8,7 +8,7 @@
 //      Info.x = family bits (kFam*), Info.y = stand-in actors, Info.z = capsules, Info.w = actor spheres;
 //    then kFamSphereRecords records of actor spheres (2 per record: centre xyz camera-relative, radius), then kFamCapsuleRecords records of stand-in
 //    capsules (2 per record, 32 bytes each: point a, radius; point b, actor index | weight). Always allocated and written (zeros = no family): a missing
-//    header cannot be read, and no kernel of the old arm reads it.
+//    header cannot be read.
 //  - alpha records carry their own rule (spec-r3-r5 1.2 bit 7 = R7's world cut-out rule, bits 24 - 31 its texel density);
 //  - the fog uses its flag word.
 // A kernel includes this file after its PLSource declaration and its `Sources` buffer.
@@ -25,7 +25,7 @@ static const uint kFamGroupRecord = 65u;     // Backend kPointGroupRecord
 static const uint kFamGroupRecords = 64u;    // Backend kPointGroupRecords
 
 // Family bits (Info.x of the header). Each family runs alone; a bit is set only while its switch is on AND its producer runs this frame.
-static const uint kFamLightSelection = 1u;   // R6 (2)
+static const uint kFamLightSelection = 1u;   // R6 (2): the point trace runs its PL_R6 variant
 static const uint kFamFoliageFur = 2u;       // R7 (3.1 - 3.3)
 static const uint kFamBeyondLimit = 4u;      // R7 (3.4, 3.5): stand-in capsules in the rays
 static const uint kFamFogThisFrame = 8u;     // R8 (4.2)
