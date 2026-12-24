@@ -226,6 +226,7 @@ namespace RayTracingRT
 		std::uint32_t used = 0;
 		// Builds one after the other, as Backend::BuildQueued: a chunk is a frame's worth, 64 meshes are another.
 		// What waits (ChunkGeometry::waits) comes after the rest.
+		double chunkTurn = 1.0;
 		double queueEnds = 0.0, waitingEnds = 0.0;
 		std::uint32_t QueuedBuilds() const { return std::max(queueEnds, waitingEnds) > now ? 1u : 0u; }
 		BlasHandle Queue(std::uint32_t a_delay, std::uint32_t a_size, double a_frames, bool a_waits = false)
@@ -496,7 +497,7 @@ namespace RayTracingScene
 		{
 			if (a_cell.currentGeometries[a_side].empty())
 				return;
-			a_cell.blas.push_back(a_backend.Queue(a_backend.chunkDelay, static_cast<std::uint32_t>(a_cell.currentGeometries[a_side].size()), 1.0, a_cell.waits));
+			a_cell.blas.push_back(a_backend.Queue(a_backend.chunkDelay, static_cast<std::uint32_t>(a_cell.currentGeometries[a_side].size()), a_backend.chunkTurn, a_cell.waits));
 			auto& held = a_backend.holds[a_cell.blas.back()];
 			for (const auto g : a_cell.currentGeometries[a_side])
 				held.push_back(a_cell.geometries[g].get());
@@ -707,6 +708,7 @@ namespace
 		std::uint32_t heldUntil = 0;     // the loading screen stays
 		std::uint32_t holdFrom = 0, holdTo = 0;  // a hand-off is held in the middle of the game
 		std::uint32_t chunkDelay = 2;    // frames until a chunk is built (55c: tens)
+		double chunkTurn = 1.0;          // frames a chunk takes of the build queue (3: as many as the end of a capture closes at once: a full one, and one of each side)
 		std::uint32_t trickle = 0;       // one static more every so many frames from frame 400 on
 		bool trickleOn = false;          // ... to the end: past the last merge
 		std::vector<Act> acts;
@@ -758,6 +760,7 @@ namespace
 		g_walk = a_case.walkCost;
 		RayTracingRT::Backend backend;
 		backend.chunkDelay = a_case.chunkDelay;
+		backend.chunkTurn = a_case.chunkTurn;
 		auto owner = std::make_unique<Scene>();
 		auto& scene = *owner;
 		constexpr std::uint32_t kStatics = 900, kMovables = 40, kPlants = 12;
@@ -1400,7 +1403,7 @@ int main(int a_argc, char** a_argv)
 	}
 	for (const std::uint32_t x : { 3000u, 3700u, 4300u })
 		Play({ .name = std::format("plants in the ring where only what sways goes on (camera at {}) when the cell is captured anew", x), .acts = { { 600, kArriveStatics, 8 }, { 610, kCamera, x } }, .captures = 3 });
-	Play({ .name = "doors arrive while the chunks of the new capture are in the queue", .acts = { { 700, kArriveStatics, 20 }, { anew, kArriveMovables, 6, 1.1f } }, .meshes = 1, .mesh = 0 });
+	Play({ .name = "doors arrive while the chunks of the new capture are in the queue", .chunkTurn = 3.0, .acts = { { 700, kArriveStatics, 20 }, { anew, kArriveMovables, 6, 1.1f } }, .meshes = 1, .mesh = 0 });
 	Play({ .name = "the walk over the scene takes the whole budget", .acts = { { 700, kArriveStatics, 40 }, { anew, kArriveMovables, 40, 0.3f } }, .captures = 3, .walkCost = 1 });
 	Play({ .name = "a walk, one cell every 160 frames, the walk over the scene takes the whole budget", .interior = false, .moreOwn = 30, .walkCost = 1, .walk = 160 });
 	Play({ .name = "memory for one capture, not for two: doors with new meshes arrive", .acts = { { 700, kArriveStatics, 20 }, { 1000, kArriveMovables, 40 } }, .captures = 6, .moreOwn = 0, .room = 1500 });
