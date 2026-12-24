@@ -8,10 +8,12 @@
 #include <winrt/base.h>
 
 #include "Utils/DetailTiming.h"
+#include "Utils/LightShadowWindow.h"
 
 namespace RE
 {
 	class BSShader;
+	class BSShadowLight;
 }
 
 namespace Util
@@ -106,6 +108,10 @@ namespace Util
 		OpaqueObjectsSnowSparkle,  // technique MultiIndexSparkle (snow with sparkles)
 		OpaqueObjectsProjected,    // ProjectedUV flag (directional snow / moss cover), plain technique
 
+		// The scene walk that finds the casters of a light's shadow maps (CPU only, before ShadowLocalLights draws them). The rows of the
+		// light shadow cache (check, copy) belong right after it.
+		ShadowCollect,
+
 		Count
 	};
 
@@ -152,6 +158,7 @@ namespace Util
 		ShadowSun,    // splits per shadow map (target + slice of each draw)
 		ShadowSlice,  // (batch 37a) one engine RenderShadowmap call; pushed with an explicit phase
 		ShadowLocal,
+		ShadowCollect,  // a light's scene walk (vfunc 0x09)
 		ShadowMask,
 		WaterPrep,
 		DepthPrepass,  // (batch 39) splits per draw into the Depth* rows
@@ -256,6 +263,8 @@ namespace Util
 		/// @brief Per-draw hook (State::Draw). Reclassifies the draw in split scopes and counts it.
 		void OnDraw(RE::BSShader* a_shader, uint32_t a_vertexDescriptor, uint32_t a_pixelDescriptor)
 		{
+			if (lightWork && a_shader)
+				++lightWork->draws;
 			if (frameActive)
 				OnDrawActive(a_shader, a_vertexDescriptor, a_pixelDescriptor);
 		}
@@ -315,6 +324,26 @@ namespace Util
 		};
 
 		const Report& Get() const { return report; }
+
+		/// @brief A light's shadow maps, always measured: two clock reads around each of the two engine calls per light. The time (and, while
+		/// drawing, the draws) go to the light's entry of this frame; the frame joins the window at BeginFrame, and a window ends as one line
+		/// in the log.
+		struct LightWorkScope
+		{
+			LightWorkScope(RE::BSShadowLight* a_light, bool a_spot, bool a_collect);
+			~LightWorkScope();
+			LightWorkScope(const LightWorkScope&) = delete;
+			LightWorkScope& operator=(const LightWorkScope&) = delete;
+
+		private:
+			LightShadowWindow::LightWork* work;
+			int64_t start;
+			bool collect;
+		};
+		/// The window being filled, how long it has run, and whether the collection is measured (SE 1.5.97).
+		const LightShadowWindow::Window& LightWindow() const { return lightWindow; }
+		double LightWindowSeconds() const;
+		bool LightCollectMeasured() const { return lightCollectHooks; }
 
 		void Reset();
 
@@ -378,6 +407,7 @@ namespace Util
 		void SwitchTo(GpuPhase a_phase);
 		void OnDrawActive(RE::BSShader* a_shader, uint32_t a_vertexDescriptor, uint32_t a_pixelDescriptor);
 		GpuPhase ClassifyDirectionalShadowDraw() const;
+		void RollLightWindow();
 		void Collect();
 		SlotStatus TryRead(FrameSlot& a_slot, std::array<double, static_cast<size_t>(GpuPhase::Count)>& a_outMs, double& a_outTotalMs);
 		SlotStatus TryReadStats(FrameSlot& a_slot, std::array<double, static_cast<size_t>(GpuPhase::Count)>& a_outPixels);
@@ -402,6 +432,15 @@ namespace Util
 		int64_t lastSwitchTicks = 0;
 		ShadowInfo frameShadow;
 		bool sliceHooksInstalled = false;
+		// The light shadow maps' own measurement (LightWorkScope).
+		bool lightCollectHooks = false;
+		std::array<LightShadowWindow::LightWork, 8> frameLights{};
+		size_t frameLightCount = 0;
+		LightShadowWindow::LightWork* lightWork = nullptr;  // the light whose maps are being drawn: its draws are counted
+		LightShadowWindow::Window lightWindow;
+		int64_t lightWindowStart = 0;            // 0: no frame yet
+		const void* lightWindowPlace = nullptr;  // interior cell or worldspace
+		std::string lightWindowScene;
 		std::array<uint32_t, kShaderTypeCount> frameUntrackedTypes{};
 		std::vector<UINT64> scratchTicks;
 		// (perf-matsplit)

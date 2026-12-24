@@ -573,6 +573,8 @@ namespace Util::EngineTiming
 			case GpuScope::ShadowLocal:
 			case GpuScope::ShadowMask:
 				return Seg::Shadows;
+			case GpuScope::ShadowCollect:
+				return Seg::RenderOther;  // culling and scene traversal belong to it
 			case GpuScope::WaterPrep:
 			case GpuScope::Reflections:
 				return Seg::Reflections;

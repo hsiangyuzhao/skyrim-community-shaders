@@ -2002,6 +2002,7 @@ namespace
 					{ P::ShadowSun3, "Sun shadow, cascade 3", "Sun/moon shadow map, third cascade." },
 					{ P::ShadowFocus, "Character shadows",
 						"Extra close-up shadow maps the game draws for a few characters near you (iNumFocusShadow)." },
+					{ P::ShadowCollect, "Light shadows: finding objects", "The game walks the scene once per shadow-casting light to find what casts a shadow. CPU only; the draws are the next row." },
 					{ P::ShadowLocalLights, "Light shadows", "The game's own shadow maps of its shadow-casting lights: candles, torches, fireplaces, window light, spells.\n"
 						"GPU time close to the CPU time: the GPU is probably waiting for the CPU to send the draws." },
 					{ P::ShadowMask, "Shadow mask", "Full-screen passes that work out which pixels are in shadow." },
@@ -2148,6 +2149,8 @@ namespace
 			return "shadow_focus";
 		case P::ShadowLocalLights:
 			return "shadow_local";
+		case P::ShadowCollect:
+			return "shadow_local_collect";
 		case P::ShadowMask:
 			return "shadow_mask";
 		case P::ShadowOther:
@@ -5765,6 +5768,39 @@ nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_
 		sh["cascades"] = std::move(cascades);
 		sh["focus"] = stage(Util::GpuPhase::ShadowFocus);
 		sh["local"] = stage(Util::GpuPhase::ShadowLocalLights);
+		sh["local_collect"] = stage(Util::GpuPhase::ShadowCollect);
+		{
+			// Always measured (GpuPhaseTimeline::LightWorkScope): the window running at the snapshot, as its log line will say it.
+			const auto* timeline = Util::GpuPhaseTimeline::GetSingleton();
+			const auto& window = timeline->LightWindow();
+			const auto cost = [](const Util::LightShadowWindow::Cost& a_cost) -> json {
+				return {
+					{ "collect_ms_median", a_cost.collectMs.Median() },
+					{ "collect_ms_max", a_cost.collectMs.Max() },
+					{ "draw_ms_median", a_cost.drawMs.Median() },
+					{ "draw_ms_max", a_cost.drawMs.Max() },
+					{ "draws_median", a_cost.draws.Median() },
+					{ "draws_max", a_cost.draws.Max() },
+				};
+			};
+			json lights = json::array();
+			for (size_t i = 0; i < window.LightCount(); ++i) {
+				const auto& light = window.At(i);
+				auto entry = cost(light.cost);
+				entry["reference"] = std::format("{:08X}", light.reference);
+				entry["kind"] = light.spot ? "spot" : "point";
+				entry["frames"] = light.cost.draws.Count();
+				lights.push_back(std::move(entry));
+			}
+			auto w = cost(window.Frame());
+			w["collect_measured"] = timeline->LightCollectMeasured();
+			w["seconds"] = timeline->LightWindowSeconds();
+			w["frames"] = window.Frames();
+			w["lights_median"] = window.Lights().Median();
+			w["lights_max"] = window.Lights().Max();
+			w["lights"] = std::move(lights);
+			sh["local_window"] = std::move(w);
+		}
 		sh["mask"] = stage(Util::GpuPhase::ShadowMask);
 		sh["other"] = stage(Util::GpuPhase::ShadowOther);
 		j["shadows"] = std::move(sh);

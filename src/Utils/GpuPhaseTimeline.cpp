@@ -10,6 +10,7 @@
 #include "Utils/DetailTiming.h"
 #include "Utils/Batch39Engine.h"
 #include "Utils/EngineTiming.h"
+#include "Utils/FrameTrace.h"
 #include "Utils/Game.h"
 #include "Utils/GpuTimers.h"
 
@@ -30,6 +31,8 @@ namespace Util
 				return GpuPhase::ShadowOther;
 			case GpuScope::ShadowLocal:
 				return GpuPhase::ShadowLocalLights;
+			case GpuScope::ShadowCollect:
+				return GpuPhase::ShadowCollect;
 			case GpuScope::ShadowMask:
 				return GpuPhase::ShadowMask;
 			case GpuScope::WaterPrep:
@@ -316,6 +319,7 @@ namespace Util
 			{
 				GpuPhaseTimeline::GetSingleton()->NoteLocalShadowMap();
 				GpuPhaseScope scope(GpuScope::ShadowLocal);
+				GpuPhaseTimeline::LightWorkScope work(a_light, true, false);
 				func(a_light, a2);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -327,7 +331,23 @@ namespace Util
 			{
 				GpuPhaseTimeline::GetSingleton()->NoteLocalShadowMap();
 				GpuPhaseScope scope(GpuScope::ShadowLocal);
+				GpuPhaseTimeline::LightWorkScope work(a_light, false, false);
 				func(a_light, a2);
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		/// A light's scene walk: BSShadowFrustumLight / BSShadowParabolicLight::Cull (vfunc 0x09, SE 1.5.97 IDs 101612 / 101623), called once
+		/// per light and frame by ID 100419 only. The one hook on it. Its fourth argument is a plain pointer in a register (the caller passes
+		/// null), its second the running light number the engine counts on.
+		template <bool Spot>
+		struct BSShadowLight_Cull
+		{
+			static void thunk(RE::BSShadowLight* a_light, uint32_t* a_lightNumber, uint32_t a_selected, void* a_objects)
+			{
+				GpuPhaseScope scope(GpuScope::ShadowCollect);
+				GpuPhaseTimeline::LightWorkScope work(a_light, Spot, true);
+				func(a_light, a_lightNumber, a_selected, a_objects);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
@@ -439,6 +459,18 @@ namespace Util
 		stl::write_vfunc<0xA, BSShadowDirectionalLight_RenderShadowmaps>(RE::VTABLE_BSShadowDirectionalLight[0]);
 		stl::write_vfunc<0xA, BSShadowFrustumLight_RenderShadowmaps>(RE::VTABLE_BSShadowFrustumLight[0]);
 		stl::write_vfunc<0xA, BSShadowParabolicLight_RenderShadowmaps>(RE::VTABLE_BSShadowParabolicLight[0]);
+
+		// The scene walks, on the one version they were read off, while the slots still hold the engine's own functions.
+		if (!REL::Module::IsVR() && REL::Module::get().version() == SKSE::RUNTIME_SSE_1_5_97) {
+			const auto slot = [](REL::VariantID a_table) { return reinterpret_cast<const uintptr_t*>(a_table.address())[0x9]; };
+			if (slot(RE::VTABLE_BSShadowFrustumLight[0]) == REL::ID(101612).address() && slot(RE::VTABLE_BSShadowParabolicLight[0]) == REL::ID(101623).address()) {
+				stl::write_vfunc<0x9, BSShadowLight_Cull<true>>(RE::VTABLE_BSShadowFrustumLight[0]);
+				stl::write_vfunc<0x9, BSShadowLight_Cull<false>>(RE::VTABLE_BSShadowParabolicLight[0]);
+				GetSingleton()->lightCollectHooks = true;
+			} else {
+				logger::warn("[GpuPhaseTimeline] The lights' scene walk is hooked by something else; its time is not measured");
+			}
+		}
 
 		// (batch 37a) Per-shadow-map brackets. The offsets were read off SkyrimSE.exe 1.5.97
 		// only, so anything else keeps the per-draw classification (same rows, but the clear
@@ -718,6 +750,64 @@ namespace Util
 		}
 	}
 
+	GpuPhaseTimeline::LightWorkScope::LightWorkScope(RE::BSShadowLight* a_light, bool a_spot, bool a_collect) :
+		work(nullptr), start(0), collect(a_collect)
+	{
+		auto* timeline = GetSingleton();
+		auto& lights = timeline->frameLights;
+		size_t i = 0;
+		while (i < timeline->frameLightCount && lights[i].light != a_light)
+			++i;
+		if (i == lights.size())
+			return;
+		if (i == timeline->frameLightCount) {
+			++timeline->frameLightCount;
+			const auto* source = a_light ? a_light->light.get() : nullptr;
+			const auto* reference = source ? source->GetUserData() : nullptr;
+			lights[i] = { a_light, reference ? reference->GetFormID() : 0u, a_spot };
+		}
+		work = &lights[i];
+		if (!collect)
+			timeline->lightWork = work;
+		start = QpcNow();
+	}
+
+	GpuPhaseTimeline::LightWorkScope::~LightWorkScope()
+	{
+		if (!work)
+			return;
+		(collect ? work->collectMs : work->drawMs) += static_cast<float>(static_cast<double>(QpcNow() - start) * QpcToMs());
+		if (!collect)
+			GetSingleton()->lightWork = nullptr;
+	}
+
+	double GpuPhaseTimeline::LightWindowSeconds() const
+	{
+		return lightWindowStart ? static_cast<double>(QpcNow() - lightWindowStart) * QpcToMs() * 0.001 : 0.0;
+	}
+
+	void GpuPhaseTimeline::RollLightWindow()
+	{
+		const auto* player = RE::PlayerCharacter::GetSingleton();
+		const auto* cell = player ? player->GetParentCell() : nullptr;
+		const void* place = !cell ? nullptr : cell->IsInteriorCell() ? static_cast<const void*>(cell) : static_cast<const void*>(player->GetWorldspace());
+		const bool moved = place && place != lightWindowPlace;
+		if (moved || LightWindowSeconds() >= LightShadowWindow::kSeconds) {
+			if (lightWindowStart && lightWindow.Frames())
+				logger::info("[LightShadows] {}{}", lightWindow.Describe(lightWindowScene, LightWindowSeconds()), lightCollectHooks ? "" : " (collect not measured)");
+			lightWindow.Clear();
+			lightWindowStart = QpcNow();
+		}
+		if (moved) {
+			lightWindowPlace = place;
+			lightWindowScene = FrameTrace::LocationTag(FrameTrace::CurrentLocation());
+		}
+		if (frameLightCount) {
+			lightWindow.Add(frameLights.data(), frameLightCount);
+			frameLightCount = 0;
+		}
+	}
+
 	void GpuPhaseTimeline::Pop(GpuScope a_scope)
 	{
 		EngineTiming::OnPhasePop(static_cast<int>(a_scope));
@@ -832,6 +922,7 @@ namespace Util
 
 	void GpuPhaseTimeline::BeginFrame()
 	{
+		RollLightWindow();
 		if (!OverlayWantsTimings()) {
 			// Whatever is still in the ring describes a moment that is long gone by the time
 			// the table is opened again; start over from fresh frames.
