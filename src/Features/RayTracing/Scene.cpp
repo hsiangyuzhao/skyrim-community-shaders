@@ -1,7 +1,7 @@
 #include "Scene.h"
 #include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 #include "SceneCoreEngine.h"  // (S1.1a)
-#include "ArrivalGate.h"  // (54k) when a cell may be captured behind a loading screen
+
 
 #include "CasterFilter.h"
 #include "Wind.h"
@@ -2109,8 +2109,8 @@ RE::BSGeometry* a_geometry)
 			++stats_.cellsApart;
 			if (!state.told)
 				logger::warn("[RayTracing] Cell {:08X}: {} statics have ray-traced instances of their own and {} are in its chunks, {} frames after its capture ({} still to be merged, "
-							 "{} came after the last of {} merges and stay, {} come and go or have moving parts): slower than it should be",
-					cell->formID, state.apart, cell->bakedRefs, currentFrame_ - cell->completedFrame, state.Waiting(), state.late - state.Waiting(), RayTracingStaticMerge::kMaxMerges,
+							 "{} stay: fewer than {} came late, or they came after the last of {} merges; {} come and go or have moving parts): slower than it should be",
+					cell->formID, state.apart, cell->bakedRefs, currentFrame_ - cell->completedFrame, state.Waiting(), state.late - state.Waiting(), RayTracingStaticMerge::kApartStatics, RayTracingStaticMerge::kMaxMerges,
 					state.apart - state.late);
 			state.told = true;
 		}
@@ -2613,15 +2613,15 @@ RE::BSGeometry* a_geometry)
 				continue;
 			bool gateOpened = false;
 			if (transition_ && loadGate_) {
-				// (46k) Behind the loading screen (the loading pump): only cells that finished loading, and only once their 3D is
-				// in place; the place being left never fires the event (it does not load again), so it is not captured again.
+				// (46k) Behind the loading screen: only once the player is there and the cell's 3D is in place. The place being left is not captured again:
+				// the player is gone from it by then.
 				const bool loaded = std::find(fullyLoaded_.begin(), fullyLoaded_.end(), cell) != fullyLoaded_.end();
 				auto seen = std::find_if(gateSeen_.begin(), gateSeen_.end(), [&](const auto& a_entry) { return a_entry.first == cell; });
 				if (seen == gateSeen_.end()) {
 					gateSeen_.emplace_back(cell, a_frame);
 					seen = std::prev(gateSeen_.end());
 				}
-				if (!RayTracingArrival::CellMayBeCaptured(loaded, arrived_, a_frame - seen->second)) {
+				if (!RayTracingArrival::CellMayBeCaptured(loaded, place_, a_frame - seen->second)) {
 					++gateStats_.waiting;
 					++untracked;
 					continue;

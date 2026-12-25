@@ -7175,7 +7175,7 @@ namespace RayTracingRT
 		// (46g) Character shapes created behind a loading / black screen are uploaded here too (no draws needed).
 		const bool uploadsDue = !skinUploadQueue_.empty() && SkinAvailable();
 		const bool windDue = WindWorkDue();  // (47l) wind meshes made behind a loading screen: uploaded and first built (mean pose) here
-		if (buildQueue_.empty() && !compactionDue && !uploadsDue && !windDue)
+		if (buildQueue_.empty() && !compactionDue && !uploadsDue && !windDue && !AttrReservePending())
 			return false;
 		std::size_t index = kContexts;
 		for (std::size_t offset = 0; offset < kContexts; ++offset) {

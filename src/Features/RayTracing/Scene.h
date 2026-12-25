@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ArrivalGate.h"  // when a cell may be captured behind a loading screen
 #include "Backend.h"
 #include "Relevance.h"  // (47u)
 #include "SceneCore.h"  // (S1.1a) the capture computations on plain facts
@@ -249,7 +250,7 @@ namespace RayTracingScene
 		// Statics (StaticMerge.h): in the cells' chunks (references), with instances of their own, of those waiting to go into the chunks; captures for
 		// their sake and captures anew given up (both since the player came to this place: ReleaseAll); cells that stay mostly apart, and cells whose chunks are empty although they have statics.
 		std::uint32_t staticsBaked = 0, staticsApart = 0, staticsWaiting = 0;
-		std::uint32_t staticsStaying = 0;  // ... of those apart, late ones past the last merge of their cell
+		std::uint32_t staticsStaying = 0;  // ... of those apart, late ones that are too few for a merge, or past the last merge of their cell
 		std::uint32_t staticsForGood = 0;  // ... and those that come and go or whose parts move
 		std::uint32_t anewGivenUp = 0;     // for want of memory, or because they could not take over in time; tried again later
 		std::uint32_t staticMerges = 0;
@@ -383,14 +384,20 @@ namespace RayTracingScene
 		/// (46k) A flush was asked for and the next Update has not done it yet (the stats are still the old place's).
 		[[nodiscard]] bool FlushPending() const { return flushRequested_.load(); }
 
-		/// (46k) Loading-screen gate. While a transition is on (SetTransition) and a_gate: a new cell is captured only once its
-		/// TESCellFullyLoadedEvent came (NoteFullyLoaded), or once the player has arrived (a_arrived: the teleport finished /
-		/// the game loaded) and the cell has been attached for a moment -- and in both cases only when its references' 3D sits
-		/// where the references stand (sampled). Everything else waits for the loading screen to close (as before 46k).
-		void SetLoadGate(bool a_gate, bool a_arrived)
+		/// Loading-screen gate. While a transition is on (SetTransition) and a_gate: a new cell is captured only once the player is there
+		/// (ArrivalGate.h CellMayBeCaptured), and only when its references' 3D sits where the references stand (sampled).
+		void SetLoadGate(bool a_gate, RayTracingArrival::Place a_place)
 		{
 			loadGate_ = a_gate;
-			arrived_ = a_arrived;
+			place_ = a_place;
+		}
+		/// The triangles of the largest captured cell: what one of them captured anew needs a second time until it takes over.
+		[[nodiscard]] std::uint64_t LargestCellTriangles() const
+		{
+			std::uint64_t most = 0;
+			for (const auto& cell : cells_)
+				most = std::max<std::uint64_t>(most, cell->triangles);
+			return most;
 		}
 		void NoteFullyLoaded(const RE::TESObjectCELL* a_cell)
 		{
@@ -865,7 +872,7 @@ namespace RayTracingScene
 		std::uint32_t departingSkipped_ = 0;
 		// (46k) Loading-screen gate.
 		bool loadGate_ = false;
-		bool arrived_ = false;
+		RayTracingArrival::Place place_ = RayTracingArrival::Place::kOnTheWay;
 		std::vector<const RE::TESObjectCELL*> fullyLoaded_;
 		std::vector<std::pair<const RE::TESObjectCELL*, std::uint32_t>> gateSeen_;  // cell, frame it was first seen attached
 		LoadGateStats gateStats_{};

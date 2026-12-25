@@ -1008,6 +1008,11 @@ public:
 	// (49c) "Prepare When Arriving": the main thread at PositionPlayer finish, the game's loading screen still up (see ArrivalPrepare).
 	/// (54k) Also from NotePostLoadGame (a save load has no teleport end). When it runs: ArrivalGate.h.
 	void ArrivalPrepare(RayTracingArrival::From a_from, bool a_loadSucceeded);
+	/// The first world frame after a loading screen during which it did not run: it runs here, before the frame is presented (ArrivalGate.h NotPreparedYet).
+	void PrepareAfterLoading();
+	std::int64_t arrivalPreparedFor = 0;  // the loading screen (its opening) the last preparation was for
+	bool firstWorldFrame = false;         // PrepareAfterLoading is handing off: nothing of the world was presented yet
+	std::uint32_t handOffBuilds = 0, handOffRecaptures = 0;  // BLASes built / cells captured anew up to the hand-off (TransitionLogFlush)
 	/// (54k) What a world frame sets before its scene update, without any D3D11 context call (cell events, ArrivalLoop).
 	void ConfigureForLoading();
 	void ArrivalLoop();
@@ -1021,6 +1026,8 @@ public:
 		std::string skipped;  // why it did not run (empty = ran or not asked)
 		double ms = 0.0;
 		std::string result;   // "done" / "time limit (waiting for ...)" / "no progress (...)" / fault
+		std::string left;     // what is left for visible frames, in numbers ("nothing")
+		std::uint32_t staticsIn = 0, staticsLate = 0;  // statics in the chunks / that came after their cell's capture
 		std::uint32_t iterations = 0, cells = 0, shapes = 0, builds = 0, characterShapes = 0, alphaQueued = 0;
 		std::uint32_t loadingPresents = 0;   // presents of the loading-screen thread while it ran (it kept animating)
 		double loadingClosedAtMs = -1.0;     // loadingOpen flipped to false during it (ms into it), -1 = still open at the end
@@ -1585,8 +1592,8 @@ private:
 	std::int64_t activeNoBlasSince = 0;  // (46k) status active while no BLAS exists (should never last)
 	bool activeNoBlasLogged = false;
 	void RegisterEventSinks();
-	/// The player has arrived during this transition (the teleport finished, or the game loaded).
-	[[nodiscard]] bool Arrived() const;
+	/// Where the player is in this transition.
+	[[nodiscard]] RayTracingArrival::Place PlaceNow() const;
 	/// Fully-loaded cells queued by the event sink go to the scene (only during a transition, only those after it began).
 	void DrainTransitionEvents();
 	/// Behind a loading screen, from Reset(): capture / build / prepare characters, no trace.

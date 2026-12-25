@@ -89,15 +89,29 @@ namespace RayTracingRT
 		// Materials was switched on (its own re-capture runs then). (54o det-fix) That window counts frames (recorded a_frame), not wall time.
 		if (!attr_ || attrNext_ || attrBytes_ >= AttrMaxBytes() || attrGrowFailed_)
 			return false;
-		return transition_ || materialsEnabledFramePending_ || matFrame_ - materialsEnabledFrame_ < kAttrEnableWindowFrames;
+		return transition_ || (!attrReserved_ && (materialsEnabledFramePending_ || matFrame_ - materialsEnabledFrame_ < kAttrEnableWindowFrames));
 	}
 
-	bool Backend::GrowAttributes(const char* a_why)
+	void Backend::ReserveAttributes(std::uint64_t a_moreTriangles)
+	{
+		if (recorder_ || !materialsEnabled_ || !attr_)
+			return;  // (a recorded pair keeps to the growth its calls describe)
+		attrReserved_ = true;
+		if (!AttrGrowthAllowed())
+			return;
+		std::uint64_t used = attrUsed_;
+		for (const auto& entry : retiredAttr_)  // the place left: free again shortly
+			used -= std::min<std::uint64_t>(used, entry.count);
+		if (const std::uint64_t bytes = AttrBytesFor(used * 16, a_moreTriangles * 16, attrBytes_, kAttrGrowStep, AttrMaxBytes()); bytes > attrBytes_)
+			GrowAttributes(bytes, "the destination is captured: room for its largest cell once more");
+	}
+
+	bool Backend::GrowAttributes(std::uint64_t a_bytes, const char* a_why)
 	{
 		// (48g) A bigger buffer (64 -> 96 -> 128 MB). The ranges keep their offsets: the old content is copied into it at the start of the next
 		// BuildQueued (before any attribute upload of that batch), then the old buffer is retired behind the fence. The new range at the end is
 		// free right away (its uploads all happen after that copy).
-		const std::uint64_t bytes = std::min<std::uint64_t>(attrBytes_ + kAttrGrowStep, AttrMaxBytes());
+		const std::uint64_t bytes = std::min<std::uint64_t>(a_bytes, AttrMaxBytes());
 		const std::int64_t start = MatQpc();
 		auto next = CreateBuffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
 		if (!next) {
@@ -128,11 +142,11 @@ namespace RayTracingRT
 		if (attrAlloc_.Allocate(a_count, o_offset)) {
 			attrUsed_ += a_count;
 			matStats_.attrBytesUsed = attrUsed_ * 16;
-			if (attrUsed_ * 16 > attrBytes_ * 3 / 4 && AttrGrowthAllowed())
-				GrowAttributes("over 75 % in use");
+			if (AttrOverFull(attrUsed_ * 16, attrBytes_) && AttrGrowthAllowed())
+				GrowAttributes(attrBytes_ + kAttrGrowStep, "over 75 % in use");
 			return true;
 		}
-		if (AttrGrowthAllowed() && GrowAttributes("a range did not fit") && attrAlloc_.Allocate(a_count, o_offset)) {
+		if (AttrGrowthAllowed() && GrowAttributes(attrBytes_ + kAttrGrowStep, "a range did not fit") && attrAlloc_.Allocate(a_count, o_offset)) {
 			attrUsed_ += a_count;
 			matStats_.attrBytesUsed = attrUsed_ * 16;
 			return true;
@@ -170,8 +184,8 @@ namespace RayTracingRT
 		});
 		matStats_.attrBytesUsed = attrUsed_ * 16;
 		// (48g) Behind a loading screen: grow ahead when the last play period refused ranges or the buffer is over 75 % in use.
-		if (transition_ && materialsEnabled_ && (attrRefusedSinceGrow_ > 0 || attrUsed_ * 16 > attrBytes_ * 3 / 4) && AttrGrowthAllowed()) {
-			if (GrowAttributes(attrRefusedSinceGrow_ > 0 ? "refusals while playing" : "over 75 % in use"))
+		if (transition_ && materialsEnabled_ && (attrRefusedSinceGrow_ > 0 || AttrOverFull(attrUsed_ * 16, attrBytes_)) && AttrGrowthAllowed()) {
+			if (GrowAttributes(attrBytes_ + kAttrGrowStep, attrRefusedSinceGrow_ > 0 ? "refusals while playing" : "over 75 % in use"))
 				attrRefusedSinceGrow_ = 0;
 		}
 	}
@@ -597,6 +611,7 @@ namespace RayTracingRT
 		RecScope rec_(recorder_, RecOp::SetMaterialsEnabled, a_on);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (a_on && !materialsEnabled_) {
 			materialsEnabledFramePending_ = true;  // (54o det-fix) the window starts at the next PrepareMaterialResources / UpdateMaterials frame
+			attrReserved_ = false;
 			matStats_.attrFull = 0;  // (48g) the panel line counts since this switch-on
 			matStats_.attrRefusedFragmented = 0;
 			attrRefusedSinceGrow_ = 0;

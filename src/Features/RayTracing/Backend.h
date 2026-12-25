@@ -2515,6 +2515,11 @@ namespace RayTracingRT
 			attrAdaptive_ = a_on;
 			attrVramFree_ = a_vramFree;
 		}
+		/// Behind a loading screen, once the destination is captured: the attribute buffer gets, in one step, the size at which a_moreTriangles beside those
+		/// it holds make it grow no more (its limit permitting). From then on it does not grow while playing. The next BuildOnly copies the old content.
+		void ReserveAttributes(std::uint64_t a_moreTriangles);
+		/// The buffer ReserveAttributes made has not taken over yet.
+		[[nodiscard]] bool AttrReservePending() const { return attrReserved_ && attrNext_; }
 		[[nodiscard]] std::uint64_t AttrLimitBytes() const { return AttrMaxBytes(); }
 		[[nodiscard]] std::uint64_t AttrVramFree() const { return attrVramFree_; }
 
@@ -2525,7 +2530,8 @@ namespace RayTracingRT
 		// Riverwood02 +158 / +241 / +302), so 900 keeps over 2x headroom.
 		static constexpr std::uint32_t kAttrEnableWindowFrames = 900;
 		bool AttrGrowthAllowed() const;
-		bool GrowAttributes(const char* a_why);
+		bool GrowAttributes(std::uint64_t a_bytes, const char* a_why);
+		bool attrReserved_ = false;  // ReserveAttributes ran since the switch-on: the switch-on's window is over
 		void RecordAttributeGrowth(ID3D12GraphicsCommandList4* a_list);
 		void LogDeviceRemovedReasons(const char* a_where, HRESULT a_hr);
 		std::vector<DeferredFree> retiredAttr_;

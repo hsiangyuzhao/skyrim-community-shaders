@@ -763,6 +763,7 @@ void RayTracing::DrawDiagnostics()
 			const auto& sc = scene.GetStats();
 			ImGui::TextDisabled("Static objects: %u merged, %u apart (%u waiting to be merged, %u stay apart, %u come and go or have moving parts), %u merges here", sc.staticsBaked,
 				sc.staticsApart, sc.staticsWaiting, sc.staticsStaying, sc.staticsForGood, sc.staticMerges);
+			ImGui::TextDisabled("  Fewer than %u late ones in a cell stay apart: merging the whole cell again would cost more. Their shadows are complete.", RayTracingStaticMerge::kApartStatics);
 			ImGui::TextDisabled("  Frame-start step ran in %.0f %% of the last frames%s", EarlyPrepShare() * 100.0f,
 				sc.anewGivenUp ? std::format("; {} captures anew given up for now (memory, or not ready in time)", sc.anewGivenUp).c_str() : "");
 			if (sc.cellsApart > 0)

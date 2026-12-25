@@ -13,6 +13,9 @@
 //       is not held up by it.
 // The plays: one cell (a place loaded from a saved game), and a walk through a world of 9 x 9 cells of which 5 x 5 are loaded, where cells are captured
 // for the first time and anew side by side, chunks are built late, and memory runs short.
+// And the ways into a place (Arrive), with the plugin's own rules of when a cell may be captured (ArrivalGate.h): a save load, a door, fast travel, a quickload,
+// and a loading screen that says nothing of the player. In the first world frame every static that can be is in the chunks and has its one representative, and in
+// the 800 frames after it nothing is captured, merged or built any more.
 //   run.sh <source tree> <output directory> [seeds of the random plays, 40]
 #include "shape_place.h"
 #include "engine.h"
@@ -44,8 +47,9 @@
 #include "Features/RayTracing/SceneWalk.h"
 #include "frame.inl"
 #if LEVEL > 0
-#	include "Features/RayTracing/StaticMerge.h"
+#	include "merge.inl"  // StaticMerge.h
 #endif
+#include "Features/RayTracing/ArrivalGate.h"
 
 // ---- the engine, as much as the scene's functions read ----
 std::int64_t g_walk = 0, g_walked = 0;  // what the walk over the scene takes: us each time a reference is asked; in all
@@ -173,10 +177,7 @@ namespace logger
 		++warnings;
 	}
 }
-namespace RayTracingArrival
-{
-	inline bool CellMayBeCaptured(bool, bool, std::uint32_t) { return true; }
-}
+
 namespace RayTracingRelevance
 {
 	enum class Rays
@@ -622,7 +623,12 @@ namespace RayTracingScene
 		std::vector<RE::NiPointer<RE::TESObjectREFR>> refGrave_;
 		std::size_t checkCursor_ = 0, checkCell_ = 0, validationCursor_ = 0;
 		std::atomic<bool> flushRequested_{ false };
-		bool hold_ = false, transition_ = false, departingPending_ = false, loadGate_ = false, arrived_ = false, interiorEnabled_ = true, gatherInterior_ = false, terrain_ = false;
+		bool hold_ = false, transition_ = false, departingPending_ = false, loadGate_ = false, interiorEnabled_ = true, gatherInterior_ = false, terrain_ = false;
+#if PLACE
+		RayTracingArrival::Place place_ = RayTracingArrival::Place::kOnTheWay;
+#else
+		bool arrived_ = false;
+#endif
 		std::vector<const RE::TESObjectCELL*> departing_, fullyLoaded_;
 		std::uint32_t departingSkipped_ = 0, cellsReady_ = 0, currentFrame_ = 0;
 		std::vector<std::pair<const RE::TESObjectCELL*, std::uint32_t>> gateSeen_;
@@ -675,6 +681,9 @@ using namespace RayTracingScene;
 namespace
 {
 	int g_failures = 0, g_cases = 0, g_seeds = 40;
+#if LEVEL > 0
+	const std::uint32_t kApartReal = RayTracingStaticMerge::kApartStatics;  // (the plays set it to 1: main)
+#endif
 	constexpr std::uint32_t kEnd = 2600;
 
 	enum Do
@@ -1319,6 +1328,256 @@ namespace
 				result.recaptures, result.bad.empty() ? "" : (" |" + result.bad).c_str());
 	}
 
+#if LEVEL > 1
+	/// A way into a place. Times in frames after the loading screen opened; 0: it does not happen.
+	struct Way
+	{
+		std::string name;
+		bool interior = true;
+		std::uint32_t event = 0;              // the cells' fully-loaded events, on the main thread: the plugin's step runs at once
+		std::uint32_t first3D = 1, last3D = 2;  // the statics get their 3D between
+		std::uint32_t there = 0;              // the teleport's end / the post-load-game message
+		RayTracingArrival::From from = RayTracingArrival::From::kSaveLoad;
+		std::uint32_t closes = 0;             // the loading screen, when nothing was there to hold it
+		std::uint32_t rounds = 1000;          // the preparation is cut off after so many (its time limit)
+		std::uint32_t lateOnes = 0;           // statics that get their 3D 50 frames into the game, in one cell
+		std::uint32_t chunkDelay = 2;
+	};
+
+	void Arrive(const Way& a_way)
+	{
+		++g_cases;
+		namespace Gate = RayTracingArrival;
+		RayTracingStaticMerge::kApartStatics = kApartReal;
+		g_clock = 0;
+		g_walk = 0;
+		RayTracingRT::Backend backend;
+		backend.chunkDelay = a_way.chunkDelay;
+		auto owner = std::make_unique<Scene>();
+		auto& scene = *owner;
+		const int side = a_way.interior ? 1 : 5;
+		const std::uint32_t perCell = a_way.interior ? 900 : 130;
+		std::vector<std::unique_ptr<RE::TESObjectCELL>> cells;
+		std::vector<std::unique_ptr<RE::TESObjectREFR>> refs;
+		std::vector<std::unique_ptr<RE::NiAVObject>> nodes;
+		std::vector<std::unique_ptr<Shape>> shapes;
+		RE::Grid grid{ static_cast<std::uint32_t>(side), {} };
+		for (int i = 0; i < side * side; ++i) {
+			cells.push_back(std::make_unique<RE::TESObjectCELL>());
+			cells.back()->interior = a_way.interior;
+			cells.back()->cx = i / side;
+			cells.back()->cy = i % side;
+			grid.all.push_back(cells.back().get());
+		}
+		const auto add = [&](RE::TESObjectCELL* a_cell, Follow a_follow) {
+			refs.push_back(std::make_unique<RE::TESObjectREFR>());
+			auto* ref = refs.back().get();
+			ref->follow = a_follow;
+			ref->cell = a_cell;
+			ref->id = static_cast<std::uint32_t>(refs.size() - 1);
+			a_cell->refs.push_back(ref);
+			return ref;
+		};
+		for (auto& cell : cells) {
+			for (std::uint32_t i = 0; i < perCell; ++i)
+				add(cell.get(), Follow::Baked);
+			for (std::uint32_t i = 0; i < 12; ++i)
+				add(cell.get(), i % 2 ? Follow::Movable : Follow::Item);
+		}
+		std::size_t moving = 0;
+		const auto load = [&](RE::TESObjectREFR* a_ref) {
+			std::unique_ptr<RE::NiNode> root;
+			if (a_ref->follow == Follow::Baked && a_ref->id % 50 == 7) {
+				auto node = std::make_unique<RE::NiSwitchNode>();
+				node->index = -1;
+				root = std::move(node);
+				++moving;
+			} else
+				root = std::make_unique<RE::NiNode>();
+			for (int part = 0; part < (a_ref->id % 3 ? 1 : 2); ++part) {
+				auto shape = std::make_unique<Shape>();
+				shape->worldBound = { { static_cast<float>(a_ref->id % 60) * 50.0f, 0.0f, 300.0f }, 40.0f };
+				shape->mesh = a_ref->id % 40 * 2 + static_cast<unsigned>(part);
+				shape->cutout = part == 1;
+				root->Attach(shape.get());
+				shapes.push_back(std::move(shape));
+			}
+			a_ref->root = root.get();
+			nodes.push_back(std::move(root));
+			scene.noted.push_back(a_ref);
+		};
+		RE::TES::GetSingleton()->interiorCell = a_way.interior ? cells[0].get() : nullptr;
+		RE::TES::GetSingleton()->gridCells = a_way.interior ? nullptr : &grid;
+
+		// ---- behind the loading screen: the main thread runs what the plugin does in the game's events, nothing in between ----
+		constexpr std::uint32_t kOpen = 1000;
+		std::uint32_t frame = kOpen;
+		Gate::TransitionEvents events;
+		events.loadingOpen = kOpen;
+		std::int64_t preparedFor = 0;
+		scene.hold_ = scene.transition_ = scene.loadGate_ = true;
+		const auto update = [&](float a_budgetMs) {
+#	if PLACE
+			scene.place_ = Gate::PlaceOf(events);
+#	else
+			scene.arrived_ = Gate::Arrived(events);
+#	endif
+			++backend.now;
+			scene.Update(backend, a_budgetMs, frame, 0.1f);
+			scene.EndFrame(backend);
+			g_clock += 2000;
+		};
+		const auto built = [&] {
+			return std::all_of(backend.made.begin(), backend.made.end(), [&](const auto& a_blas) { return !a_blas.live || a_blas.due <= backend.now; });
+		};
+		const auto complete = [&] {  // (as RayTracing::ArrivalDone, and DestinationReady after it)
+			return scene.stats_.cellsTracked > 0 && scene.stats_.cellsGathering == 0 && scene.stats_.cellsUntracked == 0 && scene.loaded_.empty() && scene.cellRefs_.empty() &&
+			       backend.QueuedBuilds() == 0 && built();
+		};
+		bool capped = false;
+		// The preparation (RayTracing::ArrivalLoop). Frames are counted by the loading screen's own presents: on a world frame there are none.
+		const auto prepare = [&](bool a_worldFrame) {
+			preparedFor = events.loadingOpen;
+			const std::uint32_t most = std::min(a_way.rounds, 400u);
+			std::uint32_t round = 0;
+			do {
+				frame += !a_worldFrame && round % 3 == 2 ? 1u : 0u;
+				update(40.0f);
+			} while (!complete() && ++round < most);
+			capped = !complete();
+		};
+		const std::uint32_t end = a_way.there ? a_way.there : a_way.closes;
+		const std::size_t statics = refs.size();
+		std::size_t loaded = 0;
+		for (std::uint32_t t = 1; t <= end; ++t) {
+			frame = kOpen + t;
+			const std::size_t to = t < a_way.first3D ? 0 : t >= a_way.last3D ? statics : statics * (t - a_way.first3D + 1) / (a_way.last3D - a_way.first3D + 1);
+			for (; loaded < to; ++loaded)
+				load(refs[statics - 1 - loaded].get());  // (from the back: a cell captured too early meets those without 3D first)
+			if (t == a_way.event) {
+				for (auto& cell : cells)
+					scene.fullyLoaded_.push_back(cell.get());
+				update(7.2f);  // RayTracing::CellEventStep
+			}
+			if (t == a_way.there) {
+				(a_way.from == Gate::From::kSaveLoad ? events.postLoadGame : events.teleportFinish) = frame;
+				prepare(false);
+			}
+		}
+
+		// ---- the world is rendered ----
+		events.loadingClose = ++frame;
+		scene.transition_ = false;
+		const bool capExpected = a_way.rounds < 400;
+		std::string bad;
+		std::vector<RayTracingRT::Instance> instances;
+		const auto as = [](const RE::BSGeometry* a_geometry) { return static_cast<Shape*>(const_cast<RE::BSGeometry*>(a_geometry)); };
+#	if AFTER_LOADING
+		if (Gate::NotPreparedYet(false, false, events.loadingOpen, preparedFor)) {
+			scene.transition_ = true;
+			prepare(true);
+			scene.transition_ = false;
+		}
+#	endif
+		bool handedOff = false;
+		std::uint32_t handOff = 0, twice = 0, without = 0, workMost = 0;
+		std::size_t madeAt = 0;
+		const std::uint32_t firstFrame = frame;
+		std::vector<RE::TESObjectREFR*> lateOnes;
+		for (std::uint32_t n = 0; n < 1600; ++n, ++frame) {
+			if (!handedOff && complete()) {
+				handedOff = true;
+				handOff = n;
+				scene.HandOff(backend);
+				scene.hold_ = false;
+			}
+			if (n == 50)
+				for (std::uint32_t i = 0; i < a_way.lateOnes; ++i) {
+					lateOnes.push_back(add(cells[0].get(), Follow::Baked));
+					lateOnes.back()->id += lateOnes.back()->id % 50 == 7 ? 1u : 0u;  // (none with moving parts)
+					load(lateOnes.back());
+				}
+			const std::int64_t before = g_clock;
+			update(handedOff ? 1.0f : 8.0f);
+			if (handedOff && n > handOff)
+				workMost = std::max(workMost, static_cast<std::uint32_t>(g_clock - before - 2000));
+			if (n == 0)
+				madeAt = backend.made.size();
+			scene.CollectInstances(instances, false);
+			for (const auto& instance : instances)
+				if (instance.geometry)
+					as(instance.geometry)->Stand(frame);
+				else
+					for (const auto* geometry : backend.holds[instance.blas])
+						as(geometry)->Stand(frame);
+			for (const auto& shape : shapes) {
+				const std::uint32_t count = shape->standingFrame == frame ? shape->standing : 0u;
+				twice += count > 1 ? 1u : 0u;
+				without += count == 0 && handedOff && (n < 50 || n > 60) ? 1u : 0u;
+			}
+			if (n == 0 && !capExpected) {
+				const auto& s = scene.stats_;
+				if (!handedOff)
+					bad += " the first world frame is not handed off;";
+				if (s.staticsWaiting + s.staticsStaying > 0 || s.staticsBaked + moving != perCell * cells.size())
+					bad += std::format(" in the first world frame {} of {} statics are in the chunks, {} late ones apart;", s.staticsBaked, perCell * cells.size() - moving,
+						s.staticsWaiting + s.staticsStaying);
+			}
+		}
+		const auto& s = scene.stats_;
+		if (twice)
+			bad += std::format(" S1: two representatives {} times;", twice);
+		if (without)
+			bad += std::format(" S1: without a representative {} times;", without);
+		if (workMost > 1700)
+			bad += std::format(" {} us of capturing in one frame;", workMost);
+		const bool merges = a_way.lateOnes >= kApartReal;
+		if (s.recaptures != (merges ? 1u : 0u) || s.staticMerges != (merges ? 1u : 0u))
+			bad += std::format(" {} cells captured anew in the game, {} merges;", s.recaptures, s.staticMerges);
+		if (!a_way.lateOnes && !capExpected && backend.made.size() != madeAt)
+			bad += std::format(" {} meshes and chunks built in the game;", backend.made.size() - madeAt);
+		if (s.staticsWaiting || s.staticsStaying != (merges ? 0u : a_way.lateOnes))
+			bad += std::format(" {} late statics said to stay apart, {} to wait;", s.staticsStaying, s.staticsWaiting);
+		if (capExpected && !capped)
+			bad += " the time limit was not reached;";
+		if (capExpected && s.staticsBaked + moving != perCell * cells.size())
+			bad += std::format(" {} statics in the chunks in the end;", s.staticsBaked);
+		for (auto* list : { &scene.cells_, &scene.retiring_, &scene.next_ })
+			for (auto& c : *list)
+				scene.Release(backend, *c);
+		for (auto* list : { &scene.objects_, &scene.retiringObjects_, &scene.leaving_ })
+			for (auto& object : *list)
+				scene.ReleaseObject(backend, *object);
+		if (const auto left = RayTracingSceneTable::TheRoll().Size())
+			bad += std::format(" {} shapes left in the roll;", left);
+		RayTracingStaticMerge::kApartStatics = 1;
+		g_failures += bad.empty() ? 0 : 1;
+		std::printf("%s  %-74s statics in chunks %4u, handed off in world frame %u, first %u, captured anew %u%s\n", bad.empty() ? "ok  " : "FAIL", ("way in: " + a_way.name).c_str(),
+			s.staticsBaked, handOff + 1, firstFrame - kOpen, s.recaptures, bad.empty() ? "" : (" |" + bad).c_str());
+	}
+
+	void Ways()
+	{
+		using From = RayTracingArrival::From;
+		for (const bool interior : { true, false }) {
+			const std::string where = interior ? ", indoors" : ", outdoors (25 cells)";
+			Arrive({ .name = "a save load, the events long before the 3D" + where, .interior = interior, .event = 5, .first3D = 60, .last3D = 90, .there = 100 });
+			Arrive({ .name = "the same, chunks built 25 frames later" + where, .interior = interior, .event = 5, .first3D = 60, .last3D = 90, .there = 100, .chunkDelay = 25 });
+			Arrive({ .name = "a door, the event after the 3D" + where, .interior = interior, .event = 50, .first3D = 30, .last3D = 45, .there = 60, .from = From::kTeleport });
+			Arrive({ .name = "fast travel, the events in the middle of the 3D" + where, .interior = interior, .event = 50, .first3D = 40, .last3D = 58, .there = 60, .from = From::kTeleport });
+			Arrive({ .name = "a quickload, no events" + where, .interior = interior, .there = 60 });
+			Arrive({ .name = "no word of the player, the events before the 3D" + where, .interior = interior, .event = 5, .first3D = 60, .last3D = 90, .closes = 100 });
+			Arrive({ .name = "no word of the player, no events" + where, .interior = interior, .first3D = 60, .last3D = 90, .closes = 100 });
+			Arrive({ .name = "a save load cut off by the time limit" + where, .interior = interior, .event = 5, .first3D = 60, .last3D = 90, .there = 100, .rounds = 1 });
+		}
+		Arrive({ .name = "a door, one static comes late", .event = 50, .first3D = 30, .last3D = 45, .there = 60, .from = From::kTeleport, .lateOnes = 1 });
+		Arrive({ .name = "a door, one fewer late ones than are merged", .event = 50, .first3D = 30, .last3D = 45, .there = 60, .from = From::kTeleport, .lateOnes = kApartReal - 1 });
+		Arrive({ .name = "a door, as many late ones as are merged", .event = 50, .first3D = 30, .last3D = 45, .there = 60, .from = From::kTeleport, .lateOnes = kApartReal });
+	}
+#else
+	void Ways() {}
+#endif
+
 	/// A cell that keeps most of its statics apart is named in the log, one that does not is not.
 	void Told()
 	{
@@ -1348,6 +1607,14 @@ namespace
 		state.merges = kMaxMerges;
 		if (state.Due(100000, 0))
 			bad += " merged past the last one;";
+		state.merges = 0;
+		kApartStatics = kApartReal;
+		state.late = kApartReal - 1;
+		if (state.Due(100000, 0) || state.Waiting())
+			bad += " a few late ones are merged;";
+		state.late = kApartReal;
+		if (!state.Due(100000, 0) || state.Waiting() != kApartReal)
+			bad += " many late ones are not merged;";
 		state.apart = 300;
 		if (!state.StaysApart(kApartFrames, 0, 900))
 			bad += " 300 of 1200 apart are not told;";
@@ -1356,6 +1623,7 @@ namespace
 		state.apart = 20;
 		if (state.StaysApart(kApartFrames, 0, 900))
 			bad += " 20 signs of a town are told;";
+		kApartStatics = 1;
 		g_failures += bad.empty() ? 0 : 1;
 		std::printf("%s  when a cell is due, and when it is told%s\n", bad.empty() ? "ok  " : "FAIL", bad.empty() ? "" : (" |" + bad).c_str());
 #endif
@@ -1366,6 +1634,10 @@ int main(int a_argc, char** a_argv)
 {
 	if (a_argc > 1)
 		g_seeds = std::atoi(a_argv[1]);
+	Ways();
+#if LEVEL > 0
+	RayTracingStaticMerge::kApartStatics = 1;
+#endif
 	const std::uint32_t anew = UINT32_MAX;
 	Play({ .name = "indoors, 3D there at the capture, long frames", .late = false, .captures = 0 });
 	Play({ .name = "indoors, 3D after the capture, 28 ms", .longFrames = false });

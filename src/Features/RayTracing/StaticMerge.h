@@ -1,6 +1,7 @@
 #pragma once
 // Statics whose 3D comes after their cell was captured. Each has instances of its own at once (nothing waits for its shadow); once the arrivals have
-// stopped the cell is captured anew, one time for all of them, and they go into its chunks with the rest. The same indoors and outdoors.
+// stopped the cell is captured anew, one time for all of them, and they go into its chunks with the rest. The same indoors and outdoors. A few of them
+// (fewer than kApartStatics) keep their own instances: capturing the whole cell again for them costs more than they do.
 // Engine-free: Scene.cpp counts and acts, tools\late_statics_test runs it.
 
 #include <algorithm>
@@ -13,7 +14,7 @@ namespace RayTracingStaticMerge
 	inline constexpr std::uint32_t kPatienceFrames = 900;  // arrivals that never stop are merged after this long all the same
 	inline constexpr std::uint32_t kMaxMerges = 3;       // per cell, while it stays loaded; each at twice the distance of the one before
 	inline constexpr std::uint32_t kApartFrames = 1200;  // many still apart this long after the capture: said in the log and the menu
-	inline constexpr std::uint32_t kApartStatics = 64;   // ... many: so many, and a quarter of those in the chunks
+	inline constexpr std::uint32_t kApartStatics = 64;   // ... many: so many, and a quarter of those in the chunks. Fewer late ones are never merged
 
 	// A capture anew needs memory for the cell twice until it takes over. It begins with room to spare, and is given up before it takes what the arrivals need
 	// (the old capture goes on standing), or when it could not take over for long. Then it is tried again, each time after twice as long.
@@ -39,8 +40,8 @@ namespace RayTracingStaticMerge
 		std::uint32_t lastArrival = 0;  // frame
 		bool told = false;              // the log line of kApartFrames
 
-		/// The late ones still to be merged; past the last merge they stay as they are.
-		[[nodiscard]] std::uint32_t Waiting() const { return merges < kMaxMerges ? late : 0u; }
+		/// The late ones still to be merged; a few of them, and those past the last merge, stay as they are.
+		[[nodiscard]] std::uint32_t Waiting() const { return merges < kMaxMerges && late >= kApartStatics ? late : 0u; }
 		[[nodiscard]] bool Due(std::uint32_t a_frame, std::uint32_t a_capturedFrame) const
 		{
 			const std::uint32_t since = a_frame - a_capturedFrame;

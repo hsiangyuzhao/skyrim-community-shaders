@@ -509,8 +509,9 @@ namespace
 void RayTracing::PrepareOnCellEvent()
 {
 	// (46n) The engine fires TESCellFullyLoadedEvent on the thread loading the cells. When that is the world's thread (the main
-	// thread in SE) and a loading screen is up, the cell is captured and built right here, within CellEventMs: the loading
-	// screen itself is presented from another thread, so nothing else runs our preparation behind it.
+	// thread in SE) and a loading screen is up, the place left is released and the pools are made right here, within CellEventMs: the loading
+	// screen itself is presented from another thread, so nothing else runs our preparation behind it. The cell itself is captured once the
+	// player is there (ArrivalGate.h).
 	if (!loadingOpen.load())
 		return;
 	const auto thread = static_cast<std::uint32_t>(GetCurrentThreadId());
@@ -711,6 +712,8 @@ void RayTracing::ArrivalPrepare(RayTracingArrival::From a_from, bool a_loadSucce
 	// growth, the full-size alpha record buffers. No D3D11 immediate-context call (the loading-screen thread owns it): the cut-out copies and the
 	// grass uploads are made by that thread meanwhile (LoadingThreadWork). At most CapMs; a fault switches the path off for the session.
 	// (54k) Also from SKSE's post-load-game message (save loads: first load, quickload, another save, the reload after a death).
+	// Also from the first world frame after a loading screen that had neither (PrepareAfterLoading): then the immediate context is this thread's and there is
+	// no loading-screen thread; the loop makes the cut-out copies itself.
 	std::int64_t openQpc = 0;
 	{
 		std::scoped_lock lock(eventsMutex);
@@ -718,6 +721,8 @@ void RayTracing::ArrivalPrepare(RayTracingArrival::From a_from, bool a_loadSucce
 	}
 	namespace Gate = RayTracingArrival;
 	const bool saveLoad = a_from == Gate::From::kSaveLoad;
+	const bool afterLoading = a_from == Gate::From::kAfterLoading;
+	const char* const from = saveLoad ? "save load" : afterLoading ? "neither a teleport nor a save load" : "teleport";
 	arrivalLog = {};
 	arrivalLog.openQpc = openQpc;
 	arrivalLog.from = a_from;
@@ -727,7 +732,7 @@ void RayTracing::ArrivalPrepare(RayTracingArrival::From a_from, bool a_loadSucce
 	const auto thread = static_cast<std::uint32_t>(GetCurrentThreadId());
 	Gate::Inputs in;
 	in.loadSucceeded = a_loadSucceeded;
-	in.loadingOpen = loadingOpen.load();
+	in.loadingOpen = loadingOpen.load() || afterLoading;
 	in.worldThread = renderThreadId.load() != 0 && thread == renderThreadId.load();
 	in.wanted = RtWanted();
 	in.running = !(status == Status::Unavailable || status == Status::Failed || status == Status::Off);
@@ -744,9 +749,10 @@ void RayTracing::ArrivalPrepare(RayTracingArrival::From a_from, bool a_loadSucce
 			arrivalLog.skipped += std::format(" (this one is {}, the world's is {})", thread, renderThreadId.load());
 		else if (verdict == Gate::Verdict::kFaulted && !cellEventFault.empty())
 			arrivalLog.skipped += ": " + cellEventFault;
-		logger::info("[RayTracing] Prepare When Arriving{}: not run ({})", saveLoad ? " (save load)" : "", arrivalLog.skipped);
+		logger::info("[RayTracing] Prepare When Arriving ({}): not run ({})", from, arrivalLog.skipped);
 		return;
 	}
+	arrivalPreparedFor = openQpc;
 	backend.LogMultithreadProtection();
 	// The loading-screen thread's work: the alpha copy shader must exist before (never compiled there).
 	if ((scene.AlphaWanted() || settings.Characters) && backend.AlphaAvailable())
@@ -756,7 +762,7 @@ void RayTracing::ArrivalPrepare(RayTracingArrival::From a_from, bool a_loadSucce
 	{
 		std::scoped_lock lock(loadThreadMutex);
 		loadThreadLog = {};
-		loadThreadGate.store(true);
+		loadThreadGate.store(!afterLoading);
 	}
 	cellEventActive = true;  // a cell event during it does not start a step of its own
 	const std::int64_t start = Qpc();
@@ -778,15 +784,45 @@ void RayTracing::ArrivalPrepare(RayTracingArrival::From a_from, bool a_loadSucce
 	arrivalTraceMs = std::max(arrivalTraceMs, 0.0f) + static_cast<float>(arrivalLog.ms);  // (54k) a save load can be followed by a teleport
 	const auto& a = arrivalLog;
 	const auto& t = loadThreadLog;  // the gate is closed: the loading-screen thread no longer writes it
-	logger::info("[RayTracing] Prepare When Arriving ({}, main thread, the game's loading screen still up): {:.0f} ms, {}; {} rounds, {} cells, {} shapes, {} BLAS built, "
+	logger::info("[RayTracing] Prepare When Arriving ({}, main thread, {}): {:.0f} ms, {}; left for visible frames: {}; {} statics in the cells' chunks, {} came after "
+				 "their cell's capture; {} rounds, {} cells, {} shapes, {} BLAS built, "
 				 "{} character shapes uploaded, waited {:.0f} ms for our own GPU work, up to {} cut-out copies queued; the loading screen was presented {} times "
 				 "meanwhile (its own thread){}; loading-screen thread: {}",
-		saveLoad ? "save load" : "teleport", a.ms, a.result, a.iterations, a.cells, a.shapes, a.builds, a.characterShapes, a.waitMs, a.alphaQueued, a.loadingPresents,
+		from, afterLoading ? "the first world frame after the loading screen, not presented yet" : "the game's loading screen still up", a.ms, a.result, a.left, a.staticsIn,
+		a.staticsLate, a.iterations, a.cells, a.shapes, a.builds, a.characterShapes, a.waitMs, a.alphaQueued, a.loadingPresents,
+		afterLoading               ? std::string() :
 		a.loadingClosedAtMs >= 0.0 ? std::format("; the loading screen closed {:.0f} ms into it (loadingOpen flipped)", a.loadingClosedAtMs) :
 		                             std::string("; the loading screen was still open at the end"),
 		t.presents == 0 ? std::string("did not present while it ran (nothing copied there)") :
 		                  std::format("{} presents with work, {} cut-out copies ({:.1f} ms), {} grass uploads ({:.1f} ms), longest present work {:.1f} ms", t.presents,
 								t.alphaCopies, t.alphaMs, t.grassApplies, t.grassMs, t.maxMs));
+}
+
+void RayTracing::PrepareAfterLoading()
+{
+	std::int64_t opened = 0;
+	{
+		std::scoped_lock lock(eventsMutex);
+		opened = events.loadingOpen;
+	}
+	if (!RayTracingArrival::NotPreparedYet(loadingOpen.load(), !inTransition || handedOff, opened, arrivalPreparedFor))
+		return;
+	arrivalPreparedFor = opened;  // once, whatever comes of it
+	if (!EnsureBackend())
+		return;
+	if (status == Status::Off)
+		status = Status::Waiting;
+	backend.WaitForTrace();
+	backend.WaitForAO();
+	backend.WaitForReflections();
+	scene.SetTransition(true);  // as behind the loading screen (UpdatePhase ended it with the loading screen)
+	ArrivalPrepare(RayTracingArrival::From::kAfterLoading, true);
+	scene.SetTransition(false);
+	earlyThisFrame = charactersUpdatedEarly = false;
+	warmUpStart = Qpc();  // for the player the loading screen ends now
+	firstWorldFrame = true;
+	UpdatePhase();  // the hand-off
+	firstWorldFrame = false;
 }
 
 void RayTracing::ArrivalLoopThunk(void* a_self)
@@ -817,6 +853,7 @@ void RayTracing::ArrivalLoop()
 	ConfigureForLoading();
 	UpdateCharacters();
 	const double capMs = RayTracingArrival::CapMs(arrivalLog.from);
+	const bool afterLoading = arrivalLog.from == RayTracingArrival::From::kAfterLoading;
 	const std::uint32_t cellsBefore = scene.GetStats().cellsTracked;
 	const std::uint32_t shapesBefore = scene.GetStats().shapes;
 	const std::uint64_t buildsBefore = backend.GetStats().buildsTotal;
@@ -827,7 +864,8 @@ void RayTracing::ArrivalLoop()
 	bool alphaReserved = false;
 	for (;;) {
 		++arrivalLog.iterations;
-		UpdatePhase();
+		if (!afterLoading)
+			UpdatePhase();  // (else its caller ran it for this frame, and hands off with it afterwards)
 		DrainTransitionEvents();
 		backend.SetTransition(true);
 		scene.SetInteriorEnabled(InteriorWanted());
@@ -853,6 +891,11 @@ void RayTracing::ArrivalLoop()
 					logger::info("[RayTracing] Reserve Up Front: slot 4 - 5 textures made behind the loading screen ({}x{})", d.Width, d.Height);
 			}
 		}
+		if (const auto& now = scene.GetStats(); now.cellsTracked > 0 && now.cellsGathering == 0 && now.cellsUntracked == 0 && scene.RefsTaken())
+			backend.ReserveAttributes(scene.LargestCellTriangles());
+		if (afterLoading && backend.AlphaAvailable() && backend.PendingAlphaCopies() > 0)
+			if (auto* shader = AlphaMaskShader())
+				backend.RecordAlphaCopies(shader, kBlackAlphaCopies);
 		// The alpha copy layers may have been made just now (their format picks the shader variant): the loading-screen thread's shader is
 		// (re)compiled here, under its lock (it skips a present meanwhile).
 		if (loadThreadGate.load() && backend.AlphaAvailable() && backend.PendingAlphaCopies() > 0 && (!alphaMaskCS || alphaMaskRgba != backend.AlphaCopiesRgba())) {
@@ -885,7 +928,7 @@ void RayTracing::ArrivalLoop()
 		if (signature != lastSignature) {
 			lastSignature = signature;
 			lastProgressQpc = now;
-		} else if (static_cast<double>(now - lastProgressQpc) * QpcMs() >= kArrivalNoProgressMs && (sc.cellsUntracked == 0 || elapsed > 1500.0)) {
+		} else if (static_cast<double>(now - lastProgressQpc) * QpcMs() >= kArrivalNoProgressMs && (sc.cellsUntracked == 0 || elapsed > 1500.0 || afterLoading)) {
 			// (Cells waiting for the gate's frames -- the loading screen's own frames advance the count -- are not "no progress" in the first 1.5 s.)
 			arrivalLog.result = std::format("no progress for {:.0f} ms (waiting for: {})", kArrivalNoProgressMs, waiting);
 			break;
@@ -904,6 +947,11 @@ void RayTracing::ArrivalLoop()
 	arrivalLog.shapes = sc.shapes > shapesBefore ? sc.shapes - shapesBefore : 0u;
 	arrivalLog.builds = static_cast<std::uint32_t>(backend.GetStats().buildsTotal - buildsBefore);
 	arrivalLog.characterShapes = static_cast<std::uint32_t>(backend.SkinUploadsTotal() - uploadsBefore);
+	arrivalLog.staticsIn = sc.staticsBaked;
+	arrivalLog.staticsLate = sc.staticsWaiting + sc.staticsStaying;
+	arrivalLog.left = arrivalLog.result == "done" ? std::string("nothing") :
+	                                                std::format("{} cells not begun, {} cells being captured, {} objects not taken, {} BLAS not built, {} character shapes, {} cut-out copies", sc.cellsUntracked,
+														sc.cellsGathering, scene.RefsWaiting(), backend.QueuedBuilds(), backend.PendingSkinUploads(), backend.PendingAlphaCopies());
 }
 
 bool RayTracing::ArrivalDone(double a_elapsedMs, std::string& o_waiting)
@@ -927,7 +975,8 @@ bool RayTracing::ArrivalDone(double a_elapsedMs, std::string& o_waiting)
 		add(std::format("{} cells capturing", sc.cellsGathering));
 	if (sc.cellsUntracked > 0)
 		add(std::format("{} cells not in place yet", sc.cellsUntracked));
-	if (sc.cellsNotAttached > 0 && a_elapsedMs < 1500.0)
+	const bool afterLoading = arrivalLog.from == RayTracingArrival::From::kAfterLoading;
+	if (sc.cellsNotAttached > 0 && a_elapsedMs < 1500.0 && !afterLoading)  // (the main thread attaches them: not while it is held)
 		add(std::format("{} grid cells not attached", sc.cellsNotAttached));
 	if (!scene.RefsTaken())
 		add("references not taken yet");
@@ -935,6 +984,10 @@ bool RayTracing::ArrivalDone(double a_elapsedMs, std::string& o_waiting)
 		add(std::format("{} BLAS queued", backend.QueuedBuilds()));
 	if (backend.CompactionsDue() > 0)
 		add(std::format("{} compactions", backend.CompactionsDue()));
+	if (backend.AttrReservePending())
+		add("the larger attribute buffer");
+	if (afterLoading && backend.AlphaAvailable() && backend.PendingAlphaCopies() > 0)
+		add(std::format("{} cut-out copies", backend.PendingAlphaCopies()));
 	if (backend.PendingSkinUploads() > 0)
 		add(std::format("{} character shapes", backend.PendingSkinUploads()));
 	// The loading-screen thread's copies, while it is presenting (none for 300 ms: it is not, they are made after the loading screen).
@@ -1008,10 +1061,10 @@ void RayTracing::OnLoadGame()
 	events.loadGame = Qpc();
 }
 
-bool RayTracing::Arrived() const
+RayTracingArrival::Place RayTracing::PlaceNow() const
 {
 	std::scoped_lock lock(eventsMutex);
-	return RayTracingArrival::Arrived(events);
+	return RayTracingArrival::PlaceOf(events);
 }
 
 void RayTracing::RegisterEventSinks()
@@ -1156,7 +1209,7 @@ void RayTracing::UpdatePhase()
 	if (phase == Phase::Black && (!faderOpen.load() || sinceClose > blackLimit))
 		phase = Phase::WarmUp;
 	blackScreen = inTransition && !open && phase != Phase::Loading && faderOpen.load() && sinceClose <= blackLimit;
-	scene.SetLoadGate(true, Arrived());  // (46k) the loading pump: always on (47m)
+	scene.SetLoadGate(true, PlaceNow());  // (46k) the loading pump: always on (47m)
 
 	if ((phase == Phase::Black || phase == Phase::WarmUp) && !handedOff) {
 		// (46k) Only once the destination itself is captured and built (46h handed off the place left: its stats were
@@ -1164,7 +1217,9 @@ void RayTracing::UpdatePhase()
 		const bool ready = DestinationReady(sinceClose);
 		if (ready || sinceClose > kWarmUpTimeoutMs) {
 			const bool inBlack = phase == Phase::Black;
-			HandOffNow(ready ? (inBlack ? "in the black screen" : "visible") : (inBlack ? "in the black screen, timed out" : "visible, timed out"));
+			HandOffNow(firstWorldFrame ? "before the first world frame" :
+					   ready           ? (inBlack ? "in the black screen" : "visible") :
+					                     (inBlack ? "in the black screen, timed out" : "visible, timed out"));
 			phase = Phase::Play;
 			lastTimeToReadyMs = static_cast<float>(sinceClose);
 			lastLoadingSummary = std::format("behind the loading screen {} shapes captured, {} BLAS built; after it {} shapes, {} BLAS; {}",
@@ -1207,7 +1262,8 @@ bool RayTracing::DestinationReady(double a_sinceCloseMs) const
 		return false;
 	// Grid cells still attaching (the engine names no state for that: a grid cell that never attaches -- the edge of a
 	// small worldspace -- would hold the hand-off for ever, so they count only for the first 1.5 s after the loading screen).
-	if (sc.cellsNotAttached > 0 && a_sinceCloseMs < 1500.0)
+	// (Not once the preparation has waited for them already.)
+	if (sc.cellsNotAttached > 0 && a_sinceCloseMs < 1500.0 && !(arrivalLog.ran && arrivalLog.openQpc == arrivalPreparedFor && arrivalLog.result == "done"))
 		return false;
 	if (backend.QueuedBuilds() > 0 || backend.PendingSkinUploads() > 0) {
 		readyWaiting = std::format("{} BLAS queued, {} character shapes waiting", backend.QueuedBuilds(), backend.PendingSkinUploads());
@@ -1257,6 +1313,8 @@ void RayTracing::HandOffNow(const char* a_when)
 	++pairEpoch;  // (53s) the wall tests' scene changed
 	handOffQpc = now;
 	handOffThisFrame = true;
+	handOffBuilds = static_cast<std::uint32_t>(backend.GetStats().buildsTotal);
+	handOffRecaptures = sc.recaptures;
 	lateHold = true;
 	lateHoldUntil = now + static_cast<std::int64_t>(kLateHoldMs / std::max(QpcMs(), 1e-9));
 	handOffPendingTrace = static_cast<std::int32_t>(counts.pending);
@@ -1436,6 +1494,13 @@ void RayTracing::TransitionLogFlush()
 		line += std::format("{}{}: {} frames, {:.0f} ms, RT CPU {:.0f} ms, {} BLAS built, {} character shapes uploaded, scene {} shapes", line.empty() ? "" : "; ",
 			kNames[i], e.frames, (e.wallEndQpc - e.wallStartQpc) * QpcMs(), e.rtCpuMs, e.buildsAtEnd - e.buildsAtStart, e.uploadsAtEnd - e.uploadsAtStart,
 			e.shapesAtEnd);
+	}
+	{
+		const auto& sc = scene.GetStats();
+		logger::info("[RayTracing] {:.0f} ms after the hand-off: {} statics in the cells' chunks, {} apart ({} waiting to be merged, {} late ones stay apart, {} come and go or have moving "
+					 "parts); since the hand-off {} cells captured anew ({} of this place's took over to merge late statics) and {} BLAS built",
+			handedOff ? static_cast<double>(Qpc() - handOffQpc) * QpcMs() : 0.0, sc.staticsBaked, sc.staticsApart, sc.staticsWaiting, sc.staticsStaying, sc.staticsForGood, sc.recaptures - handOffRecaptures,
+			sc.staticMerges, static_cast<std::uint32_t>(stats.buildsTotal) - handOffBuilds);
 	}
 	logger::info("[RayTracing] Transition work: {}; pools {:.0f} MB reserved ({} blocks made behind loading / black screens, {} on the pool thread); {}",
 		line, static_cast<double>(stats.pools.reservedBytes) / (1024.0 * 1024.0), stats.pools.syncBlocksTotal, stats.pools.asyncBlocksTotal,
@@ -3043,6 +3108,7 @@ void RayTracing::Prepass()
 	cpuLast = {};
 	UpdatePhase();
 	DrainTransitionEvents();  // (46k)
+	PrepareAfterLoading();
 	// (46g) Pools grow on the render thread only while nothing is visible.
 	if (backend.IsReady())
 		backend.SetTransition(phase == Phase::Loading || phase == Phase::Black || blackScreen);

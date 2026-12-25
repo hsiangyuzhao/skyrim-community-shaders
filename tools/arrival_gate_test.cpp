@@ -19,7 +19,8 @@ namespace
 		bool open = false;
 		bool backend = false;             // made by the top-up, on the first load of a session
 		std::vector<std::int64_t> cells;  // attached cells: the time of their fully-loaded event (0 = none: it stayed loaded)
-		int captured = 0, runs = 0;
+		int captured = 0, runs = 0, early = 0;
+		std::int64_t preparedFor = 0;
 		G::Verdict last = G::Verdict::kNoLoadingScreen;
 		double cap = 0.0;
 
@@ -29,9 +30,24 @@ namespace
 			events.loadingOpen = a_t;
 			open = true;
 			cells.clear();
-			captured = runs = 0;
+			captured = runs = early = 0;
 		}
-		void Cells(int a_count, std::int64_t a_t) { cells.insert(cells.end(), static_cast<std::size_t>(a_count), a_t); }
+		/// The cells' events, on the main thread: the plugin's step runs in each of them, long after the cells were first seen. None may be captured there.
+		void Cells(int a_count, std::int64_t a_t)
+		{
+			cells.insert(cells.end(), static_cast<std::size_t>(a_count), a_t);
+			for (int i = 0; i < a_count; ++i)
+				early += G::CellMayBeCaptured(a_t != 0 && G::CellOfThisLoad(a_t, events.loadingOpen), G::PlaceOf(events), 1000) ? 1 : 0;
+		}
+		/// The first world frame after the loading screen.
+		void WorldFrame()
+		{
+			if (!G::NotPreparedYet(open, false, events.loadingOpen, preparedFor))
+				return;
+			open = true;  // (as RayTracing::ArrivalPrepare: its last picture still stands)
+			Run(G::From::kAfterLoading);
+			open = false;
+		}
 		void Run(G::From a_from, bool a_ok = true, bool a_mainThread = true)
 		{
 			G::Inputs in;
@@ -45,10 +61,11 @@ namespace
 			if (last != G::Verdict::kRun)
 				return;
 			++runs;
+			preparedFor = events.loadingOpen;
 			cap = G::CapMs(a_from);
 			captured = 0;
 			for (const auto t : cells)  // 60 presents of the loading-screen thread
-				captured += G::CellMayBeCaptured(t != 0 && G::CellOfThisLoad(t, events.loadingOpen), G::Arrived(events), 60) ? 1 : 0;
+				captured += G::CellMayBeCaptured(t != 0 && G::CellOfThisLoad(t, events.loadingOpen), G::PlaceOf(events), a_from == G::From::kAfterLoading ? 0 : 60) ? 1 : 0;
 		}
 		void PostLoad(std::int64_t a_t, bool a_ok = true)
 		{
@@ -72,7 +89,7 @@ namespace
 	void Check(const char* a_name, const World& a_world, int a_runs, int a_left, double a_cap)
 	{
 		const int left = static_cast<int>(a_world.cells.size()) - a_world.captured;
-		const bool ok = a_world.runs == a_runs && left == a_left && (a_runs == 0 || a_world.cap == a_cap);
+		const bool ok = a_world.runs == a_runs && left == a_left && (a_runs == 0 || a_world.cap == a_cap) && a_world.early == 0;
 		failures += ok ? 0 : 1;
 		std::printf("%s  %-58s runs %d, cells prepared %d, left for visible frames %d, cap %.0f ms (%s)\n", ok ? "PASS" : "FAIL", a_name, a_world.runs,
 			a_world.captured, left, a_world.cap, G::Name(a_world.last));
@@ -87,6 +104,8 @@ int main()
 	w.PostLoad(11047);
 	Check("first save load into an exterior", w, 1, 0, 6000.0);
 	w.Close(11107);
+	w.WorldFrame();
+	Check("... and its first world frame prepares nothing again", w, 1, 0, 6000.0);
 
 	w.Open(20000);
 	w.Cells(1, 20900);
@@ -135,6 +154,16 @@ int main()
 	w.Open(90000);
 	w.Cells(26, 90695);
 	Check("(54j: the first save load, for comparison)", w, 0, 26, 0.0);
+
+	// Neither a teleport nor a save load: the first world frame prepares it, once.
+	w.Open(100000);
+	w.Cells(25, 100500);
+	w.Cells(1, 0);
+	Check("a new game, behind the loading screen", w, 0, 26, 0.0);
+	w.Close(104000);
+	w.WorldFrame();
+	w.WorldFrame();
+	Check("... and its first world frames", w, 1, 0, 6000.0);
 
 	G::TransitionEvents stale;
 	stale.loadingOpen = 100;

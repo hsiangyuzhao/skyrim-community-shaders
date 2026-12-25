@@ -27,4 +27,8 @@ put("functions.inl", "namespace\n{\n$constants}\n" . join("\n",
 # When does the frame-start step run indoors, and is there an engine fix that keeps the trees moving on long frames?
 $rt =~ /const bool earlyIndoors = ([^;]+);/ or die "no earlyIndoors"; (my $early = $1) =~ s/interior && InteriorWanted\(\) && //;
 my $level = $h !~ /StaticMerge\.h/ ? 0 : $stage eq "" ? 1 : $h !~ /a_memoryUsed/ ? 2 : 3;
-put("frame.inl", "#define EARLY_INDOORS(scene, interiorRect) ($early)\n#define TREES_ON_LONG_FRAMES " . ($fix =~ /void InstallTreeUpdate\(\)/ ? 1 : 0) . "\n#define LEVEL $level  // 0: no merging, 1: bd54b98f0, 2: one stage, 3: captures anew come last and give way\n");
+# The gate asks where the player is (else only whether they arrived); a loading screen with no word of it is made up for on the first world frame.
+my $gate = $h =~ /RayTracingArrival::Place place_/ ? 1 : 0; my $after = $rt =~ /^\tPrepareAfterLoading\(\);/m ? 1 : 0;
+# The rules of merging, with the number of late statics that is worth it as a variable: the plays ask of the mechanics with it at 1, of the rule with it as it is.
+if ($level) { my $m = slurp("$t/src/Features/RayTracing/StaticMerge.h"); $m =~ s/^#pragma once\n//; $m =~ s/inline constexpr (std::uint32_t kApartStatics = \d+;)/inline $1/ or die "no kApartStatics"; put("merge.inl", $m) }
+put("frame.inl", "#define PLACE $gate\n#define AFTER_LOADING $after\n#define EARLY_INDOORS(scene, interiorRect) ($early)\n#define TREES_ON_LONG_FRAMES " . ($fix =~ /void InstallTreeUpdate\(\)/ ? 1 : 0) . "\n#define LEVEL $level  // 0: no merging, 1: bd54b98f0, 2: one stage, 3: captures anew come last and give way\n");

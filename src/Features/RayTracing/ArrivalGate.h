@@ -7,13 +7,18 @@
  * thread, and when a cell may be captured behind it. Pure (no game, no device): tools/arrival_gate_test.cpp drives the load sequences
  * through exactly these functions.
  *
- * Two moments start the preparation, both on the main thread with the game's loading screen still up:
+ * Three moments start the preparation, all on the main thread. Two with the game's loading screen still up:
  *  - a teleport's PositionPlayer finish (doors, fast travel; 49c);
  *  - (54k) SKSE's post-load-game message of a save load that succeeded: SKSE sends it when the game's load function has returned, so the cells
  *    are attached, their references have their 3D and the player stands at the saved place. The main thread hides the LoadingMenu only
  *    after the message's handlers have returned (54g: message +19873 / hide +19937 ms, 54j: +10047 / +10107 ms, same thread), so the
  *    loading screen waits for the work, and the fade-in starts after it.
  * Save loads have no teleport events at all; a new game's message (kNewGame) comes before the world is loaded and starts nothing.
+ *  - the first world frame after a loading screen that had neither (a new game, or a way the game moves the player without these events), before
+ *    anything of that frame is presented: what the player sees until it is done is still the loading screen's last picture (NotPreparedYet).
+ *
+ * No cell is captured behind a loading screen before the player is there. A cell's fully-loaded event says that its references are known, not that they
+ * have their 3D: in a save load it comes seconds before (03:45 log of 12-25: +434 ms, the 3D by +18329 ms), and a cell captured then is captured empty.
  */
 namespace RayTracingArrival
 {
@@ -36,32 +41,56 @@ namespace RayTracingArrival
 		       a_events.loadGame >= a_events.loadingOpen || a_events.postLoadGame >= a_events.loadingOpen;
 	}
 
+	/// Where the player is, as far as the events of this loading screen say.
+	enum class Place
+	{
+		kOnTheWay,   ///< not there yet: what is loaded has no 3D, or not all of it
+		kArrived,    ///< at the destination, the loading screen still up
+		kWorldShown  ///< the loading screen has closed: the world is rendered from where the player is
+	};
+
+	constexpr Place PlaceOf(const TransitionEvents& a_events)
+	{
+		if (a_events.loadingOpen != 0 && a_events.loadingClose >= a_events.loadingOpen)
+			return Place::kWorldShown;
+		return Arrived(a_events) ? Place::kArrived : Place::kOnTheWay;
+	}
+
 	/// A queued fully-loaded cell belongs to this loading screen (the queue is filled from any thread).
 	constexpr bool CellOfThisLoad(std::int64_t a_cellQpc, std::int64_t a_loadingOpen) { return a_loadingOpen != 0 && a_cellQpc >= a_loadingOpen; }
 
 	/// Frames an attached cell without its own event waits after it was first seen, once the player has arrived.
 	inline constexpr std::uint32_t kGateArrivedFrames = 20;
 
-	/// (46k) Behind a loading screen a cell is captured once its own event came, or a moment after the player arrived.
-	constexpr bool CellMayBeCaptured(bool a_fullyLoaded, bool a_arrived, std::uint32_t a_framesSeen)
+	/// Behind a loading screen a cell is captured once the player is there, never before: at once when its own event came (or the world is shown), else
+	/// a moment later.
+	constexpr bool CellMayBeCaptured(bool a_fullyLoaded, Place a_place, std::uint32_t a_framesSeen)
 	{
-		return a_fullyLoaded || (a_arrived && a_framesSeen >= kGateArrivedFrames);
+		return a_place == Place::kWorldShown || (a_place == Place::kArrived && (a_fullyLoaded || a_framesSeen >= kGateArrivedFrames));
 	}
 
 	enum class From
 	{
-		kTeleport,  ///< PositionPlayer finish
-		kSaveLoad   ///< SKSE's post-load-game
+		kTeleport,     ///< PositionPlayer finish
+		kSaveLoad,     ///< SKSE's post-load-game
+		kAfterLoading  ///< the first world frame after a loading screen that had neither
 	};
 
+	/// A world frame is about to be made: was the destination of the last loading screen (opened at a_opened) never prepared? a_preparedFor: the loading
+	/// screen the last preparation belongs to.
+	constexpr bool NotPreparedYet(bool a_loadingOpen, bool a_handedOff, std::int64_t a_opened, std::int64_t a_preparedFor)
+	{
+		return !a_loadingOpen && !a_handedOff && a_opened != 0 && a_preparedFor != a_opened;
+	}
+
 	/// At most this long on the main thread. A save load has everything to do at once (its cells finish on job threads, and the first one of a
-	/// session finds empty memory pools); past the cap the rest would go to visible frames, so it gets the longer one.
-	constexpr double CapMs(From a_from) { return a_from == From::kSaveLoad ? 6000.0 : 3000.0; }
+	/// session finds empty memory pools); past the cap the rest would go to visible frames, so it gets the longer one. So has a new game.
+	constexpr double CapMs(From a_from) { return a_from == From::kTeleport ? 3000.0 : 6000.0; }
 
 	struct Inputs
 	{
 		bool loadSucceeded = true;   ///< SKSE's result (save loads)
-		bool loadingOpen = false;    ///< the loading screen is up
+		bool loadingOpen = false;    ///< the loading screen is up (or its last picture still stands: From::kAfterLoading)
 		bool worldThread = false;    ///< this is the thread that renders the world
 		bool wanted = false;         ///< Ray Tracing has work to do with the current settings
 		bool running = false;        ///< not off / unavailable / failed (the top-up starts it on a first load)

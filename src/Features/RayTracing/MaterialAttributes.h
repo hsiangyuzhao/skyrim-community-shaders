@@ -231,4 +231,16 @@ namespace RayTracingRT
 		std::uint32_t capacity_ = 0;
 		std::uint64_t used_ = 0;
 	};
+
+	/// The attribute buffer grows once more than this share of it is in use.
+	[[nodiscard]] constexpr bool AttrOverFull(std::uint64_t a_usedBytes, std::uint64_t a_bytes) { return a_usedBytes > a_bytes * 3 / 4; }
+
+	/// The size the buffer needs so that a_usedBytes and a_moreBytes beside them do not make it grow; whole steps, at most a_most, never less than it has.
+	[[nodiscard]] constexpr std::uint64_t AttrBytesFor(std::uint64_t a_usedBytes, std::uint64_t a_moreBytes, std::uint64_t a_bytes, std::uint64_t a_step, std::uint64_t a_most)
+	{
+		std::uint64_t bytes = a_bytes;
+		while (bytes < a_most && AttrOverFull(a_usedBytes + a_moreBytes, bytes))
+			bytes = bytes + a_step < a_most ? bytes + a_step : a_most;
+		return bytes;
+	}
 }
