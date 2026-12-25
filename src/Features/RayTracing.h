@@ -654,7 +654,8 @@ public:
 		//   ranks past K are traced without the crowding test (kFamExtraNoCrowd). Off (default): they keep it (cheaper; uncapped measured +8 - 34 % point pass).
 		bool NewRuleExtraRanksNoCrowd = false;
 		// (fix54m F4) NewRuleSmoothWorld "Smooth Start on World Surfaces" (Ray Tracing page, Objects in Ray Tracing): an opaque world triangle facing away from the light starts
-		//     its ray on the smooth surface its vertex normals describe (Hanika 2021; RayOrigin.hlsli RoSmoothStart), the own triangle left out; it
+		//     its ray on the smooth surface it makes with its neighbours within 60 degrees (WorldSurfaceLayout.h; Hanika 2021; RayOrigin.hlsli
+		//     RoSmoothStart), the own triangle left out; it
 		//     keeps its shadow when that surface faces away too. Sun and lamps.
 		bool NewRuleSmoothWorld = false;  // (fix54m F4) off: ref-v2 grading better against the Hanika reference, worse against the geometric one
 		// (contract T) SkinReliefTolerance "Skin: Shallow Relief Tolerance" (Point Light Shadows page): opaque skin's direct light rays (the sun, the

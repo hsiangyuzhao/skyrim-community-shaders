@@ -504,8 +504,6 @@ namespace RayTracingRT
 			worldSurfBlocks_, worldSurfRecords_, worldSurfTriangles_, mb, peak, worldSurfBytes_ >> 20, worldSurfGrowths_);
 		if (worldSurfRefused_)
 			s += std::format("; {} shapes did not fit (they start flat)", worldSurfRefused_);
-		if (worldSurfNoNormals_)
-			s += std::format("; {} opaque shapes without vertex normals", worldSurfNoNormals_);
 		return s + ".";
 	}
 }

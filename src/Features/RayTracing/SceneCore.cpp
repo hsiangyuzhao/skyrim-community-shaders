@@ -1,7 +1,6 @@
 #include "SceneCore.h"
 #include "ShapeClassify.h"
 #include "TerrainPlacement.h"
-#include "WorldSurfaceLayout.h"
 
 #include <DirectXPackedVector.h>
 #include <algorithm>
@@ -227,27 +226,6 @@ namespace RayTracingSceneCore
 		for (int k = 0; k < 3; ++k)
 			io_sum[k] += sum[k];
 		io_colored += static_cast<double>(a_vertices);
-	}
-
-	void AppendVertexNormals(const RawMesh& a_mesh, const Xform* a_world, std::vector<std::uint32_t>& io_out)
-	{
-		// (fix54m F4) Without a normal (no VF_NORMAL, or a stride too short for it) every vertex gets 0: its triangles get no smooth record.
-		const bool has = a_mesh.normalOffset != UINT32_MAX && a_mesh.normalOffset + 3u <= a_mesh.stride &&
-		                 a_mesh.vertexBytes.size() >= static_cast<std::size_t>(a_mesh.vertexCount) * a_mesh.stride;
-		io_out.reserve(io_out.size() + a_mesh.vertexCount);
-		for (std::uint32_t v = 0; v < a_mesh.vertexCount; ++v) {
-			if (!has) {
-				io_out.push_back(0u);
-				continue;
-			}
-			const std::uint8_t* b = a_mesh.vertexBytes.data() + static_cast<std::size_t>(v) * a_mesh.stride + a_mesh.normalOffset;
-			const float n[3] = { static_cast<float>(b[0]) / 127.5f - 1.0f, static_cast<float>(b[1]) / 127.5f - 1.0f, static_cast<float>(b[2]) / 127.5f - 1.0f };
-			float w[3] = { n[0], n[1], n[2] };
-			if (a_world)
-				for (int r = 0; r < 3; ++r)
-					w[r] = a_world->rotate[r][0] * n[0] + a_world->rotate[r][1] * n[1] + a_world->rotate[r][2] * n[2];
-			io_out.push_back(WorldSurfaceLayout::OctEncode(w[0], w[1], w[2]));
-		}
 	}
 
 	void AlphaCorners(const std::uint8_t* a_bytes, std::uint32_t a_stride, std::uint32_t a_uvOffset, std::uint32_t a_colorOffset, bool a_vertexAlpha,
@@ -529,8 +507,7 @@ namespace RayTracingSceneCore
 			auto geometry = std::make_unique<RayTracingRT::ChunkGeometry>();
 			geometry->positions = local;
 			geometry->indices = mesh.indices;
-			if (a_config.vertexNormals)
-				AppendVertexNormals(mesh, nullptr, geometry->normals);  // (fix54m F4) the smooth start (shared mesh: its own space)
+			geometry->smoothStart = a_config.smoothStart;  // (fix54m F4)
 			// (48f) Capture Materials: texcoords + face normal per triangle (shared mesh: the material is each shape's own, on its instance).
 			if (a_config.materials && a_backend.MaterialsEnabled())
 				RayTracingRT::Attributes::AppendMeshAttributes(mesh.vertexBytes.data(), mesh.stride, mesh.uvOffset, mesh.vertexCount, local.data(), mesh.indices.data(),
@@ -582,19 +559,11 @@ namespace RayTracingSceneCore
 	}
 
 	void AppendPlaced(RayTracingRT::Backend* a_backend, ChunkCell& a_cell, std::uint32_t a_geometry, const RawMesh& a_mesh, const std::vector<float>& a_placed, int a_side,
-		bool a_attributes, std::uint16_t a_material, const ColorFacts* a_colors, bool a_treeVertexColors, const std::vector<std::uint32_t>* a_normals)
+		bool a_attributes, std::uint16_t a_material, const ColorFacts* a_colors, bool a_treeVertexColors, bool a_smoothStart)
 	{
 		const RawMesh& mesh = a_mesh;
 		const std::vector<float>& placed = a_placed;
 		const int side = a_side;
-		// (fix54m F4) Its vertex normals, in step with its placed vertices (0 each when not captured: its triangles get no smooth record).
-		const std::uint32_t vertexCount = static_cast<std::uint32_t>(placed.size() / 3);
-		auto appendNormals = [&](std::vector<std::uint32_t>& o_out) {
-			if (a_normals && a_normals->size() == vertexCount)
-				o_out.insert(o_out.end(), a_normals->begin(), a_normals->end());
-			else
-				o_out.insert(o_out.end(), vertexCount, 0u);
-		};
 		auto colored = [&] { return VertexColored(a_colors->hasLighting, a_colors->shaderFlags, mesh.stride, mesh.colorOffset, a_treeVertexColors); };
 		if (!a_cell.current[side])
 			a_cell.current[side] = std::make_unique<RayTracingRT::ChunkGeometry>();
@@ -608,11 +577,7 @@ namespace RayTracingSceneCore
 		}
 		if (a_colors)  // (53o)
 			AddVertexColors(colored(), mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, chunk.colorSum, chunk.colorVertices, chunk.plainVertices);
-		if (a_normals) {  // (fix54m F4) in step with the vertices; none at all when the scene captures no normals
-			if (chunk.normals.size() != static_cast<std::size_t>(chunk.Vertices()))
-				chunk.normals.resize(chunk.Vertices(), 0u);
-			appendNormals(chunk.normals);
-		}
+		chunk.smoothStart = chunk.smoothStart || a_smoothStart;  // (fix54m F4)
 		const std::uint32_t base = chunk.Vertices();
 		chunk.positions.insert(chunk.positions.end(), placed.begin(), placed.end());
 		chunk.indices.reserve(chunk.indices.size() + mesh.indices.size());
@@ -832,7 +797,7 @@ namespace RayTracingSceneCore
 		config.vertexColors = config.materials && a_in.matchScreen && a_in.matchVertexColor;
 		config.treeVertexColors = config.vertexColors && a_in.matchScreen && a_in.matchTreeVertex;  // (53p)
 		config.leafCopy = config.materials && a_in.matchScreen && a_in.matchLeafCopy;                // (53p)
-		config.vertexNormals = a_in.smoothWorld;  // (fix54m F4) a change re-captures the scene
+		config.smoothStart = a_in.smoothWorld;  // (fix54m F4) a change re-captures the scene
 		return config;
 	}
 

@@ -291,8 +291,9 @@ namespace RayTracingRT
 	// ---- Argument encoders ----
 	void RecPut(RecWriter& a_w, const std::unique_ptr<ChunkGeometry>& a_g)
 	{
-		// (fix54m F4) Tag 2 = with the vertex normals after the 54c fields; tag 1 (every recording before fix54m) replays without them.
-		a_w.Pod<std::uint8_t>(a_g ? (a_g->normals.empty() ? 1 : 2) : 0);
+		// Tag 1 = without a world surface block, 3 = with one (ChunkGeometry::smoothStart). Recordings from fix54m to 55b: tag 2 = with one, and the
+		// model's own vertex normals after the 54c fields.
+		a_w.Pod<std::uint8_t>(a_g ? (a_g->smoothStart ? 3 : 1) : 0);
 		if (!a_g)
 			return;
 		a_w.Vec(a_g->positions);
@@ -302,8 +303,6 @@ namespace RayTracingRT
 		a_w.Raw(a_g->colorSum, sizeof(a_g->colorSum));
 		a_w.Pod(a_g->colorVertices);
 		a_w.Pod(a_g->plainVertices);
-		if (!a_g->normals.empty())
-			a_w.Vec(a_g->normals);
 	}
 	void RecPut(RecWriter& a_w, const std::unique_ptr<SkinGeometry>& a_g)
 	{
@@ -861,8 +860,9 @@ namespace RayTracingRT
 		a_r.Raw(g->colorSum, sizeof(g->colorSum));
 		g->colorVertices = a_r.Pod<double>();
 		g->plainVertices = a_r.Pod<double>();
-		if (tag >= 2)  // (fix54m F4) the vertex normals
-			g->normals = a_r.Vec<std::uint32_t>();
+		if (tag == 2)
+			(void)a_r.Vec<std::uint32_t>();  // the model's own vertex normals: not read any more
+		g->smoothStart = tag >= 2;
 		return g;
 	}
 	std::unique_ptr<SkinGeometry> RecGetSkin(RecReader& a_r)

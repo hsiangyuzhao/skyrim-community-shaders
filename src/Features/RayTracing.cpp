@@ -937,6 +937,8 @@ void RayTracing::ArrivalLoop()
 		if (backend.QueuedBuilds() > 0 || backend.CompactionsDue() > 0 || backend.PendingSkinUploads() > 0 || submitted) {
 			const std::int64_t waitStart = Qpc();
 			backend.WaitSubmitted(kArrivalWaitMs);
+			if (!submitted)
+				Sleep(1);  // nothing of ours on the GPU: the queued builds wait for their surface blocks (WorldSurfaceJobs.h)
 			arrivalLog.waitMs += static_cast<double>(Qpc() - waitStart) * QpcMs();
 		} else {
 			Sleep(2);

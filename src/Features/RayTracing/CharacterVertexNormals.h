@@ -14,15 +14,19 @@
 //     none). Face parts (Characters: Face Normals Follow Expressions on): the vanilla mouth corner, five coincident vertices of the outer lips
 //     and the inner mouth folding back (their own normals up to 170 degrees apart), keeps its fold.
 //   Rule::Weld: no crease (the 54n rule; the parts' authored vertex normals, when the mesh has them, are taken as they are).
+//   Corners (BuildCorners; WorldSurfaceLayout::BuildBlock, opaque world meshes): the same weld, the same 60 degree test and the same sum, asked anew for
+//     every triangle corner: the faces at its point within 60 degrees of its own triangle. No seeds, so a bevel between two faces 90 degrees apart does
+//     not make one round surface of them, and an edge whose two sides share a vertex splits too. The normals keep the winding's side (a room's walls face
+//     inwards: no outward test).
 // The clusters are made once from the capture positions (Topology) and kept; the normals are made from any later positions with them.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
-#include <unordered_map>
 #include <vector>
 
-#include "WorldSurfaceLayout.h"  // OctEncode: the one encoder of this format (on unit vectors, as here, equal to the 54n CharacterCore one)
+#include "OctNormalCpu.h"  // the one encoder of this format (on unit vectors, as here, equal to the 54n CharacterCore one)
 #include "Shaders/VertexNormalRule.hlsli"  // (54o E2d) the rule itself, shared with SkinTessCS (HLSL)
 
 namespace RayTracingVertexNormals
@@ -80,38 +84,73 @@ namespace RayTracingVertexNormals
 		}
 	}
 
+	/// The point each vertex is welded to (round(x * 100) on each axis), numbered in vertex order; returns their count.
+	inline std::uint32_t WeldPoints(const Positions& a_p, std::uint32_t a_vertices, std::vector<std::uint32_t>& o_point)
+	{
+		using Cell = std::array<std::int32_t, 3>;
+		using OctNormalCpu::Round;
+		o_point.resize(a_vertices);
+		std::size_t slots = 16;
+		while (slots < static_cast<std::size_t>(a_vertices) * 2)
+			slots *= 2;
+		std::vector<std::uint32_t> table(slots, UINT32_MAX);  // the points by their cell (open addressing)
+		std::vector<Cell> cells;
+		cells.reserve(a_vertices);
+		for (std::uint32_t v = 0; v < a_vertices; ++v) {
+			const float* p = a_p(v);
+			const Cell cell{ Round(p[0] * 100.0f), Round(p[1] * 100.0f), Round(p[2] * 100.0f) };
+			std::uint64_t h = static_cast<std::uint64_t>(cell[0]) * 0x9E3779B97F4A7C15ull ^ static_cast<std::uint64_t>(cell[1]) * 0xC2B2AE3D27D4EB4Full ^
+			                  static_cast<std::uint64_t>(cell[2]) * 0x165667B19E3779F9ull;
+			h ^= h >> 32;
+			std::size_t i = static_cast<std::size_t>(h) & (slots - 1);
+			while (table[i] != UINT32_MAX && cells[table[i]] != cell)
+				i = (i + 1) & (slots - 1);
+			if (table[i] == UINT32_MAX) {
+				table[i] = static_cast<std::uint32_t>(cells.size());
+				cells.push_back(cell);
+			}
+			o_point[v] = table[i];
+		}
+		return static_cast<std::uint32_t>(cells.size());
+	}
+
+	/// The members of each point, in order: list[first[p]] .. list[first[p + 1] - 1].
+	struct PointMembers
+	{
+		std::vector<std::uint32_t> first, list;
+		PointMembers(std::uint32_t a_points, const std::vector<std::uint32_t>& a_pointOf) :
+			first(static_cast<std::size_t>(a_points) + 1, 0u), list(a_pointOf.size())
+		{
+			for (const std::uint32_t p : a_pointOf)
+				++first[static_cast<std::size_t>(p) + 1];
+			for (std::uint32_t p = 0; p < a_points; ++p)
+				first[static_cast<std::size_t>(p) + 1] += first[p];
+			auto next = first;
+			for (std::uint32_t m = 0; m < static_cast<std::uint32_t>(a_pointOf.size()); ++m)
+				list[next[a_pointOf[m]]++] = m;
+		}
+	};
+
 	/// The clusters from the capture positions.
 	inline Topology MakeTopology(const Positions& a_p, std::uint32_t a_vertices, const std::vector<std::uint32_t>& a_indices, Rule a_rule)
 	{
 		Topology topo;
-		topo.cluster.resize(a_vertices);
-		std::unordered_map<std::uint64_t, std::uint32_t> byKey;
-		byKey.reserve(a_vertices);
-		auto q = [](float x) { return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::lround(x * 100.0f)) & 0x1FFFFF); };
-		std::uint32_t points = 0;
-		for (std::uint32_t v = 0; v < a_vertices; ++v) {
-			const float* p = a_p(v);
-			const auto [it, added] = byKey.try_emplace(q(p[0]) | (q(p[1]) << 21) | (q(p[2]) << 42), points);
-			if (added)
-				++points;
-			topo.cluster[v] = it->second;
-		}
+		const std::uint32_t points = WeldPoints(a_p, a_vertices, topo.cluster);
 		if (a_rule != Rule::Crease) {
 			topo.clusters = points;
 			return topo;
 		}
 		std::vector<float> fan;
 		Fans(a_p, a_vertices, a_indices, fan);
-		std::vector<std::vector<std::uint32_t>> members(points);
-		for (std::uint32_t v = 0; v < a_vertices; ++v)
-			members[topo.cluster[v]].push_back(v);
+		const PointMembers members(points, topo.cluster);
 		std::uint32_t clusters = 0;
 		std::vector<std::uint32_t> seeds, degenerate;
-		for (const auto& list : members) {
+		for (std::uint32_t point = 0; point < points; ++point) {
 			seeds.clear();
 			degenerate.clear();
 			const std::uint32_t first = clusters;
-			for (const std::uint32_t v : list) {
+			for (std::uint32_t m = members.first[point]; m < members.first[static_cast<std::size_t>(point) + 1]; ++m) {
+				const std::uint32_t v = members.list[m];
 				const R::float3 n = At(Positions{ fan.data(), 3 }, v);
 				if (!R::VN_CanSeed(n)) {
 					degenerate.push_back(v);  // never a seed
@@ -136,6 +175,70 @@ namespace RayTracingVertexNormals
 		}
 		topo.clusters = clusters;
 		return topo;
+	}
+
+	/// The normals of a world mesh by triangle corner, in index order: normal[of[corner]] (length 1, the winding's side; 0 where only degenerate triangles
+	/// meet).
+	struct CornerNormals
+	{
+		std::vector<std::uint32_t> of;
+		std::vector<R::float3> normal;
+	};
+	inline CornerNormals BuildCorners(const Positions& a_p, std::uint32_t a_vertices, const std::vector<std::uint32_t>& a_indices)
+	{
+		const std::uint32_t corners = static_cast<std::uint32_t>(a_indices.size() / 3 * 3);
+		std::vector<R::float3> face(corners / 3);
+		std::vector<std::uint32_t> point, pointOf(corners);
+		const std::uint32_t points = WeldPoints(a_p, a_vertices, point);
+		for (std::uint32_t c = 0; c < corners; c += 3) {
+			for (std::uint32_t k = 0; k < 3; ++k)
+				pointOf[c + k] = point[a_indices[c + k]];
+			face[c / 3] = R::VN_FaceWeighted(At(a_p, a_indices[c]), At(a_p, a_indices[c + 1]), At(a_p, a_indices[c + 2]));
+		}
+		const PointMembers members(points, pointOf);
+		CornerNormals out;
+		out.of.resize(corners);
+		out.normal.reserve(a_vertices);
+		std::vector<R::float3> f;            // the faces at the point
+		std::vector<float> len;
+		std::vector<std::uint64_t> joined;  // which of them each one joins, 64 to a word; equal rows are summed once
+		for (std::uint32_t p = 0; p < points; ++p) {
+			const std::uint32_t begin = members.first[p], count = members.first[static_cast<std::size_t>(p) + 1] - begin;
+			const std::size_t row = (static_cast<std::size_t>(count) + 63) / 64;
+			f.resize(count);
+			len.resize(count);
+			joined.assign(count * row, 0u);
+			for (std::uint32_t i = 0; i < count; ++i) {
+				f[i] = face[members.list[begin + i] / 3];
+				len[i] = R::length(f[i]);
+			}
+			for (std::uint32_t i = 0; i < count; ++i) {
+				joined[i * row + i / 64] |= 1ull << (i % 64);
+				for (std::uint32_t j = i + 1; j < count; ++j)
+					if (R::VN_SameSideL(f[j], len[j], f[i], len[i])) {
+						joined[i * row + j / 64] |= 1ull << (j % 64);
+						joined[j * row + i / 64] |= 1ull << (i % 64);
+					}
+			}
+			for (std::uint32_t i = 0; i < count; ++i) {
+				const std::uint64_t* mine = &joined[i * row];
+				std::uint32_t& of = out.of[members.list[begin + i]];
+				std::uint32_t same = 0;
+				while (!std::equal(mine, mine + row, &joined[same * row]))
+					++same;
+				if (same < i) {
+					of = out.of[members.list[begin + same]];
+					continue;
+				}
+				R::float3 sum(0.0f, 0.0f, 0.0f);
+				for (std::uint32_t j = 0; j < count; ++j)
+					if (mine[j / 64] >> (j % 64) & 1u)
+						sum = R::float3(sum.x + f[j].x, sum.y + f[j].y, sum.z + f[j].z);
+				of = static_cast<std::uint32_t>(out.normal.size());
+				out.normal.push_back(R::VN_Normalized(sum));
+			}
+		}
+		return out;
 	}
 
 	/// The normals of positions a_p with topology a_topo (one word per vertex). a_authored (Rule::Weld only): the mesh's own normals, 8-bit
@@ -200,9 +303,9 @@ namespace RayTracingVertexNormals
 		for (std::uint32_t v = 0; v < a_vertices; ++v) {
 			const float* p = n.data() + static_cast<std::size_t>(v) * 3;
 			if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) || (p[0] == 0.0f && p[1] == 0.0f && p[2] == 0.0f))
-				packed[v] = WorldSurfaceLayout::OctEncode(0.0f, 0.0f, 1.0f);  // unused / degenerate: a valid unit normal (never NaN on the GPU)
+				packed[v] = OctNormalCpu::OctEncode(0.0f, 0.0f, 1.0f);  // unused / degenerate: a valid unit normal (never NaN on the GPU)
 			else
-				packed[v] = WorldSurfaceLayout::OctEncode(p[0], p[1], p[2]);
+				packed[v] = OctNormalCpu::OctEncode(p[0], p[1], p[2]);
 		}
 		return packed;
 	}
