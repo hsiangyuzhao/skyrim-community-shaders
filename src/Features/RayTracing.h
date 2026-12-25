@@ -1097,6 +1097,8 @@ public:
 	void RestoreEffectPointVisibility();
 	/// (49b) The RT fog / particle source id of a light (slot + 1; 0 = none): its point-light shadow tag's slot, or for a window beam (spot
 	/// shadow lights carry no tag) the slot of its beam source. Light Limit Fix writes it per light (t53). Render thread, this frame's selection.
+	/// (55c) Under New Rules: Light Selection: the number of whatever answers for it (R6Producer.h FroxelLightId) and kLightIdNewRule.
+	static constexpr std::uint32_t kLightIdNewRule = 0x100u;  // WaterOwnLights.hlsli kNewRule
 	[[nodiscard]] std::uint32_t FogLightId(const RE::BSLight* a_light) const;
 	/// (49c) The loading-screen thread may run the grass uploads now (Grass Optimizations asks; see LoadingThreadWork).
 	[[nodiscard]] bool LoadingThreadWorkOpen() const { return loadThreadGate.load(); }
@@ -1132,15 +1134,17 @@ public:
 	[[nodiscard]] std::uint32_t PointLightTagGone(const RE::BSLight* a_light) const;
 	/// (R6, specs\spec-r6-r8.md 2.4) Light Limit Fix, after its upload list: whether this frame's contract words (t57) carry U = 1 for every point light
 	/// it uploads (New Rules: Light Selection made this frame's table and the trace went out with it); false: every word 0 (the D1 contract).
-	[[nodiscard]] bool R6ContractWordsThisFrame() const { return pointR6ThisFrame && pointThisFrame && pointRemThisFrame; }
-	/// (R6) Light Limit Fix's t57 word U for a light on an R6 frame, from who answers for it (RayTracingR6::Producer::AnswerOf). 0: the trace does not
+	[[nodiscard]] bool R6ContractWordsThisFrame() const { return LampRuleRan(); }
+	/// (R6) Whether New Rules: Light Selection's trace of this frame, its shared estimate included, went out: only then does any light have an answer.
+	[[nodiscard]] bool LampRuleRan() const { return pointR6ThisFrame && pointThisFrame && pointRemThisFrame; }
+	/// (R6) Who answers for a light's shadow this frame: the producer's answer, and NotTraced for every light while the trace did not go out.
+	[[nodiscard]] RayTracingR6::LampAnswerOf LampAnswerThisFrame(const RE::BSLight* a_light) const { return LampRuleRan() ? pointR6.AnswerOf(a_light) : RayTracingR6::LampAnswerOf{}; }
+	/// (R6) Light Limit Fix's t57 word U for a light on an R6 frame, from who answers for it (LampAnswerThisFrame). 0: the trace does not
 	/// (its old shadows). 1: where the pixel has no ray of its own for it, the shared ratio. 2: a spot: likewise, but where the draw reads the
 	/// game's shadow mask its answer is there, times its cone (PointMaskCS), and nowhere else.
 	[[nodiscard]] std::uint32_t R6ContractWord(const RE::BSLight* a_light) const
 	{
-		if (!pointR6ThisFrame)
-			return 1u;
-		const auto answer = pointR6.AnswerOf(a_light);
+		const auto answer = LampAnswerThisFrame(a_light);
 		return !answer.Traced() ? 0u : (answer.spot ? 2u : 1u);
 	}
 	/// (R6) F7 r6_enter / r6_leave / r6_fade_dropped / r6_cap_lights: the sums since the last call (-1 each when the producer made no table since).
@@ -1799,7 +1803,7 @@ private:
 	std::array<std::uint8_t, RayTracingRT::kPointFamilyRecords * 64> pointFamilies{};
 	bool pointR6ThisFrame = false;  // the producer made this frame's table and the header carries kFamLightSelection
 	bool pointR6Last = false;       // the last selection was the producer's (a switch either way clears both selections)
-	const char* pointR6Fault = nullptr;  // the band texture / resolve shader / textures failed (this session)
+	const char* pointR6Fault = nullptr;  // the slot-weight texture / resolve shader / textures failed (this session)
 	DenoiseTexture pointResolved, pointResolvedWide;
 	DenoiseTexture pointResolvedFx, pointResolvedFxWide;  // (R6, DLSS RR) the effect draws' filtered copy, resolved the same way
 	winrt::com_ptr<ID3D11ComputeShader> pointResolveCS;
@@ -1807,8 +1811,8 @@ private:
 	std::unique_ptr<ConstantBuffer> lampNormalCB;
 	bool pointResolvedBound = false;  // t40 / t46 hold the resolved values this frame
 	bool pointResolvedFxReady = false;  // (R6, DLSS RR) pointResolvedFx holds this frame's resolved filtered copy (BindEffectPointVisibility)
-	// (R6) Resolve failures: this frame's trace went out with band weights but the resolve did not run (no remainder bound, a failed pass): the
-	// slots are shown as traced (band weight forced to 1: a slot shows its own ray, every light without a traced slot reads the ratio). Counted.
+	// (R6) Resolve failures: this frame's trace went out with slot weights but the resolve did not run (no remainder bound, a failed pass): the
+	// slots are shown as traced (slot weight forced to 1: a slot shows its own ray, every light without a traced slot reads the ratio). Counted.
 	bool pointResolveFailedThisFrame = false;
 	std::uint64_t pointResolveFailures = 0;  // this session
 	const char* pointResolveFailWhy = nullptr;  // the last failure's reason

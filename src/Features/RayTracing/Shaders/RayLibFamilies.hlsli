@@ -17,6 +17,15 @@ static const uint kFamGroupRecord = 196u;    // Backend kPointGroupRecord
 static const uint kFamGroupRecords = 1024u;  // Backend kPointGroupRecords
 static const uint kFamGroupWords = 32u;      // a tile's mask of them: kFamGroupRecords / 32
 
+/// The number of a light (its record in Sources) in the bytes the fog's and the water's traces write: the same rule as FroxelLightId in R6Producer.h.
+/// 1 - 64 a table entry, 65 - 126 and 128 - 254 a group record; 127 stays the fog's rest ratio (kRestId); kFamLightIdNone: a record past those.
+static const uint kFamLightIdNone = 255u;
+uint FroxelLightId(uint a_record)
+{
+	const uint g = a_record - kFamGroupRecord;
+	return a_record < kFamGroupRecord ? a_record + 1u : (g < 62u ? 65u + g : min(66u + g, kFamLightIdNone));
+}
+
 // Family bits (Info.x of the header). Each family runs alone; a bit is set only while its switch is on AND its producer runs this frame.
 static const uint kFamLightSelection = 1u;   // R6 (2): the point trace runs its PL_R6 variant
 static const uint kFamFoliageFur = 2u;       // R7 (3.1 - 3.3)
@@ -33,6 +42,18 @@ static const uint kFamSoftTerm = 1u << 15u;  // (54n D1) "Soft Terminator on Cha
 static const uint kFamSkinReliefShift = 20u;  // (contract T) bits 20 - 27: "Skin: Shallow Relief Tolerance" in thousandths of a unit (SurfaceHit.hlsli g_skinRelief); bits 16 - 19 (older recordings carry them): not read
 // 128u, 256u, 512u (bits 7 - 9): not used again (older recordings carry them: the R6 estimate's trial switches)
 static const uint kFamNoShared = 1024u;      // R6 A/B (54m): Shared Estimate off: no remainder sample, every planned slot has w = 1
+
+/// Every light a kernel that ranks them for itself (the fog, the water) has to choose from: a_scan table entries, and under New Rules: Light Selection
+/// the group-only lights behind them. FamLightRecord: the record of the i-th.
+uint FamLightCount(uint a_scan)
+{
+	const uint4 header = Sources[kFamHeaderRecord].Info;
+	return a_scan + ((header.x & kFamLightSelection) != 0u ? min(asuint(Sources[kFamHeaderRecord].PosRadius.x), kFamGroupRecords) : 0u);
+}
+uint FamLightRecord(uint a_i, uint a_scan)
+{
+	return a_i < a_scan ? a_i : kFamGroupRecord + a_i - a_scan;
+}
 
 /// (R6) The light's weight in the remainder group: (s - w) x C for a slotted light (its energy not carried by its slot), s x C for one without a slot; s =
 /// its share (TracePointLightsCS GroupShare). With all s = 1 the shown light sum(w C V) + R sum(g) has the expectation sum(C V) for every w (2.3).

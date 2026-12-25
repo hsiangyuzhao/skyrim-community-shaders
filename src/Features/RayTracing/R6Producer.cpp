@@ -82,7 +82,6 @@ namespace RayTracingR6
 			bool spot = false, beam = false, windowFill = false, softFill = false, direct = false, aimed = false, boxed = false,
 				 staticWorld = false;
 			bool distant = false;    // past Max Distance: no table entry, a group-only record
-			bool forced = false;  // its engine shadow map was left out this frame (Stop Engine Shadow Maps): a guaranteed table entry
 			double aim[3]{}, boxLo[3]{}, boxHi[3]{};
 			float fillEmitter = 0.0f;
 			// (R6 fix 54m) Merged Emitters: the cluster's mean minus this light's traced position, and the cluster's spread (0: not merged).
@@ -100,6 +99,8 @@ namespace RayTracingR6
 		entries_ = {};
 		group_ = {};
 		groupCount_ = 0;
+		groupOwner_ = {};
+		groupFreeFrame_ = {};
 		counts_ = {};
 		clock_ = 0.0;
 		lastQpc_ = 0;
@@ -240,22 +241,15 @@ namespace RayTracingR6
 			L.category = category;
 			L.traits = traits;
 			L.beam = L.spot && category == C::WindowBeam;
-			if (L.beam && !a_config.beams) {  // the user's Window Beams switch
-				answers_.push_back({ in->light, { LampAnswer::UserExcluded, true } });
-				continue;
-			}
 			// (53p) Window fills: the user's Trace Soft switch and strength (0: not traced) still decide whether they are traced at all.
 			L.windowFill = category == C::WindowFill && !L.spot;
 			if (L.windowFill && !(a_config.windowFill && a_config.windowFillStrength >= 1.0f / 14.0f)) {
 				answers_.push_back({ in->light, { LampAnswer::UserExcluded, false } });
 				continue;
 			}
-			const bool forced = a_config.forced && r.shadow && std::binary_search(a_config.forced->begin(), a_config.forced->end(), static_cast<const RE::BSLight*>(in->light));
-			L.kind = (forced || L.beam) ? 0 : (category == C::Player ? 1 : (category == C::Effect ? 2 : 0));
-			L.forced = forced;
+			L.kind = category == C::Player ? 1 : (category == C::Effect ? 2 : 0);
 			// (R6 settings) Player Lights / Spell / Effect Lights Cast RT Shadows (the tier knobs; Custom: PointLightsPlayer / PointLightsEffects), as the old
-			// Select: off = the light is not traced at all and keeps the old shadows (its t57 word stays 0: AnswerOf). Forced lights
-			// and window beams are always traced (kind 0).
+			// Select: off = the light is not traced at all and keeps the old shadows (its t57 word stays 0: AnswerOf).
 			if ((L.kind == 1 && !a_config.player) || (L.kind == 2 && !a_config.effects)) {
 				++counts_.userExcluded;
 				answers_.push_back({ in->light, { LampAnswer::UserExcluded, L.spot } });
@@ -272,7 +266,7 @@ namespace RayTracingR6
 					L.owner = it->second;
 			}
 			// (50a) Lights Without a Visible Flame (the data-only test): Skip = no source (the user's setting), Soft = a soft fill source.
-			const bool fillTest = traits.meshlessPlaced && !forced && !L.spot && !L.beam && L.kind == 0 && L.owner == 0 && SteadyCategory(category) &&
+			const bool fillTest = traits.meshlessPlaced && !L.spot && !L.beam && L.kind == 0 && L.owner == 0 && SteadyCategory(category) &&
 			                      !(traits.nearMeshDistance >= 0.0f && traits.nearMeshDistance <= P::kOwnMeshTolerance);
 			if (fillTest && a_config.meshless == P::kMeshlessSkip) {
 				answers_.push_back({ in->light, { LampAnswer::UserExcluded, false } });
@@ -337,10 +331,10 @@ namespace RayTracingR6
 			}
 			if (!(L.radius > 0.0f) || !std::isfinite(L.radius) || !std::isfinite(L.intensity))
 				continue;
-			// (R6 settings) Max Distance (the tier value; Custom: PointLightsDistance), as the old Select's distance rule (forced lights and window beams
-			// exempt): a light farther from the camera is no candidate for the table, so it gets no ray of its own; it stays in the shared estimate like a
-			// light past Max Lights, behind the near ones. A table light that moves past it hands over as its presence falls.
-			if (!L.forced && !L.beam && std::isfinite(a_config.maxDistance) && a_config.maxDistance > 0.0f &&
+			// (R6 settings) Max Distance (the tier value; Custom: PointLightsDistance), for every light
+			// alike: one farther from the camera is no candidate for the table, so it gets no ray of its own; it stays in the shared estimate like a light
+			// past Max Lights. A table light that moves past it hands over as its presence falls.
+			if (std::isfinite(a_config.maxDistance) && a_config.maxDistance > 0.0f &&
 				DistSq(L.pos, a_camera) > static_cast<double>(a_config.maxDistance) * a_config.maxDistance) {
 				++counts_.beyondDistance;
 				L.distant = true;
@@ -613,9 +607,7 @@ namespace RayTracingR6
 				continue;
 			Candidate c;
 			c.serial = L.serial;
-			// (R6 settings) A forced light (its engine shadow map was left out this frame: without a ray it has no shadow at all) ranks above every
-			// other light, as its infinite score in the old Select: a guaranteed table entry (never capped). At most 4 such lights (SkipShadowMap).
-			c.importance = L.forced ? std::numeric_limits<float>::max() : L.importance;
+			c.importance = L.importance;
 			c.key = L.in->light;
 			c.owner = L.r.owner;
 			for (int k = 0; k < 3; ++k)
@@ -838,7 +830,7 @@ namespace RayTracingR6
 				es.mask = hasMask(L);
 				if (es.mask)
 					es.maskEntry = maskOf(L, s);
-				answers_.push_back({ L.in->light, { LampAnswer::Table, L.spot } });
+				answers_.push_back({ L.in->light, { LampAnswer::Table, L.spot, static_cast<std::uint16_t>(s) } });
 				if (es.tag)
 					io_sel.tags_.emplace_back(L.in->light, es.tag);
 				if (es.mask)
@@ -850,7 +842,7 @@ namespace RayTracingR6
 				const void* key = core_.Entries()[s].key;
 				if (es.tag && key && !std::binary_search(listed.begin(), listed.end(), static_cast<const RE::BSLight*>(key), std::less<const void*>())) {
 					io_sel.tags_.emplace_back(static_cast<const RE::BSLight*>(key), es.tag);
-					answers_.push_back({ key, { LampAnswer::Table, (es.record.info[0] & P::kSourceSpot) != 0u } });
+					answers_.push_back({ key, { LampAnswer::Table, (es.record.info[0] & P::kSourceSpot) != 0u, static_cast<std::uint16_t>(s) } });
 				}
 			}
 		}
@@ -874,14 +866,14 @@ namespace RayTracingR6
 				if (SameLight(a, b)) {
 					if (const std::uint32_t t = tagOf(L, s))
 						io_sel.tags_.emplace_back(L.in->light, t);
-					answers_.push_back({ L.in->light, { LampAnswer::Table, L.spot } });
+					answers_.push_back({ L.in->light, { LampAnswer::Table, L.spot, static_cast<std::uint16_t>(s) } });
 					break;
 				}
 			}
 		}
 
-		// --- Group-only records (spec 2.3 "lights past the table also read R"): the next valid lights, strongest first, those past Max
-		// Distance last, ties by serial ---
+		// --- Group-only records (spec 2.3 "lights past the table also read R"): every other valid light, strongest first, ties by
+		// serial. There is room for as many as Lighting can be given (LightLimitFix.cpp MAX_LIGHTS), so none is left without an answer ---
 		{
 			static thread_local std::vector<std::uint32_t> rest;
 			rest.clear();
@@ -891,8 +883,6 @@ namespace RayTracingR6
 			std::sort(rest.begin(), rest.end(), [&](std::uint32_t a, std::uint32_t b) {
 				const auto& la = lights[a];
 				const auto& lb = lights[b];
-				if (la.distant != lb.distant)
-					return lb.distant;
 				return la.importance != lb.importance ? la.importance > lb.importance : la.serial < lb.serial;
 			});
 			const auto candidateOf = [](const Light& L) {
@@ -903,18 +893,35 @@ namespace RayTracingR6
 					c.pos[k] = static_cast<float>(L.pos[k]);
 				return c;
 			};
+			const auto ratioMask = [&](const Light& L) {  // the game's mask channel of a light without a slot: the ratio (and a spot's cone)
+				if (!hasMask(L))
+					return;
+				io_sel.maskEntries_.push_back(maskOf(L, kMaxEntries));
+				if (L.spot)
+					io_sel.tags_.emplace_back(L.in->light, P::kTagRemainder);
+			};
 			static thread_local std::vector<std::uint32_t> chosen;
+			static thread_local std::vector<std::pair<std::uint32_t, std::size_t>> doubles;  // a light, and the chosen one in the same place
 			chosen.clear();
+			doubles.clear();
 			std::uint32_t valid = 0;
 			for (const std::uint32_t i : rest) {
 				const Candidate ci = candidateOf(lights[i]);
-				bool duplicate = false;
-				for (std::uint32_t s = 0; s < kMaxEntries && !duplicate; ++s)
-					duplicate = entryLight[s] >= 0 && SameLight(ci, candidateOf(lights[static_cast<std::size_t>(entryLight[s])]));
-				for (std::size_t c = 0; c < chosen.size() && !duplicate; ++c)
-					duplicate = SameLight(ci, candidateOf(lights[chosen[c]]));
-				if (duplicate) {
-					answers_.push_back({ lights[i].in->light, { LampAnswer::Group, lights[i].spot } });  // as the light it doubles
+				std::uint32_t entry = kMaxEntries;
+				for (std::uint32_t s = 0; s < kMaxEntries && entry == kMaxEntries; ++s)
+					if (entryLight[s] >= 0 && SameLight(ci, candidateOf(lights[static_cast<std::size_t>(entryLight[s])])))
+						entry = s;
+				if (entry < kMaxEntries) {  // as the light it doubles
+					answers_.push_back({ lights[i].in->light, { LampAnswer::Table, lights[i].spot, static_cast<std::uint16_t>(entry) } });
+					ratioMask(lights[i]);
+					continue;
+				}
+				std::size_t twin = 0;
+				while (twin < chosen.size() && !SameLight(ci, candidateOf(lights[chosen[twin]])))
+					++twin;
+				if (twin < chosen.size()) {
+					doubles.emplace_back(i, twin);
+					ratioMask(lights[i]);
 					continue;
 				}
 				++valid;
@@ -923,22 +930,56 @@ namespace RayTracingR6
 				else
 					answers_.push_back({ lights[i].in->light, { LampAnswer::PastCapacity, lights[i].spot } });
 			}
+			// Their records: a light keeps its own; the others take the lowest that has been empty long enough (else the lowest empty one).
+			const auto recordOf = [&](std::uint32_t a_serial) {
+				const std::int32_t r = lights_[a_serial].group;
+				return r >= 0 && groupOwner_[static_cast<std::size_t>(r)] == a_serial ? r : -1;
+			};
+			for (const auto& [i, twin] : doubles)  // which of two lights in one place is the chosen one may change: the record is the place's
+				if (const std::uint32_t was = lights[i].serial, now = lights[chosen[twin]].serial; recordOf(now) < 0 && recordOf(was) >= 0) {
+					lights_[now].group = lights_[was].group;
+					groupOwner_[static_cast<std::size_t>(lights_[was].group)] = now;
+				}
+			static thread_local std::vector<std::uint8_t> kept;
+			kept.assign(kGroupRecords, 0);
+			for (const std::uint32_t i : chosen)
+				if (const std::int32_t r = recordOf(lights[i].serial); r >= 0)
+					kept[static_cast<std::size_t>(r)] = 1;
+			for (std::uint32_t r = 0; r < kGroupRecords; ++r)
+				if (groupOwner_[r] != 0 && !kept[r]) {
+					groupOwner_[r] = 0;
+					groupFreeFrame_[r] = std::max(a_frame, 1u);
+				}
+			groupCount_ = 0;
+			std::uint32_t rested = 0, empty = 0;  // no such record below these
 			for (std::size_t c = 0; c < chosen.size(); ++c) {
 				const Light& L = lights[chosen[c]];
+				auto& own = lights_[L.serial].group;
+				if (recordOf(L.serial) < 0) {
+					while (rested < kGroupRecords && (groupOwner_[rested] != 0 || (groupFreeFrame_[rested] != 0 && a_frame - groupFreeFrame_[rested] < kGroupRecordRestFrames)))
+						++rested;
+					std::uint32_t r = rested;
+					if (r == kGroupRecords) {
+						while (empty < kGroupRecords && groupOwner_[empty] != 0)
+							++empty;
+						r = empty;  // there is one: no more lights than records were chosen
+					}
+					own = static_cast<std::int32_t>(r);
+					groupOwner_[r] = L.serial;
+				}
+				const auto r = static_cast<std::uint32_t>(own);
+				groupCount_ = std::max(groupCount_, r + 1);
 				std::uint8_t fill;
 				bool emitter;
-				buildRecord(L, L.pos, group_[c], fill, emitter);
-				group_[c].info[0] = (group_[c].info[0] & 0x0000FFFFu) | presenceBits(1.0f);  // past the table: the whole light joins the group
-				answers_.push_back({ L.in->light, { LampAnswer::Group, L.spot } });
-				if (hasMask(L)) {  // the game's mask channel of a light without a slot: the ratio (and a spot's cone)
-					io_sel.maskEntries_.push_back(maskOf(L, kMaxEntries));
-					if (L.spot)
-						io_sel.tags_.emplace_back(L.in->light, P::kTagRemainder);
-				}
+				buildRecord(L, L.pos, group_[r], fill, emitter);
+				group_[r].info[0] = (group_[r].info[0] & 0x0000FFFFu) | presenceBits(1.0f);  // past the table: the whole light joins the group
+				answers_.push_back({ L.in->light, { LampAnswer::Group, L.spot, static_cast<std::uint16_t>(r) } });
+				ratioMask(L);
 			}
-			groupCount_ = static_cast<std::uint32_t>(chosen.size());
-			counts_.groupOnly = groupCount_;
-			counts_.capLights = valid - groupCount_;
+			for (const auto& [i, twin] : doubles)
+				answers_.push_back({ lights[i].in->light, { LampAnswer::Group, lights[i].spot, static_cast<std::uint16_t>(lights_[lights[chosen[twin]].serial].group) } });
+			counts_.groupOnly = static_cast<std::uint32_t>(chosen.size());
+			counts_.capLights = valid - counts_.groupOnly;
 			stats.capped = counts_.capLights;
 		}
 
@@ -991,11 +1032,6 @@ namespace RayTracingR6
 			if (io_sel.reach_.size() > 8)
 				io_sel.reach_.resize(8);
 		}
-		// Forced lights (their shadow map was not drawn) without an entry read the ratio now (counted, as before).
-		if (a_config.forced)
-			for (const auto* light : *a_config.forced)
-				if (std::none_of(io_sel.maskEntries_.begin(), io_sel.maskEntries_.end(), [&](const P::MaskEntry& a_entry) { return a_entry.light == light; }))
-					++stats.forcedMissing;
 		// Per-light state: dropped once the light is gone from the lists for 600 frames and holds no entry.
 		if (a_frame % 300u == 0u)
 			std::erase_if(lights_, [&](const auto& a_entry) { return a_frame - a_entry.second.seen > 600u && core_.EntryOf(a_entry.first) < 0; });

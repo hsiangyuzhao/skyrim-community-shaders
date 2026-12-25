@@ -42,8 +42,8 @@
 
 namespace
 {
-	// (R6 settings) The tooltip line of a selection setting the new selection replaces (its fades and band blend do the job).
-	constexpr const char* kR6NoEffect = "No effect while New Rules: Light Selection (R6) runs (Diagnostics): its fades and band blend replace this.";
+	// (R6 settings) The tooltip line of a selection setting the new selection replaces (its fades and shared estimate do the job).
+	constexpr const char* kR6NoEffect = "No effect while New Rules: Light Selection (R6) runs (Diagnostics): its fades and shared shadow estimate replace this.";
 }
 
 void RayTracing::DrawPointLightPage()
@@ -473,8 +473,8 @@ void RayTracing::DrawPointLightPage()
 				if (auto _tt = Util::HoverTooltipWrapper())
 				{
 					ImGui::Text("Lights farther from the camera keep their old shadows. 70 units = 1 m. High: 3500 (about 50 m).");
-					ImGui::Text("With New Rules: Light Selection (R6): such lights get no ray of their own (a traced one fades out over half a second)");
-					ImGui::Text("  and share the nearby lights' shadow estimate, like lights past Max Lights.");
+					ImGui::Text("With New Rules: Light Selection (R6): lights farther away, window beams too, get no ray of their own (a traced one hands over");
+					ImGui::Text("  during half a second). They keep a traced shadow: one estimate shared by all lights without their own ray at a place.");
 				}
 				changed |= ImGui::Checkbox("Plants and Cut-Outs Block Point Lights Outdoors", &v.alphaOutdoors);
 				if (auto _tt = Util::HoverTooltipWrapper()) {

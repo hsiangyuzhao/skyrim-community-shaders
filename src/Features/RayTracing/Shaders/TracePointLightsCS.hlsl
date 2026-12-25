@@ -1156,8 +1156,8 @@ struct R6Pixel
 RatioPick PickRatioLight(int2 p, uint2 a_mask, uint a_slots[6], float a_slotC[6], R6Pixel a_px, float3 P, LampSurface a_surf, uint a_famBits, uint a_flags)
 {
 	RatioPick r = (RatioPick)0;
-	// The group's weight: sum(s C) over the tile's lights (the ranking's pass) and the group-only sources, minus each slot's share w C (w quantized,
-	// as the resolve reads it). A planned slot left without a ray (w = 0, or the slot turn's own skips) is unslotted.
+	// The group's weight: sum(s C) over the tile's lights (the ranking's pass) and the group-only sources, a slot's light with what its slot leaves (w
+	// quantized, as the resolve reads it). A planned slot left without a ray (w = 0, or the slot turn's own skips) is unslotted.
 	float gSlot[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
 	r.sum = a_px.sumPC;
 	uint band = 0u;
@@ -1169,7 +1169,7 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint a_slots[6], float a_slotC[6]
 			const float wq = float(code) * (1.0 / 31.0);
 			const PLSource ssrc = Sources[a_slots[bk] - 1u];
 			gSlot[bk] = FamGroupWeight(a_slotC[bk], GroupShare(ssrc.Info.x), wq);
-			r.sum -= wq * a_slotC[bk];
+			r.sum += gSlot[bk] - GroupShare(ssrc.Info.x) * a_slotC[bk];  // its own weight in place of the whole light: the sum is the members'
 			band |= code << (5u * bk);
 		}
 	}
@@ -1510,7 +1510,9 @@ RatioPick PickRatioLight(int2 p, uint2 a_mask, uint a_slots[6], float a_slotC[6]
 		}
 		bodyN = normalize(nSum);
 	}
-	// The surface the lights are weighed on. (53r) A body pixel: its own normal and wrap.
+	// The surface the lights are weighed on. (53r) A body pixel: its own normal and wrap, with or without PL_R6. The one exception to
+	// "the normal Lighting shades with": skin is lit from behind too (transmission, wrap), so no single facing decides which lights count on it. With the common normal the characters of the blue palace
+	// came out worse (55c selfcheck). To be looked at again with the skin's own rules (stage 2, P3).
 	LampSurface lamp;
 	lamp.n = bodyPixel ? bodyN : NRank;
 	lamp.wrap = bodyPixel ? kBodyRankWrap : rankWrap;

@@ -529,7 +529,7 @@ namespace RayTracingRT
 		PointTraceConstants constants{};
 		const void* sources = nullptr;  // RayTracingPointLights::GpuSource[kMaxSources]
 		std::uint32_t sourceBytes = 0;  // of the whole array
-		std::uint32_t scan = 0;         // slots to scan (> 0)
+		std::uint32_t scan = 0;         // slots to scan (0: no light in the table; the trace runs while there is one in it or in the group)
 		bool alpha = false;             // (46c) alpha-tested instances (window masks) are tested against their cut-out (interiors)
 		// (48a) Lights per pixel 5 - 6 (the caller sets the shader's wide flag): slots 4 - 5 are written to the wide texture (u4). Only when
 		// PointWideReady().
@@ -1758,14 +1758,14 @@ namespace RayTracingRT
 		[[nodiscard]] bool PointRemainderReady() const { return pointRem_.resource12 != nullptr; }
 		[[nodiscard]] ID3D11ShaderResourceView* PointRemainderSRV() const { return pointRem_.srv11.Get(); }
 		[[nodiscard]] std::uint64_t PointRemainderBytes() const { return pointRem_.resource12 ? static_cast<std::uint64_t>(pointWidth_) * pointHeight_ * 4 : 0u; }
-		/// (R6, spec-r6-r8 2.4) New Rules: Light Selection: the shared R32_UINT texture of each slot's band weight (TracePointLightsCS u9, PLBand; 6 x 5 bits),
+		/// (R6, spec-r6-r8 2.4) New Rules: Light Selection: the shared R32_UINT texture of each slot's slot weight (TracePointLightsCS u9, PLBand; 6 x 5 bits),
 		/// read by PointResolveCS. Created while the family runs (sized like the point textures), released with them. False = not available.
 		bool EnsurePointBandTexture();
 		void ReleasePointBandTexture();
 		[[nodiscard]] bool PointBandReady() const { return pointBand_.resource12 != nullptr; }
 		[[nodiscard]] ID3D11ShaderResourceView* PointBandSRV() const { return pointBand_.srv11.Get(); }
 		/// (R6) The surface normal the point trace weighs the lights with (Common/LampNormal.hlsli): AONormalPrepCS RT_LAMP_NORMAL writes it (D3D11, before the
-		/// trace), the PL_R6 kernel reads it (t17). At the point textures' size, made and freed with the band weights' texture.
+		/// trace), the PL_R6 kernel reads it (t17). At the point textures' size, made and freed with the slot weights' texture.
 		bool EnsureLampNormalTexture();
 		void ReleaseLampNormalTexture();
 		[[nodiscard]] ID3D11UnorderedAccessView* LampNormalUAV() const { return lampNormal_.uav11.Get(); }
@@ -3369,7 +3369,7 @@ namespace RayTracingRT
 		// (50n) Remainder Ray: the remainder sample (u5; COMMON between frames, shared with D3D11 for the remainder denoiser).
 		SharedTexture pointRem_;
 		SharedTexture lampNormal_;  // (R6) the lamps' shading normal (t17; COMMON between frames)
-		SharedTexture pointBand_;  // (R6) the band weights (u9; COMMON between frames, shared with D3D11 for PointResolveCS)
+		SharedTexture pointBand_;  // (R6) the slot weights (u9; COMMON between frames, shared with D3D11 for PointResolveCS)
 		// (50b) Blue-Noise Sampling: default-heap buffer (COMMON between frames), its upload buffer until the copy has run.
 		ComPtr<ID3D12Resource> pointBlueNoise_, pointBlueNoiseUpload_;
 		bool pointBlueNoiseCopyPending_ = false, pointBlueNoiseRetirePending_ = false, pointBlueNoiseFailed_ = false;
@@ -3433,7 +3433,7 @@ namespace RayTracingRT
 		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointRemainder = 31,
 		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynDbgTable = 36, kDynDbgPixel = 37, kDynDbgProbe = 38, kDynPointHair = 39, kDynFogWater = 40, kDynFogCount = 42, kDynPointBand = 47, kDynWorldSurf = 48, kDynWorldSurfIndex = 49, kDynSunRefNormal = 50, kDynPointRefNormal = 51, kDynLampNormal = 52,
 		                               kDynSunSurfId = 53, kDynPointSurfId = 54,  // (F2-D) the surface identity's UAV in the sun table (u5) and the point table (u11)
-		                               kDynamicDescriptors = 55;  // (U3-1 / U3-3) + the lamps' shading normal (point t17; the sun table's t10 is the same view, no shader reads it there). (U3-3) + the reference normal's UAV in the sun table (u4) and in the point table (u10): the writing pass's, null for the other. (fix54m F4) + the world surface records (raw SRV) and this frame's per-instance index (raw SRV): ranges of the sun table (t8 / t9) and the point table (t15 / t16). (merge refactor-d2) R6 band at slot 47 = point table offset 45 (after R8 fog slots 40-46; R6 had 40 on its own branch). (R6) + the band weights UAV (point table offset 45, u9: New Rules: Light Selection). (R8) + the fog tables' water ranges (table offsets 19 / 20: surface SRV t6, own lights UAV u3), slots 40 / 41 for set 0 and 44 / 45 for set 1, and (R8 telemetry) the counter UAV u4 (table offset 21: slots 42 / 46; 43 unused). (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV (point table offset 10) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
+		                               kDynamicDescriptors = 55;  // (U3-1 / U3-3) + the lamps' shading normal (point t17; the sun table's t10 is the same view, no shader reads it there). (U3-3) + the reference normal's UAV in the sun table (u4) and in the point table (u10): the writing pass's, null for the other. (fix54m F4) + the world surface records (raw SRV) and this frame's per-instance index (raw SRV): ranges of the sun table (t8 / t9) and the point table (t15 / t16). (merge refactor-d2) R6 band at slot 47 = point table offset 45 (after R8 fog slots 40-46; R6 had 40 on its own branch). (R6) + the slot weights UAV (point table offset 45, u9: New Rules: Light Selection). (R8) + the fog tables' water ranges (table offsets 19 / 20: surface SRV t6, own lights UAV u3), slots 40 / 41 for set 0 and 44 / 45 for set 1, and (R8 telemetry) the counter UAV u4 (table offset 21: slots 42 / 46; 43 unused). (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV (point table offset 10) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
 		static constexpr std::uint32_t kDynamicBase = kPointDescriptorBase + kPointDescriptors;  // after the (unused) 46b point slots
 		ComPtr<ID3D12DescriptorHeap> stagingHeap_;
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE StagingCpu(std::uint32_t a_slot) const;

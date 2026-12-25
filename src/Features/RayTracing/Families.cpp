@@ -52,7 +52,7 @@ const char* RayTracing::FamilyWhyNot(Family a_family) const
 	}
 	if (a_family == Family::kLightSelection) {
 		// (R6) The producer writes the point trace's table: it needs the point lights traced, the remainder ratio (the group's estimate) and its own
-		// band texture / resolve pass.
+		// slot-weight texture / resolve pass.
 		if (!loaded || !settings.Enabled || status == Status::Unavailable || status == Status::Failed)
 			return "Ray Tracing is off or not available";
 		if (!PointLightsOn())
@@ -161,12 +161,12 @@ void RayTracing::DrawFamilyItem(Family a_family)
 								   "(no ray of their own: they read the shared estimate).",
 					c.userExcluded, c.beyondDistance);
 			if (pointResolveFailedThisFrame)
-				ImGui::TextWrapped("  Band blend did not run this frame (%s): slots shown as traced, without the blend (%llu frames this session).",
+				ImGui::TextWrapped("  Hand-over blend did not run this frame (%s): lights entering or leaving show their own rays at once (%llu frames this session).",
 					pointResolveFailWhy ? pointResolveFailWhy : "unknown", static_cast<unsigned long long>(pointResolveFailures));
 			else if (pointResolveFailures)
-				ImGui::TextWrapped("  Band blend failed on %llu frames this session (last: %s).", static_cast<unsigned long long>(pointResolveFailures),
+				ImGui::TextWrapped("  Hand-over blend failed on %llu frames this session (last: %s).", static_cast<unsigned long long>(pointResolveFailures),
 					pointResolveFailWhy ? pointResolveFailWhy : "unknown");
-			ImGui::TextWrapped("  No effect while this runs (the fades and the band replace them): Give to Nearby Fires (+ Smooth Hand-overs), Window Fill Lights: "
+			ImGui::TextWrapped("  No effect while this runs (the fades and the shared estimate replace them): Give to Nearby Fires (+ Smooth Hand-overs), Window Fill Lights: "
 							   "Only Strong Ones, Window Fills After Candles, Steady Light Shadows and its parts%s.",
 				settings.NewRuleR6MergedEmitters ? "" : ", Light Merge Distance (on again with Light Selection: Merged Emitters)");
 		} else

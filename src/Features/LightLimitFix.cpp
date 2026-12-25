@@ -17,6 +17,7 @@
 // shared index pool for half of it: a full scene could run past its end, the excess indices lost).
 static constexpr uint CLUSTER_MAX_LIGHTS = 256;
 static constexpr uint MAX_LIGHTS = 1024;
+static_assert(MAX_LIGHTS <= RayTracingR6::kGroupRecords, "a light that Lighting can be given must have room in the trace's shared estimate");
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LightLimitFix::Settings,

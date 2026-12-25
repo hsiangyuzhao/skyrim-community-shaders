@@ -17,7 +17,7 @@
 // FOG_LIGHTS: half resolution in x / y (each texel is a 2x2 block of froxels), full z. Per texel the four point-light sources (the RT
 // point-light shadow sources, RayTracing/PointLights.h; window beams included) that light its centre most (attenuation x intensity
 // x spot cone, no facing term) get one short occlusion ray each (the scene; the characters too, unless one of them carries the light or it is the player's own). Output u1
-// (R8G8B8A8_UNORM): visibility per slot k; u2 (R8G8B8A8_UNORM): source slot + 1 per k (byte; 0 = empty). Atlas texel
+// (R8G8B8A8_UNORM): visibility per slot k; u2 (R8G8B8A8_UNORM): the light's number per k (byte, FroxelLightId: a table light its slot + 1; 0 = empty). Atlas texel
 // (x, y + ceil(Grid.y / 2) * z).
 
 struct FogConstants
@@ -62,6 +62,7 @@ struct PLSource
 	uint4 Info;        // flags, clearance (float bits), spot falloff exponent (float bits), carrier key
 };
 StructuredBuffer<PLSource> Sources : register(t1);
+#include "RayLibFamilies.hlsli"  // the lights to choose from (FamLightCount), their numbers (FroxelLightId)
 // (R8 telemetry) Counters, never cleared (the Backend reads the difference between two read-backs): one atomic per wave. Their words: RayCounterWords.hlsli.
 RWByteAddressBuffer FogCount : register(u4);
 #include "RayCounterWords.hlsli"
@@ -76,7 +77,8 @@ void CountAdd(uint a_word, uint a_value)
 #if defined(FOG_WATER)
 // (R8, spec-r6-r8 4.3) This frame's water surface (WaterSurfaceDraw.hlsl, drawn before the D3D11 ready signal): asuint of the camera distance of the
 // nearest water in front of the opaque depth; 0xFFFFFFFF = no water. Output per pixel: the four lights that light the water point most (normal up),
-// each 7 bits source slot + 1 and 9 bits visibility (V x 511) in one channel; 0 = empty. Read by Water.hlsl (RayTracing/WaterOwnLights.hlsli).
+// each 7 bits source slot + 1 and 9 bits visibility (V x 511) in one channel; 0 = empty. A light without an entry in the table has a number past 7 bits: the
+// low 7 bits are 0, the high 9 its FroxelLightId and one bit of visibility (its ray either arrives or not). Read by Water.hlsl (RayTracing/WaterOwnLights.hlsli).
 Texture2D<uint> WaterSurface : register(t6);
 RWTexture2D<uint4> WaterOwn : register(u3);
 #endif
@@ -272,11 +274,13 @@ float Rank(PLSource src, float3 P)
 		const float3 N = float3(0.0, 0.0, 1.0);
 		uint ranked = 0u;  // (R8 telemetry) sources that light W at all
 		const uint scan = min(uint(C.Lights.x), 64u);
+		const uint lampCount = FamLightCount(scan);
 		const bool interior = (C.Grid.w & kFlagInterior) != 0u;
 		float4 best = 0.0.xxxx;
 		uint4 bestIdx = 0u.xxxx;
-		[loop] for (uint s = 0u; s < scan; ++s)
+		[loop] for (uint n = 0u; n < lampCount; ++n)
 		{
+			const uint s = FamLightRecord(n, scan);
 			const PLSource src = Sources[s];
 			if (src.PosRadius.w <= 0.0)
 				continue;
@@ -287,7 +291,7 @@ float Rank(PLSource src, float3 P)
 				continue;  // the light is below the water surface: not traced from it (lit, as the 47i water rays)
 			const float r = Rank(src, W) * facing;
 			ranked += r > 1e-4 ? 1u : 0u;
-			if (r <= 1e-4 || r <= best.w)
+			if (r <= 1e-4 || r <= best.w || FroxelLightId(s) == kFamLightIdNone)
 				continue;
 			uint at = 3u;
 			[unroll] for (uint k = 3u; k > 0u; --k)
@@ -336,7 +340,7 @@ float Rank(PLSource src, float3 P)
 				if (LightVisibility(rc, light, kLvFroxelLight).V == 0.0)
 					v = float(src.Info.x >> 24u) * (1.0 / 255.0);  // (53q) Steady Light Shadows: 1 - the source strength (0 at full)
 			}
-			outv[k] = (bestIdx[k] & 0x7Fu) | (uint(saturate(v) * 511.0 + 0.5) << 7u);
+			outv[k] = bestIdx[k] <= 64u ? (bestIdx[k] & 0x7Fu) | (uint(saturate(v) * 511.0 + 0.5) << 7u) : ((FroxelLightId(bestIdx[k] - 1u) << 1u) | (v >= 0.5 ? 1u : 0u)) << 7u;
 		}
 		unanswered = ranked > 4u ? ranked - 4u : 0u;
 		lit = bestIdx.x != 0u ? 1u : 0u;
@@ -363,6 +367,7 @@ float Rank(PLSource src, float3 P)
 	const float farDepth = TileFarDepth(uv0, uv1);
 	const uint frame = uint(C.Camera.w);
 	const uint scan = min(uint(C.Lights.x), 64u);
+	const uint lampCount = FamLightCount(scan);
 	const bool interior = (C.Grid.w & kFlagInterior) != 0u;
 	const bool rest = (C.Grid.w & kFlagRest) != 0u;  // (R8)
 	uint cellsLit = 0u, cellsRest = 0u;  // (R8 telemetry)
@@ -388,13 +393,14 @@ float Rank(PLSource src, float3 P)
 			uint4 bestIdx = 0u.xxxx;
 			[branch] if (!rest)
 			{
-				[loop] for (uint s = 0u; s < scan; ++s)
+				[loop] for (uint n = 0u; n < lampCount; ++n)
 				{
+					const uint s = FamLightRecord(n, scan);
 					const PLSource src = Sources[s];
 					if (src.PosRadius.w <= 0.0)
 						continue;
 					const float r = Rank(src, Pc);
-					if (r <= 1e-4 || r <= best.w)
+					if (r <= 1e-4 || r <= best.w || FroxelLightId(s) == kFamLightIdNone)
 						continue;
 					uint at = 3u;
 					[unroll] for (uint k = 3u; k > 0u; --k)
@@ -415,8 +421,9 @@ float Rank(PLSource src, float3 P)
 				float restSum = 0.0;
 				uint restIdx = 0u;
 				uint rng = HashUint(dtid.x * 73856093u ^ dtid.y * 19349663u ^ z * 83492791u ^ frame * 2654435761u ^ 0x5bd1e995u);
-				[loop] for (uint s = 0u; s < scan; ++s)
+				[loop] for (uint n = 0u; n < lampCount; ++n)
 				{
+					const uint s = FamLightRecord(n, scan);
 					const PLSource src = Sources[s];
 					if (src.PosRadius.w <= 0.0)
 						continue;
@@ -425,7 +432,7 @@ float Rank(PLSource src, float3 P)
 						continue;
 					float candR = r;
 					uint candIdx = s + 1u;
-					[branch] if (r > best.z)
+					[branch] if (r > best.z && FroxelLightId(s) != kFamLightIdNone)
 					{
 						candR = best.z;
 						candIdx = bestIdx.z;
@@ -469,7 +476,7 @@ float Rank(PLSource src, float3 P)
 					ids[k] = 0u;  // (U2-3) no valid segment: no sample for this light (no light in the slot)
 					continue;
 				}
-				ids[k] = (rest && k == 3u) ? kRestId : bestIdx[k];  // (R8) slot 3: the rest ratio
+				ids[k] = (rest && k == 3u) ? kRestId : FroxelLightId(bestIdx[k] - 1u);  // (R8) slot 3: the rest ratio
 				if (seg.state != kRaySegEmit)
 					continue;  // inside the fixture's clearance: lit
 				ReceiverCtx rc = (ReceiverCtx)0;

@@ -1243,7 +1243,7 @@ namespace RayTracingRT
 			// (53aj) Hair: Own Shadow Rays: the hair layer UAV (u8; filled while its texture exists).
 			nullUav.Format = kHairLayerFormat;
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointHair));
-			// (R6) New Rules: Light Selection: the band weights UAV (u9; filled while its texture exists).
+			// (R6) New Rules: Light Selection: the slot weights UAV (u9; filled while its texture exists).
 			nullUav.Format = DXGI_FORMAT_R32_UINT;
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointBand));
 			// (U3-3) The reference normal's UAVs (sun u4, point u10): null unless that pass writes it this frame (StageRefNormal).
@@ -1424,7 +1424,7 @@ namespace RayTracingRT
 		ranges[18].NumDescriptors = 1;
 		ranges[18].BaseShaderRegister = 16;
 		ranges[18].OffsetInDescriptorsFromTableStart = kDynWorldSurfIndex - kDynPoint;
-		// (R6) + the band weights (u9, PLBand: New Rules: Light Selection) in the same table (one more range: the table stays 1 DWORD; 64 in all).
+		// (R6) + the slot weights (u9, PLBand: New Rules: Light Selection) in the same table (one more range: the table stays 1 DWORD; 64 in all).
 		ranges[16].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 		ranges[16].NumDescriptors = 1;
 		ranges[16].BaseShaderRegister = 9;
@@ -1987,7 +1987,7 @@ namespace RayTracingRT
 
 	bool Backend::EnsurePointBandTexture()
 	{
-		// (R6, spec-r6-r8 2.4) The band weights: shared with D3D11 (PointResolveCS reads them), render area of the point textures. Not recorded
+		// (R6, spec-r6-r8 2.4) The slot weights: shared with D3D11 (PointResolveCS reads them), render area of the point textures. Not recorded
 		// by the pair recorder: only the new arm creates it (the replay makes it itself for --switch r6=on).
 		if (!PointAvailable() || !pointVis_.resource12 || pointWidth_ == 0 || pointHeight_ == 0)
 			return false;
@@ -2000,20 +2000,20 @@ namespace RayTracingRT
 		ReleasePointBandTexture();
 		if (!CreateSharedTexture(pointWidth_, pointHeight_, DXGI_FORMAT_R32_UINT, false, true, pointBand_, "RayTracing PointBand", false)) {
 			pointBand_ = {};
-			logger::warn("[RayTracing] Point lights: could not create the band-weight texture; New Rules: Light Selection is not available");
+			logger::warn("[RayTracing] Point lights: could not create the slot-weight texture; New Rules: Light Selection is not available");
 			return false;
 		}
 		D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
 		uavDesc.Format = DXGI_FORMAT_R32_UINT;
 		uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 		device_->CreateUnorderedAccessView(pointBand_.resource12.Get(), nullptr, &uavDesc, StagingCpu(kDynPointBand));
-		logger::info("[RayTracing] Point lights: band-weight texture {}x{} ({:.1f} MB)", pointWidth_, pointHeight_, static_cast<double>(PointBandBytes()) / (1024.0 * 1024.0));
+		logger::info("[RayTracing] Point lights: slot-weight texture {}x{} ({:.1f} MB)", pointWidth_, pointHeight_, static_cast<double>(PointBandBytes()) / (1024.0 * 1024.0));
 		return true;
 	}
 
 	bool Backend::EnsureLampNormalTexture()
 	{
-		// Not recorded as a call, as the band weights' texture: only New Rules: Light Selection makes it (the replay makes it itself for --switch r6=on).
+		// Not recorded as a call, as the slot weights' texture: only New Rules: Light Selection makes it (the replay makes it itself for --switch r6=on).
 		if (!PointAvailable() || !pointVis_.resource12 || pointWidth_ == 0 || pointHeight_ == 0)
 			return false;
 		if (lampNormal_.resource12) {
@@ -2720,7 +2720,7 @@ namespace RayTracingRT
 			D3D12_RESOURCE_BARRIER remPre = Transition(pointRem_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			a_list->ResourceBarrier(1, &remPre);
 		}
-		// (R6) The band weights (u9): UNORDERED_ACCESS while the texture exists (written only by the PL_R6 variant); COMMON after.
+		// (R6) The slot weights (u9): UNORDERED_ACCESS while the texture exists (written only by the PL_R6 variant); COMMON after.
 		const bool bandBound = PointBandReady();
 		if (bandBound) {
 			D3D12_RESOURCE_BARRIER bandPre = Transition(pointBand_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -6507,7 +6507,7 @@ namespace RayTracingRT
 		context.pointCounted = false;  // (S3.1a C5) set again by RecordPointTrace / RecordReflectTrace
 		context.reflectCounted = false;
 		// (46b) Point lights this frame: textures, counter and this context's copy of the sources.
-		const bool pointFrame = a_input.pointLights && a_input.pointLights->scan > 0 && a_input.pointLights->sources && (PointTableIsR6(*a_input.pointLights) ? PointR6Available() : PointAvailable()) && pointVis_.resource12 &&
+		const bool pointFrame = a_input.pointLights && (a_input.pointLights->scan > 0 || a_input.pointLights->groupCount > 0) && a_input.pointLights->sources && (PointTableIsR6(*a_input.pointLights) ? PointR6Available() : PointAvailable()) && pointVis_.resource12 &&
 		                        pointIdx_.resource12 && pointCounter_ && pointCounterMapped_ &&
 		                        EnsurePointBuffer(context, std::max<std::uint32_t>(a_input.pointLights->sourceBytes, kPointSourceBufferBytes));  // (53s) + the wall tests
 		if (pointFrame) {

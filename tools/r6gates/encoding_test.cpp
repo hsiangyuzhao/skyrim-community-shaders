@@ -130,7 +130,7 @@ int main(int a_argc, char** a_argv)
 		return 1;
 	std::memcpy(out.data(), map.pData, out.size() * 16);
 
-	double radius = 0, top = 0, weight = 0, angle = 0, spread = 0, wrong = 0, invalid = 0, zero = 0;
+	double radius = 0, top = 0, weight = 0, angle = 0, spread = 0, wrong = 0, invalid = 0, zero = 0, toksvig = 0;
 	for (std::uint32_t i = 0; i < kN; ++i) {
 		const auto &a = in[i * 2], &b = in[i * 2 + 1], &o = out[i * 3], &n = out[i * 3 + 1], &q = out[i * 3 + 2];
 		radius = std::max(radius, std::abs(static_cast<double>(o.x) / a.x - 1.0));
@@ -143,6 +143,8 @@ int main(int a_argc, char** a_argv)
 		wrong += (o.z > 0.5f) != sampled || o.w != (sampled ? 0.25f : 1.0f);
 		invalid += q.y < 0.5f;
 		zero += q.z > 0.5f;
+		const double len = std::clamp(static_cast<double>(a.x), 0.2, 1.0);
+		toksvig = std::max(toksvig, std::abs(q.w - std::sqrt((1.0 - len) / len)));
 	}
 	Check(radius < 0.019, "an edge radius of 1/64 - 128 units comes back within half a step (1.8 %)", radius);
 	Check(top < 254.5, "none is written as `not blocked` (255)", top);
@@ -150,6 +152,7 @@ int main(int a_argc, char** a_argv)
 	Check(wrong == 0, "a sample is a byte y of 16 or more; without one the ratio is 1", wrong);
 	Check(angle < 0.07, "a mean normal comes back within 0.07 degrees (12 bits an axis)", angle);
 	Check(spread < 0.005, "and its spread within half a step", spread);
+	Check(toksvig < 1e-3, "the spread of a mean of length l is sqrt((1 - l) / l)", toksvig);
 	Check(invalid == 0 && zero == 0, "a written word always says it is there, 0 that it is not", invalid + zero);
 	{
 		// What the encoding is for: a fixture of 16 units, its light blocked half way. The former reading knew only the global Light Size (1).

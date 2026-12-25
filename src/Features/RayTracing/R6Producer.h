@@ -42,11 +42,27 @@ namespace RayTracingR6
 	{
 		LampAnswer by = LampAnswer::NotTraced;
 		bool spot = false;  // its shape is the engine's spot mask: the answer reaches the picture through its mask channel (PointMaskCS)
+		std::uint16_t record = 0;  // Table: its entry; Group: its record there
 		[[nodiscard]] bool Traced() const { return by == LampAnswer::Table || by == LampAnswer::Group; }
 	};
 
 	/// Group-only records per frame (Backend.h kPointGroupRecords; static_assert in R6Producer.cpp).
 	inline constexpr std::uint32_t kGroupRecords = 1024;
+	/// A light keeps its record while it is in the group, and a record it leaves stays empty this long: the fog reads last frame's trace and its own
+	/// history by the record's number.
+	inline constexpr std::uint32_t kGroupRecordRestFrames = 60;
+
+	/// The number of an answered light in what the fog's and the water's traces write (a byte; 0 = no answer): the same rule as FroxelLightId in
+	/// RayLibFamilies.hlsli. 1 - 64 a table entry, 65 - 126 and 128 - 254 a group record; 127 is the fog's rest ratio (TraceFogCS kRestId); 255 a
+	/// record past those, which has no ray of its own there and reads the rest ratio alone.
+	inline constexpr std::uint32_t FroxelLightId(LampAnswerOf a_answer)
+	{
+		if (a_answer.by == LampAnswer::Table)
+			return a_answer.record + 1u;
+		if (a_answer.by != LampAnswer::Group)
+			return 0u;
+		return a_answer.record < 62u ? 65u + a_answer.record : std::min(66u + a_answer.record, 255u);
+	}
 
 	/// One frame's counts (F7 r6_* columns, the status readout).
 	struct FrameCounts
@@ -108,6 +124,7 @@ namespace RayTracingR6
 			double aimClock = 0.0;
 			bool fillValid = false;
 			float fillEmitter = 0.0f;
+			std::int32_t group = -1;  // its group record (-1: none)
 		};
 		/// Per table entry: the light it held last frame, its traced (gliding) position and raw position, its last record (re-sent while it fades
 		/// out after its light left the lists).
@@ -132,7 +149,9 @@ namespace RayTracingR6
 		std::unordered_map<std::uint32_t, LightState> lights_;
 		std::array<EntryState, kMaxEntries> entries_{};
 		std::array<RayTracingPointLights::GpuSource, kGroupRecords> group_{};
-		std::uint32_t groupCount_ = 0;
+		std::uint32_t groupCount_ = 0;  // the highest record in use + 1
+		std::array<std::uint32_t, kGroupRecords> groupOwner_{};     // the serial of the light a record belongs to (0: none)
+		std::array<std::uint32_t, kGroupRecords> groupFreeFrame_{};  // when it was left (0: never used)
 		FrameCounts counts_{};
 		double clock_ = 0.0;
 		std::int64_t lastQpc_ = 0;

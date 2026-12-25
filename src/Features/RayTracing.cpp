@@ -1705,9 +1705,14 @@ void RayTracing::BuildExactRelevance(const RayTracingRT::FrameInput& a_input, co
 		const auto* sources = static_cast<const RayTracingPointLights::GpuSource*>(a_input.pointLights->sources);
 		const std::uint32_t count = std::min<std::uint32_t>(a_input.pointLights->scan, a_input.pointLights->sourceBytes / sizeof(RayTracingPointLights::GpuSource));
 		const double emitter = std::max(a_input.pointLights->constants.bias[3], 0.0f);
-		in.targets.reserve(count);
-		for (std::uint32_t s = 0; s < count; ++s) {
-			const auto& src = sources[s];
+		// (55c) The group's lights too: rays go to them as to the table's, and must find the plants and people on their way.
+		const auto* group = static_cast<const RayTracingPointLights::GpuSource*>(a_input.pointLights->group);
+		const std::uint32_t groupCount = group ? a_input.pointLights->groupCount : 0u;
+		in.targets.reserve(count + groupCount);
+		for (std::uint32_t s = 0; s < count + groupCount; ++s) {
+			const auto& src = s < count ? sources[s] : group[s - count];
+			if (s >= count && !(src.posRadius[3] > 0.0f))
+				continue;  // an empty group record
 			if (src.info[0] & (RayTracingPointLights::kSourceBeam | RayTracingPointLights::kSourceAim)) {
 				in.all = true;
 				break;
@@ -2931,6 +2936,7 @@ void RayTracing::Prepass()
 	pointSelector.Publish(false);
 	pointThisFrame = false;
 	visCountedThisFrame = false;  // (S3.1a C3)
+	pointR6ThisFrame = false;  // set again by PreparePointLights; a frame without point lights must not keep the last one's
 	pointK = 0;
 	beamOpeningThisFrame = false;  // (53am)
 	pointWideThisFrame = false;  // (48a)
@@ -6819,9 +6825,9 @@ bool RayTracing::ResolvePointBand(ID3D11ShaderResourceView* a_slots, ID3D11Shade
 {
 	// (R6, spec-r6-r8 0.4 / 2.3) PointResolveCS: V = w V_slot + (1 - w) R per slot (PLBand), after the denoiser and the remainder, before anything reads
 	// the slot values. a_effects (DLSS RR): the effect draws' filtered copy into pointResolvedFx. False (nothing written): the caller shows the slots
-	// as traced (band weight 1) and reports why (pointResolveFailWhy).
+	// as traced (slot weight 1) and reports why (pointResolveFailWhy).
 	if (!a_slots || !a_remainder || !backend.PointBandSRV() || pending.width == 0 || pending.height == 0) {
-		pointResolveFailWhy = !a_remainder ? "no remainder ratio this frame" : (!backend.PointBandSRV() ? "no band-weight texture" : "no slot values");
+		pointResolveFailWhy = !a_remainder ? "no remainder ratio this frame" : (!backend.PointBandSRV() ? "no slot-weight texture" : "no slot values");
 		return false;
 	}
 	if (!EnsurePointResolve(pending.width, pending.height, a_wide != nullptr, a_effects)) {
@@ -6839,7 +6845,7 @@ bool RayTracing::ResolvePointBand(ID3D11ShaderResourceView* a_slots, ID3D11Shade
 	DenoiseTexture& wide = a_effects ? pointResolvedFxWide : pointResolvedWide;
 	auto* context = globals::d3d::context;
 	// (U1-3) t4 - t6: the trace's raw PLVis / PLIdx and DepthMask, b0 / b1 the frame's RayTracingCB and point CB (positions, kPLFlagNaIdentity): a pixel
-	// without an answer that took its donor's slots takes the donor's band weights (RayTracing/PointNoAnswer.hlsli, the denoiser's donor).
+	// without an answer that took its donor's slots takes the donor's slot weights (RayTracing/PointNoAnswer.hlsli, the denoiser's donor).
 	ID3D11ShaderResourceView* srvs[7] = { a_slots, a_wide, backend.PointBandSRV(), a_remainder, backend.PointVisibilitySRV(), backend.PointSourcesSRV(), backend.DepthMaskSRV() };
 	ID3D11UnorderedAccessView* uavs[2] = { main.uav.get(), a_wide ? wide.uav.get() : nullptr };
 	ID3D11Buffer* cbs[2] = { combineCB->CB(), pointDenoiseCB->CB() };
@@ -7174,12 +7180,12 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	std::memcpy(viewProjF, &viewProj, sizeof(viewProjF));
 	// (R6, specs\spec-r6-r8.md 2) New Rules: Light Selection: the producer (R6Producer.h) makes this frame's table in place of the old Selector, when the
 	// family runs (FamilyWhyNot: switch, Ray Tracing / Point Light Shadows on, the remainder ratio) and this frame's
-	// remainder is bound (the trace's PL_R6 variant needs it) and the band texture exists. Switching either way clears both selections: the slots mean
+	// remainder is bound (the trace's PL_R6 variant needs it) and the slot-weight texture exists. Switching either way clears both selections: the slots mean
 	// other lights now, every slot's denoiser history is dropped (slot motion 255).
 	pointR6ThisFrame = false;
 	const bool r6Wanted = FamilyRuns(Family::kLightSelection) && pointRemThisFrame;
 	if (r6Wanted && !backend.EnsurePointBandTexture() && !pointR6Fault)
-		pointR6Fault = "the band-weight texture could not be created (see the log)";
+		pointR6Fault = "the slot-weight texture could not be created (see the log)";
 	// Its light weights need the surface normals' pass: without it, the old selection (never this one with no normals).
 	if (r6Wanted && !pointR6Fault) {
 		if (!backend.EnsureLampNormalTexture())
@@ -7258,7 +7264,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// off: present) and no source.
 	{
 		const auto [unanswered, native] = pointSelector.CountUnanswered([this](const RE::BSLight* a_light) {
-			if (pointR6ThisFrame && pointR6.AnswerOf(a_light).Traced())
+			if (pointR6ThisFrame && pointR6.AnswerOf(a_light).Traced())  // as the trace about to go out will answer (F7 and the menu show the count only if it did)
 				return false;  // the shared ratio or its mask channel answers it, whatever its tag
 			return Util::LightRegistry::Get().PresenceShare(a_light) != 0.0f;
 		});
@@ -7292,9 +7298,13 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		const auto& p = pointSources[s].posRadius;
 		waterGateLights.push_back({ p[0] + a_camX, p[1] + a_camY, p[2] + a_camZ, static_cast<double>(std::max(p[3], 0.0f)) });
 	}
+	for (std::uint32_t g = 0; pointR6ThisFrame && g < groupCount; ++g) {  // (55c) the water traces to the group's lights too
+		if (const auto& p = pointGroup[g].posRadius; p[3] > 0.0f)
+			waterGateLights.push_back({ p[0] + a_camX, p[1] + a_camY, p[2] + a_camZ, static_cast<double>(p[3]) });
+	}
 	pointEmitterMask = pointSelector.EmitterSlots();  // (46x)
 	pointEmitterRadius = config.directEmitter;
-	if (scan == 0)
+	if (scan == 0 && groupCount == 0)
 		return false;
 
 	std::uint32_t K = static_cast<std::uint32_t>(ValidPointK(a_interior ? tier.kInterior : tier.k));
@@ -7854,7 +7864,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	// For the pixel shaders of this frame: the denoised slots, or (DLSS RR) the decoded rays (the effect draws swap in the filtered copy).
 	ID3D11ShaderResourceView* slotView = rr ? pointRaw.srv.get() : pointVis[write].srv.get();
 	ID3D11ShaderResourceView* wideView = wide ? (rr ? pointRawWide.srv.get() : pointWide[write].srv.get()) : nullptr;
-	// (R6, spec-r6-r8 0.4) New Rules: Light Selection: PointResolveCS blends each slot with the remainder ratio by its band weight (V = w V_slot +
+	// (R6, spec-r6-r8 0.4) New Rules: Light Selection: PointResolveCS blends each slot with the remainder ratio by its slot weight (V = w V_slot +
 	// (1 - w) R) into textures of its own; Lighting, PointMaskCS and the effect draws read those, the denoiser's history stays the slot's own value.
 	pointResolvedBound = false;
 	pointResolvedFxReady = false;
@@ -7870,7 +7880,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 			if (rr)
 				pointResolvedFxReady = ResolvePointBand(pointVis[write].srv.get(), wide ? pointWide[write].srv.get() : nullptr, pointRem[write].srv.get(), true);
 		} else {
-			// (R6) The trace went out with band weights, the resolve did not run: the slots as traced (band weight forced to 1; untraced band-0
+			// (R6) The trace went out with slot weights, the resolve did not run: the slots as traced (slot weight forced to 1; untraced weight-0
 			// slots carry no source, so their lights read the ratio, or no sample without it). Counted, on the status line.
 			pointResolveFailedThisFrame = true;
 			++pointResolveFailures;
@@ -11879,6 +11889,9 @@ std::uint32_t RayTracing::FogLightId(const RE::BSLight* a_light) const
 {
 	if (!a_light || !pointThisFrame)
 		return 0;
+	// (R6) Under New Rules: Light Selection: whoever answers for the light, a table entry or a group record.
+	if (pointR6ThisFrame)
+		return RayTracingR6::FroxelLightId(LampAnswerThisFrame(a_light)) | kLightIdNewRule;
 	const std::uint32_t tag = pointSelector.TagFor(a_light) & RayTracingPointLights::kTagSourceMask;
 	if (tag != 0)
 		return tag;

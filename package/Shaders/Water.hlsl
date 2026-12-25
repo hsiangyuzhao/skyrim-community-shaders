@@ -1601,7 +1601,7 @@ PS_OUTPUT main(PS_INPUT input)
 				{
 					// (R8) New Rules: Water This Frame: this frame's water surface and the water's own lights (t120 / t121); unbound: the 47i path.
 					bool ownActive;
-					rtShadow = RTWaterOwn::Get(light.rtShadow, input.HPosition.xy, screenUV, viewPosition.xyz, rtVisibility, ownActive);
+					rtShadow = RTWaterOwn::Get(light.rtShadow, clusteredLightIndex, input.HPosition.xy, screenUV, viewPosition.xyz, rtVisibility, ownActive);
 					[branch] if (!ownActive)
 						rtShadow = RTPointShadows::GetWater(light.rtShadow, input.HPosition.xy, screenUV, viewPosition.xyz, lightDist, eyeIndex, rtVisibility);
 				}

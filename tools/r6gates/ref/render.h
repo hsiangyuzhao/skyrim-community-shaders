@@ -1,0 +1,26 @@
+#pragma once
+int RenderCommand(int argc, char** argv);
+int ConvergeCommand(int argc, char** argv);
+int CrosscheckCommand(int argc, char** argv);
+int RelightCommand(int argc, char** argv);
+int TessCheckCommand(int argc, char** argv);
+int BiasCheckCommand(int argc, char** argv);
+int PhaseCompareCommand(int argc, char** argv);
+int EstCheckCommand(int argc, char** argv);
+int S04DiffCommand(int argc, char** argv);
+int S04InfoCommand(int argc, char** argv);
+int S04TotalCommand(int argc, char** argv);
+int S04ProbeCommand(int argc, char** argv);
+int S05DiffCommand(int argc, char** argv);
+int S05PilotCommand(int argc, char** argv);
+int S06DiffCommand(int argc, char** argv);
+int S06TotalCommand(int argc, char** argv);
+int S07DiffCommand(int argc, char** argv);
+int S07TotalCommand(int argc, char** argv);
+int S07FaultCommand(int argc, char** argv);
+int S07CanonCommand(int argc, char** argv);
+int TraceSegmentsCommand(int argc, char** argv);
+int S08DiffCommand(int argc, char** argv);
+int S08TotalCommand(int argc, char** argv);
+int S08CanonCommand(int argc, char** argv);
+int S09ClothGeomCommand(int argc, char** argv);
