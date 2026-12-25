@@ -127,11 +127,6 @@ namespace RayTracingSceneCore
 	bool PlaceVertices(const std::uint8_t* a_bytes, std::uint32_t a_count, std::uint32_t a_stride, std::uint32_t a_positionOffset, bool a_fullPrecision, const Xform& a_world,
 		const Sphere& a_bound, double a_originX, double a_originY, std::vector<float>& o_positions, bool a_local, PlaceResult& o_result);
 
-	/// (fix54m F4) The mesh's vertex normals (ubyte4 at normalOffset, as the Lighting shader reads them: b / 127.5 - 1), turned by a_world's rotation
-	/// (null: the mesh's own space, a shared BLAS), one octahedral word per vertex appended to io_out (WorldSurfaceLayout; 0 = none: the mesh has no
-	/// normals). For the world smooth start (Backend CreateBlas: WorldSurfaceLayout::BuildBlock).
-	void AppendVertexNormals(const RawMesh& a_mesh, const Xform* a_world, std::vector<std::uint32_t>& io_out);
-
 	/// (53o) Vertex colours counted (the material colours the shape): Scene AddVertexColors' rule.
 	bool VertexColored(bool a_hasLighting, std::uint64_t a_shaderFlags, std::uint32_t a_stride, std::uint32_t a_colorOffset, bool a_treeForced);
 	void AddVertexColors(bool a_colored, const std::uint8_t* a_bytes, std::uint32_t a_stride, std::uint32_t a_colorOffset, std::uint32_t a_vertices, double io_sum[3],
@@ -333,7 +328,7 @@ namespace RayTracingSceneCore
 		bool vertexColors = false;
 		bool treeVertexColors = false;
 		bool leafCopy = false;
-		bool vertexNormals = false;  // (fix54m F4) SceneConfig::vertexNormals
+		bool smoothStart = false;  // (fix54m F4) SceneConfig::smoothStart
 	};
 	struct AlphaCaptureStats
 	{
@@ -384,7 +379,7 @@ namespace RayTracingSceneCore
 	/// Scene::AppendShape after ReadMesh / PlaceVertices / the material: the placed shape into the cell's chunk. a_backend null: a
 	/// full chunk is not closed here (no gather Backend). a_colors null: vertex colours not counted (off, or landscape).
 	void AppendPlaced(RayTracingRT::Backend* a_backend, ChunkCell& a_cell, std::uint32_t a_geometry, const RawMesh& a_mesh, const std::vector<float>& a_placed, int a_side,
-		bool a_attributes, std::uint16_t a_material, const ColorFacts* a_colors, bool a_treeVertexColors, const std::vector<std::uint32_t>* a_normals = nullptr);
+		bool a_attributes, std::uint16_t a_material, const ColorFacts* a_colors, bool a_treeVertexColors, bool a_smoothStart = false);
 
 	// ---- Terrain (Scene::ReadTerrainQuad) ----
 
@@ -461,9 +456,9 @@ namespace RayTracingSceneCore
 		bool treeVertexColors = false;
 		// (53p) "Leaf Colour Without Gaps": cut-out shapes ask for an alpha-weighted texture copy. Only with materials.
 		bool leafCopy = false;
-		// (fix54m F4) "Smooth Start on World Surfaces": opaque shapes carry their vertex normals to CreateBlas (the world
-		// surface records). Off: none captured, no records, no buffer. A change re-captures the scene.
-		bool vertexNormals = false;
+		// (fix54m F4) "Smooth Start on World Surfaces": opaque shapes get world surface records (CreateBlas). Off: no
+		// records, no buffer. A change re-captures the scene.
+		bool smoothStart = false;
 		bool operator==(const SceneConfig&) const = default;
 	};
 

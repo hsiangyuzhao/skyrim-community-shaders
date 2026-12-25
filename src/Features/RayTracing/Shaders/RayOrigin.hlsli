@@ -57,7 +57,7 @@ float RoSheetGap(uint a_byte)
 #endif
 
 // (fix54m F4) "Smooth Start on World Surfaces". An opaque world triangle that faces away from the light keeps its shadow only if the
-// smooth surface the vertex normals describe faces away too; else the ray starts on that smooth surface (Hanika 2021, "Hacking the Shadow
+// smooth surface its record describes (faces within 60 degrees at each corner, whatever the model's own normals say) faces away too; else the ray starts on that smooth surface (Hanika 2021, "Hacking the Shadow
 // Terminator", Ray Tracing Gems II ch. 4: P' = sum_i b_i (P - min(0, dot(P - p_i, n_i)) n_i); Cycles shadow_ray_smooth_surface_offset), moved off
 // it by the traced point's error bound along the face normal (Waechter & Binder, RTG ch. 6), with its own triangle excluded (Cycles: the ray's
 // self primitive). Opaque world instances are forced opaque in the TLAS, so the exclusion is by distance: the ray's crossing of the own triangle's
@@ -70,7 +70,7 @@ float RoSheetGap(uint a_byte)
 // The includer declares ByteAddressBuffer WorldSurf (the records) and WorldSurfIndex (one uint per TLAS instance: block + 1, 0 = none).
 // (A2) The decoder is Common/OctNormal.hlsli OctDecodeSnorm16 (one per storage format).
 #include "../../../../package/Shaders/Common/OctNormal.hlsli"
-/// 0: no record (a flat triangle, no normals): the caller's rules decide. 1: the smooth surface faces away too: the shadow stays. 2: restart from
+/// 0: no record (a flat triangle, or one between hard edges): the caller's rules decide. 1: the smooth surface faces away too: the shadow stays. 2: restart from
 /// o_origin, with o_skip the own plane's crossing window on the ray (x <= 0: no first segment, y <= 0: no crossing, one trace).
 uint RoSmoothStart(uint3 a_id, float2 a_bary, float3x4 a_o2w, float3 a_p, float3 a_dir, out float3 o_origin, out float2 o_skip)
 {
