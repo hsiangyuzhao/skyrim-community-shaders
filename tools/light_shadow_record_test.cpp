@@ -1214,7 +1214,7 @@ namespace
 		World world(48);
 		world.Build(150);
 		Rig rig;
-		const Light light = AnyLight(2);
+		Light light = AnyLight(2);
 		std::uint32_t frame = 1;
 		const auto run = [&](int a_frames) {
 			for (int i = 0; i < a_frames; ++i, ++frame) {
@@ -1243,6 +1243,27 @@ namespace
 		run(1);
 		Check(rig.totals.paintAll == whole + 1 && record.KidSpace() < before / 2 && rig.cache.restarts == restarts, "L until all of the map is drawn again");
 		std::printf("L long lists: room for %zu, then %zu\n", before, record.KidSpace());
+		run(80);
+		// What one record has given up says nothing about the next.
+		const auto longer = [&] {
+			for (auto* room : world.rooms)
+				room->kids.resize(room->kids.size() * 13 / 10, nullptr);
+			run(1);
+		};
+		longer();
+		for (auto* room : world.rooms)
+			room->kids.resize(12000);
+		light.eye[0] += 1.0f;
+		run(80);
+		const std::size_t fresh = record.KidSpace();
+		Check(rig.cache.restarts == restarts + 1 && rig.cache.ThisFrame().kept, "L another record");
+		longer();
+		longer();
+		before = record.KidSpace();
+		for (auto* ref : world.refs)
+			World::Move(ref, -3.0f, 0.0f, 0.0f);
+		run(1);
+		Check(before > fresh * 2 && record.KidSpace() < before && record.KidSpace() > fresh, "L is moved together by what it has given up itself");
 		run(80);
 	}
 

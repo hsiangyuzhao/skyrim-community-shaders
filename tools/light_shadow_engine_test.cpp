@@ -1497,7 +1497,7 @@ namespace
 	{
 		const auto changes = Changes();
 		int kept = 0, frames = 0, races = 0;
-		std::uint32_t rounds = 0, parts = 0, whole = 0;
+		std::uint32_t rounds = 0, parts = 0, whole = 0, inPart = 0;
 		g_grows = false;  // a mesh may be written over before any light has seen it: nobody knows then
 		for (unsigned seed = 0; seed < 24; ++seed) {
 			World world(seed + 900);
@@ -1556,6 +1556,7 @@ namespace
 			kept += static_cast<int>(game.flow.total.keptFrames);
 			rounds += game.flow.total.rounds;
 			parts += game.flow.total.parts, whole += game.flow.total.wholeMaps;
+			inPart += game.flow.total.parts > game.flow.total.wholeMaps * 2;
 			RewrittenResources::Forget();
 		}
 		g_turned = false;
@@ -1563,8 +1564,9 @@ namespace
 		Check(kept > frames * 3 / 4 && rounds > 10, "2 the lights had their kept maps");
 		Check(g_quietChecked > 1000000, "2 invariant 1 had something to say");
 		std::printf("2 invariant 1 held for %lld shapes in all frames so far\n", g_quietChecked);
-		Check(parts > whole * 2, "2 most changes are drawn again in part");
-		std::printf("2 %d light-frames, %d with a kept map, %d frames with a change by another thread, %u self-check rounds passed\n", frames, kept, races, rounds);
+		std::printf("2 %d light-frames, %d with a kept map, %u parts and %u whole maps drawn, %d frames with a change by another thread, %u self-check rounds passed\n", frames, kept, parts, whole, races, rounds);
+		// Not in all: where a mesh lies at the address of one that was written over in another world, its place is not known (RewrittenResources::Ever).
+		Check(inPart >= 20, "2 most changes are drawn again in part: " + std::to_string(inPart));
 	}
 
 	/// One placed thing arrives: ten shapes that stand still, and one part that never does.
@@ -2499,7 +2501,7 @@ namespace
 	{
 		Volume v;
 		const auto pick = [&a_rng](std::uint32_t a_count) { return static_cast<std::uint32_t>(a_rng() % a_count); };
-		for (std::uint32_t g = 1 + pick(3); g > 0; --g) {
+		for (std::uint32_t g = pick(8) ? 1 + pick(3) : 8 + pick(3); g > 0; --g) {
 			auto& group = v.groups.emplace_back(1 + pick(63), std::array<std::array<float, 4>, 6>{});
 			for (auto& plane : group.second)
 				for (auto& number : plane)
@@ -2708,6 +2710,7 @@ namespace
 			cell.always = { shapes[3], shapes[10], shapes[20] };  // shapes are roots, too
 			run(s, cell, 80, "shapes that are always drawn");
 			Check(s.Of(0).starts.nested == 3 && s.game.flow.Look().unkept[EngineScene::kNestedRoot] > 0, "7 shapes below a room are counted");
+			Check(s.Of(0).objects.nested + s.Of(1).objects.nested > 0 && s.Of(0).objects.nested <= 3, "7 and told of");
 			s.world.Detach(shapes[10]);
 			s.world.Attach(s.world.root, shapes[10]);  // it is a root of its own now
 			run(s, cell, 1, "a root that hung below another");
@@ -2715,6 +2718,13 @@ namespace
 			run(s, cell, 80, "a shape that is a root");
 			Put(shapes[10], 0xF4, Get<std::uint32_t>(shapes[10], 0xF4) | 1);
 			run(s, cell, 80, "a hidden shape that is a root");
+			const auto drawnAgain = s.Total().parts + s.Total().wholeMaps;
+			for (int i = 0; i < 40; ++i) {
+				if (i % 3)
+					Cell::Flip(shapes[10]);
+				run(s, cell, 1, "a shape that is a root, hidden now and then");
+			}
+			Check(s.Total().parts + s.Total().wholeMaps == drawnAgain, "7 nothing is drawn again because of that");
 			all(s, "roots that are shapes");
 		}
 		{
